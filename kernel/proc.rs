@@ -222,7 +222,7 @@ unsafe fn holding_proc(p: *mut Proc) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
+pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
     let mut i = 0usize;
     while i < NPROC {
         let pa = unsafe { kalloc() }.cast::<u8>();
@@ -244,7 +244,7 @@ pub unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn procinit() {
+pub(crate) unsafe extern "C" fn procinit() {
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
     while i < NPROC {
@@ -258,18 +258,18 @@ pub unsafe extern "C" fn procinit() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn cpuid() -> c_int {
+pub(crate) unsafe extern "C" fn cpuid() -> c_int {
     unsafe { r_tp() as c_int }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mycpu() -> *mut Cpu {
+pub(crate) unsafe extern "C" fn mycpu() -> *mut Cpu {
     let id = unsafe { cpuid() } as usize;
     unsafe { ptr::addr_of_mut!(CPUS).cast::<Cpu>().add(id) }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn myproc() -> *mut Proc {
+pub(crate) unsafe extern "C" fn myproc() -> *mut Proc {
     unsafe { push_off() };
     let p = unsafe { (*mycpu()).proc };
     unsafe { pop_off() };
@@ -354,7 +354,7 @@ unsafe fn freeproc(p: *mut Proc) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
+pub(crate) unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
     let pagetable = unsafe { uvmcreate() };
     if pagetable.is_null() {
         return ptr::null_mut();
@@ -396,7 +396,7 @@ pub unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
+pub(crate) unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
     unsafe {
         uvmunmap(pagetable, TRAMPOLINE, 1, 0);
         uvmunmap(pagetable, TRAPFRAME, 1, 0);
@@ -405,7 +405,7 @@ pub unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn userinit() {
+pub(crate) unsafe extern "C" fn userinit() {
     let p = unsafe { allocproc() };
     unsafe { INITPROC = p };
 
@@ -417,7 +417,7 @@ pub unsafe extern "C" fn userinit() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn growproc(n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn growproc(n: c_int) -> c_int {
     let p = unsafe { myproc() };
     let mut sz = unsafe { (*p).sz };
 
@@ -438,7 +438,7 @@ pub unsafe extern "C" fn growproc(n: c_int) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kfork() -> c_int {
+pub(crate) unsafe extern "C" fn kfork() -> c_int {
     let p = unsafe { myproc() };
     let np = unsafe { allocproc() };
     if np.is_null() {
@@ -510,7 +510,7 @@ unsafe fn reparent(p: *mut Proc) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kexit(status: c_int) -> ! {
+pub(crate) unsafe extern "C" fn kexit(status: c_int) -> ! {
     let p = unsafe { myproc() };
 
     if p == unsafe { INITPROC } {
@@ -551,7 +551,7 @@ pub unsafe extern "C" fn kexit(status: c_int) -> ! {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kwait(addr: u64) -> c_int {
+pub(crate) unsafe extern "C" fn kwait(addr: u64) -> c_int {
     let p = unsafe { myproc() };
     let mut wait_guard = WAIT_LOCK.lock();
 
@@ -613,7 +613,7 @@ pub unsafe extern "C" fn kwait(addr: u64) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn scheduler() -> ! {
+pub(crate) unsafe extern "C" fn scheduler() -> ! {
     let c = unsafe { mycpu() };
     unsafe { (*c).proc = ptr::null_mut() };
 
@@ -651,7 +651,7 @@ pub unsafe extern "C" fn scheduler() -> ! {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sched() {
+pub(crate) unsafe extern "C" fn sched() {
     let p = unsafe { myproc() };
 
     if unsafe { holding_proc(p) } == 0 {
@@ -678,7 +678,7 @@ pub unsafe extern "C" fn sched() {
 }
 
 #[export_name = "yield"]
-pub unsafe extern "C" fn yield_cpu() {
+pub(crate) unsafe extern "C" fn yield_cpu() {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -689,7 +689,7 @@ pub unsafe extern "C" fn yield_cpu() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn forkret() {
+pub(crate) unsafe extern "C" fn forkret() {
     let p = unsafe { myproc() };
 
     // Still holding p->lock from the scheduler.
@@ -719,7 +719,7 @@ pub unsafe extern "C" fn forkret() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
+pub(crate) unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -732,7 +732,7 @@ pub unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sleep() {
+pub(crate) unsafe extern "C" fn sleep() {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -745,7 +745,7 @@ pub unsafe extern "C" fn sleep() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wakeup(chan: *mut c_void) {
+pub(crate) unsafe extern "C" fn wakeup(chan: *mut c_void) {
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
 
@@ -766,7 +766,7 @@ pub unsafe extern "C" fn wakeup(chan: *mut c_void) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kkill(pid: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn kkill(pid: c_int) -> c_int {
     if pid == 0 {
         return -1;
     }
@@ -795,7 +795,7 @@ pub unsafe extern "C" fn kkill(pid: c_int) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn setkilled(p: *mut Proc) {
+pub(crate) unsafe extern "C" fn setkilled(p: *mut Proc) {
     unsafe {
         lock_proc(p);
         (*p).killed = 1;
@@ -804,7 +804,7 @@ pub unsafe extern "C" fn setkilled(p: *mut Proc) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn killed(p: *mut Proc) -> c_int {
+pub(crate) unsafe extern "C" fn killed(p: *mut Proc) -> c_int {
     unsafe {
         lock_proc(p);
         let k = (*p).killed;
@@ -814,7 +814,7 @@ pub unsafe extern "C" fn killed(p: *mut Proc) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn either_copyout(
+pub(crate) unsafe extern "C" fn either_copyout(
     user_dst: c_int,
     dst: u64,
     src: *mut c_void,
@@ -830,7 +830,7 @@ pub unsafe extern "C" fn either_copyout(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn either_copyin(
+pub(crate) unsafe extern "C" fn either_copyin(
     dst: *mut c_void,
     user_src: c_int,
     src: u64,
@@ -846,7 +846,7 @@ pub unsafe extern "C" fn either_copyin(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn procdump() {
+pub(crate) unsafe extern "C" fn procdump() {
     static STATES: [&[u8]; 6] = [
         b"unused\0",
         b"used\0",

@@ -88,7 +88,7 @@ unsafe fn intr_on() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char) {
+pub(crate) unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char) {
     let lk = unsafe { &mut *lk };
     lk.name = name.cast::<u8>();
     lk.locked.store(0, Ordering::Relaxed);
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char) {
 
 /// Acquire the lock, spinning until it is available.
 #[no_mangle]
-pub unsafe extern "C" fn acquire(lk: *mut SpinLock) {
+pub(crate) unsafe extern "C" fn acquire(lk: *mut SpinLock) {
     unsafe { push_off() };
 
     if unsafe { holding(lk) } != 0 {
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn acquire(lk: *mut SpinLock) {
 
 /// Release the lock.
 #[no_mangle]
-pub unsafe extern "C" fn release(lk: *mut SpinLock) {
+pub(crate) unsafe extern "C" fn release(lk: *mut SpinLock) {
     if unsafe { holding(lk) } == 0 {
         unsafe { panic(c"release".as_ptr()) };
     }
@@ -129,14 +129,14 @@ pub unsafe extern "C" fn release(lk: *mut SpinLock) {
 ///
 /// Interrupts must be off.
 #[no_mangle]
-pub unsafe extern "C" fn holding(lk: *mut SpinLock) -> i32 {
+pub(crate) unsafe extern "C" fn holding(lk: *mut SpinLock) -> i32 {
     let lk = unsafe { &*lk };
     (lk.locked.load(Ordering::Relaxed) != 0 && lk.cpu == unsafe { mycpu() }) as i32
 }
 
 /// Disable interrupts, tracking nested calls.
 #[no_mangle]
-pub unsafe extern "C" fn push_off() {
+pub(crate) unsafe extern "C" fn push_off() {
     let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
     let cpu = unsafe { &mut *mycpu() };
 
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn push_off() {
 
 /// Re-enable interrupts when the outermost `push_off` is undone.
 #[no_mangle]
-pub unsafe extern "C" fn pop_off() {
+pub(crate) unsafe extern "C" fn pop_off() {
     let cpu = unsafe { &mut *mycpu() };
 
     if unsafe { intr_get() } {

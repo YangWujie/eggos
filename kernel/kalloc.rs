@@ -3,7 +3,7 @@
 //! Allocates and frees whole 4096-byte physical pages using a free list.
 
 use core::ffi::c_void;
-use core::ptr::{self, NonNull};
+use core::ptr;
 
 use crate::printk::panic;
 use crate::spinlock::SpinLock;
@@ -42,17 +42,17 @@ unsafe fn freerange(start: usize, limit: usize) {
 
 /// Initialize the physical page allocator.
 #[no_mangle]
-pub unsafe extern "C" fn kinit() {
+pub(crate) unsafe extern "C" fn kinit() {
     // KMEM_LOCK is statically initialized.
     unsafe { freerange(end_addr(), PHYSTOP) };
 }
 
 /// Free one 4096-byte physical page.
 #[no_mangle]
-pub unsafe extern "C" fn kfree(pa: *mut c_void) {
+pub(crate) unsafe extern "C" fn kfree(pa: *mut c_void) {
     let addr = pa as usize;
 
-    if addr % PGSIZE != 0 || addr < end_addr() || addr >= PHYSTOP {
+    if !addr.is_multiple_of(PGSIZE) || addr < end_addr() || addr >= PHYSTOP {
         unsafe { panic(c"kfree".as_ptr()) };
     }
 
@@ -69,7 +69,7 @@ pub unsafe extern "C" fn kfree(pa: *mut c_void) {
 
 /// Allocate one 4096-byte physical page, or return null if none are free.
 #[no_mangle]
-pub unsafe extern "C" fn kalloc() -> *mut c_void {
+pub(crate) unsafe extern "C" fn kalloc() -> *mut c_void {
     let r = {
         let _guard = KMEM_LOCK.lock();
         let r = unsafe { FREELIST };
@@ -84,23 +84,4 @@ pub unsafe extern "C" fn kalloc() -> *mut c_void {
     }
 
     r.cast::<c_void>()
-}
-
-/// Idiomatic allocation wrapper for Rust kernel code.
-///
-/// # Safety
-///
-/// The caller must eventually free the page with [`free_page`].
-pub unsafe fn alloc_page() -> Option<NonNull<u8>> {
-    NonNull::new(unsafe { kalloc() }.cast::<u8>())
-}
-
-/// Idiomatic free wrapper for Rust kernel code.
-///
-/// # Safety
-///
-/// `page` must point to a page returned by [`alloc_page`] or [`kalloc`] and
-/// must not already have been freed.
-pub unsafe fn free_page(page: NonNull<u8>) {
-    unsafe { kfree(page.as_ptr().cast::<c_void>()) };
 }

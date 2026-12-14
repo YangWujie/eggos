@@ -61,7 +61,7 @@ const _: () = assert!(core::mem::size_of::<Buf>() == 1112);
 static mut BCACHE: Bcache = Bcache::new();
 
 #[no_mangle]
-pub unsafe extern "C" fn binit() {
+pub(crate) unsafe extern "C" fn binit() {
     let bc = ptr::addr_of_mut!(BCACHE);
     let head = unsafe { ptr::addr_of_mut!((*bc).head) };
     let bufs = unsafe { ptr::addr_of_mut!((*bc).buf).cast::<Buf>() };
@@ -122,7 +122,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bread(dev: u32, blockno: u32) -> *mut Buf {
+pub(crate) unsafe extern "C" fn bread(dev: u32, blockno: u32) -> *mut Buf {
     let b = unsafe { bget(dev, blockno) };
     if unsafe { (*b).valid } == 0 {
         unsafe { virtio_disk_rw(b, 0) };
@@ -132,7 +132,7 @@ pub unsafe extern "C" fn bread(dev: u32, blockno: u32) -> *mut Buf {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bwrite(b: *mut Buf) {
+pub(crate) unsafe extern "C" fn bwrite(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
         unsafe { panic(c"bwrite".as_ptr()) };
     }
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn bwrite(b: *mut Buf) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn brelse(b: *mut Buf) {
+pub(crate) unsafe extern "C" fn brelse(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
         unsafe { panic(c"brelse".as_ptr()) };
     }
@@ -165,14 +165,14 @@ pub unsafe extern "C" fn brelse(b: *mut Buf) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bpin(b: *mut Buf) {
+pub(crate) unsafe extern "C" fn bpin(b: *mut Buf) {
     let bc = ptr::addr_of_mut!(BCACHE);
     let _guard = unsafe { (*bc).lock.lock() };
     unsafe { (*b).refcnt += 1 };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bunpin(b: *mut Buf) {
+pub(crate) unsafe extern "C" fn bunpin(b: *mut Buf) {
     let bc = ptr::addr_of_mut!(BCACHE);
     let _guard = unsafe { (*bc).lock.lock() };
     unsafe { (*b).refcnt -= 1 };

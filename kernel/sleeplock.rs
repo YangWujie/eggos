@@ -29,7 +29,7 @@ impl Sleeplock {
 const _: () = assert!(core::mem::size_of::<Sleeplock>() == 48);
 
 #[no_mangle]
-pub unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const c_char) {
+pub(crate) unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const c_char) {
     unsafe {
         initlock(ptr::addr_of_mut!((*lk).lk), c"sleep lock".as_ptr());
         (*lk).name = name.cast::<u8>();
@@ -39,7 +39,7 @@ pub unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const c_char) 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn acquiresleep(lk: *mut Sleeplock) {
+pub(crate) unsafe extern "C" fn acquiresleep(lk: *mut Sleeplock) {
     unsafe { acquire(ptr::addr_of_mut!((*lk).lk)) };
     while unsafe { (*lk).locked } != 0 {
         unsafe {
@@ -57,7 +57,7 @@ pub unsafe extern "C" fn acquiresleep(lk: *mut Sleeplock) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn releasesleep(lk: *mut Sleeplock) {
+pub(crate) unsafe extern "C" fn releasesleep(lk: *mut Sleeplock) {
     unsafe {
         acquire(ptr::addr_of_mut!((*lk).lk));
         (*lk).locked = 0;
@@ -68,7 +68,7 @@ pub unsafe extern "C" fn releasesleep(lk: *mut Sleeplock) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn holdingsleep(lk: *mut Sleeplock) -> c_int {
+pub(crate) unsafe extern "C" fn holdingsleep(lk: *mut Sleeplock) -> c_int {
     unsafe {
         acquire(ptr::addr_of_mut!((*lk).lk));
         let r = ((*lk).locked != 0 && (*lk).pid == (*myproc()).pid) as c_int;

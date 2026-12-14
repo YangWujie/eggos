@@ -101,7 +101,7 @@ pub fn c_str_len(buf: &[u8]) -> usize {
 /// # Safety
 ///
 /// `dst` must be valid for writes of `len` bytes.
-pub unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
+pub(crate) unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
     let mut i = 0usize;
     while i < len {
         unsafe { write_volatile(dst.add(i), value) };
@@ -114,7 +114,7 @@ pub unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
 /// # Safety
 ///
 /// Both pointers must be valid for reads of `len` bytes.
-pub unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
+pub(crate) unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
     let mut i = 0usize;
     while i < len {
         let x = unsafe { read_volatile(a.add(i)) };
@@ -133,7 +133,7 @@ pub unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
 ///
 /// `dst` must be valid for writes and `src` for reads of `len` bytes. The
 /// ranges may overlap.
-pub unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
+pub(crate) unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
     if len == 0 {
         return;
     }
@@ -162,7 +162,7 @@ pub unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
 /// # Safety
 ///
 /// `s` must point to a NUL-terminated string.
-pub unsafe fn c_str_len_raw(s: *const u8) -> usize {
+pub(crate) unsafe fn c_str_len_raw(s: *const u8) -> usize {
     let mut n = 0usize;
     while unsafe { read_volatile(s.add(n)) } != 0 {
         n += 1;
@@ -175,7 +175,7 @@ pub unsafe fn c_str_len_raw(s: *const u8) -> usize {
 /// # Safety
 ///
 /// Both pointers must be valid for up to `max` bytes or until a NUL byte.
-pub unsafe fn compare_cstr_raw(a: *const u8, b: *const u8, max: usize) -> i32 {
+pub(crate) unsafe fn compare_cstr_raw(a: *const u8, b: *const u8, max: usize) -> i32 {
     let mut i = 0usize;
     while i < max {
         let x = unsafe { read_volatile(a.add(i)) };
@@ -194,7 +194,7 @@ pub unsafe fn compare_cstr_raw(a: *const u8, b: *const u8, max: usize) -> i32 {
 ///
 /// `dst` must be valid for writes of `len` bytes. `src` must be valid for reads
 /// up to `len` bytes or until a NUL byte.
-pub unsafe fn copy_fixed_raw(dst: *mut u8, src: *const u8, len: usize) {
+pub(crate) unsafe fn copy_fixed_raw(dst: *mut u8, src: *const u8, len: usize) {
     let mut i = 0usize;
     while i < len {
         let c = unsafe { read_volatile(src.add(i)) };
@@ -216,7 +216,7 @@ pub unsafe fn copy_fixed_raw(dst: *mut u8, src: *const u8, len: usize) {
 ///
 /// `dst` must be valid for writes of `cap` bytes. `src` must be valid for reads
 /// up to `cap - 1` bytes or until a NUL byte.
-pub unsafe fn copy_cstr_raw(dst: *mut u8, src: *const u8, cap: usize) {
+pub(crate) unsafe fn copy_cstr_raw(dst: *mut u8, src: *const u8, cap: usize) {
     if cap == 0 {
         return;
     }
@@ -239,20 +239,24 @@ pub unsafe fn copy_cstr_raw(dst: *mut u8, src: *const u8, cap: usize) {
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn memset(dst: *mut c_void, c: i32, n: usize) -> *mut c_void {
+pub(crate) unsafe extern "C" fn memset(dst: *mut c_void, c: i32, n: usize) -> *mut c_void {
     unsafe { fill_raw(dst.cast::<u8>(), c as u8, n) };
     dst
 }
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn memcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
+pub(crate) unsafe extern "C" fn memcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
     unsafe { compare_raw(v1.cast::<u8>(), v2.cast::<u8>(), n) }
 }
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn memmove(dst: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
+pub(crate) unsafe extern "C" fn memmove(
+    dst: *mut c_void,
+    src: *const c_void,
+    n: usize,
+) -> *mut c_void {
     unsafe { copy_raw(dst.cast::<u8>(), src.cast::<u8>(), n) };
     dst
 }
@@ -260,20 +264,24 @@ pub unsafe extern "C" fn memmove(dst: *mut c_void, src: *const c_void, n: usize)
 // memcpy exists to placate GCC. Use memmove semantics.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn memcpy(dst: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
+pub(crate) unsafe extern "C" fn memcpy(
+    dst: *mut c_void,
+    src: *const c_void,
+    n: usize,
+) -> *mut c_void {
     unsafe { copy_raw(dst.cast::<u8>(), src.cast::<u8>(), n) };
     dst
 }
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn strncmp(p: *const u8, q: *const u8, n: usize) -> i32 {
+pub(crate) unsafe extern "C" fn strncmp(p: *const u8, q: *const u8, n: usize) -> i32 {
     unsafe { compare_cstr_raw(p, q, n) }
 }
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn strncpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
+pub(crate) unsafe extern "C" fn strncpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
     if n > 0 {
         unsafe { copy_fixed_raw(s, t, n as usize) };
     }
@@ -283,7 +291,7 @@ pub unsafe extern "C" fn strncpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
 /// Like `strncpy` but guaranteed to NUL-terminate.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn safestrcpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
+pub(crate) unsafe extern "C" fn safestrcpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
     if n > 0 {
         unsafe { copy_cstr_raw(s, t, n as usize) };
     }
@@ -292,6 +300,6 @@ pub unsafe extern "C" fn safestrcpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "C" fn strlen(s: *const u8) -> usize {
+pub(crate) unsafe extern "C" fn strlen(s: *const u8) -> usize {
     unsafe { c_str_len_raw(s) }
 }

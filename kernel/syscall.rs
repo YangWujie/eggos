@@ -73,7 +73,7 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
 };
 
 #[no_mangle]
-pub unsafe extern "C" fn fetchaddr(addr: u64, ip: *mut u64) -> c_int {
+pub(crate) unsafe extern "C" fn fetchaddr(addr: u64, ip: *mut u64) -> c_int {
     let p = unsafe { myproc() };
     let sz = unsafe { (*p).sz };
 
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn fetchaddr(addr: u64, ip: *mut u64) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fetchstr(addr: u64, buf: *mut u8, max: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn fetchstr(addr: u64, buf: *mut u8, max: c_int) -> c_int {
     let p = unsafe { myproc() };
     let sz = unsafe { (*p).sz };
 
@@ -115,24 +115,24 @@ unsafe fn argraw(n: c_int) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn argint(n: c_int, ip: *mut c_int) {
+pub(crate) unsafe extern "C" fn argint(n: c_int, ip: *mut c_int) {
     unsafe { ptr::write(ip, argraw(n) as c_int) };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn argaddr(n: c_int, ip: *mut u64) {
+pub(crate) unsafe extern "C" fn argaddr(n: c_int, ip: *mut u64) {
     unsafe { ptr::write(ip, argraw(n)) };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn argstr(n: c_int, buf: *mut u8, max: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn argstr(n: c_int, buf: *mut u8, max: c_int) -> c_int {
     let mut addr = 0u64;
     unsafe { argaddr(n, &mut addr) };
     unsafe { fetchstr(addr, buf, max) }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn syscall() {
+pub(crate) unsafe extern "C" fn syscall() {
     let p = unsafe { myproc() };
     let tf = unsafe { (*p).trapframe };
     let num = unsafe { (*tf).regs[A7_INDEX] } as c_int;

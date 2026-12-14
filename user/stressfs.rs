@@ -2,7 +2,7 @@
 
 use core::ptr;
 use xv6user::sys;
-use xv6user::{println, String, O_CREATE, O_RDWR, O_RDONLY};
+use xv6user::{println, String, O_CREATE, O_RDONLY, O_RDWR};
 
 fn main(_args: &[String]) -> i32 {
     println!("stressfs starting");

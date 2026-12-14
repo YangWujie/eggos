@@ -172,7 +172,7 @@ unsafe fn recover_from_log() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
+pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
     if core::mem::size_of::<Logheader>() >= BSIZE {
         unsafe { panic(c"initlog: too big logheader".as_ptr()) };
     }
@@ -185,17 +185,14 @@ pub unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn begin_op() {
+pub(crate) unsafe extern "C" fn begin_op() {
     let log = unsafe { &mut *log_ptr() };
     let mut guard = log.lock.lock();
 
     loop {
-        if log.committing != 0 {
-            unsafe { sleep_prepare(log_chan()) };
-            drop(guard);
-            unsafe { sleep() };
-            guard = log.lock.lock();
-        } else if log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS > LOGBLOCKS as c_int {
+        if log.committing != 0
+            || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS > LOGBLOCKS as c_int
+        {
             unsafe { sleep_prepare(log_chan()) };
             drop(guard);
             unsafe { sleep() };
@@ -209,7 +206,7 @@ pub unsafe extern "C" fn begin_op() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn end_op() {
+pub(crate) unsafe extern "C" fn end_op() {
     let log = unsafe { &mut *log_ptr() };
     let guard = log.lock.lock();
     let mut do_commit = false;
@@ -274,7 +271,7 @@ unsafe fn commit() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn log_write(b: *mut Buf) {
+pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
     let log = unsafe { &mut *log_ptr() };
     let guard = log.lock.lock();
 
@@ -306,7 +303,7 @@ pub unsafe extern "C" fn log_write(b: *mut Buf) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_sync() -> u64 {
+pub(crate) unsafe extern "C" fn sys_sync() -> u64 {
     let log = unsafe { &mut *log_ptr() };
     let mut guard = log.lock.lock();
 

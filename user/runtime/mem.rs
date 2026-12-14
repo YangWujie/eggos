@@ -148,10 +148,7 @@ impl UserAlloc {
             }
 
             if p == unsafe { (*st).freep } {
-                match unsafe { self.morecore(nunits) } {
-                    Some(freep) => p = freep.as_ptr(),
-                    None => return None,
-                }
+                p = unsafe { self.morecore(nunits) }?.as_ptr();
             }
 
             prevp = p;

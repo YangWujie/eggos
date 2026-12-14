@@ -17,7 +17,7 @@ use crate::vm::{kvminit, kvminithart};
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
-pub unsafe extern "C" fn main() -> ! {
+pub(crate) unsafe extern "C" fn main() -> ! {
     if unsafe { cpuid() } == 0 {
         unsafe {
             consoleinit();

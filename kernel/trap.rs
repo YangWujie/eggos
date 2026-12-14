@@ -136,17 +136,17 @@ fn kernelvec_addr() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn trapinit() {
+pub(crate) unsafe extern "C" fn trapinit() {
     // TICKS_LOCK is statically initialized.
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn trapinithart() {
+pub(crate) unsafe extern "C" fn trapinithart() {
     unsafe { w_stvec(kernelvec_addr()) };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn usertrap() -> u64 {
+pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     if unsafe { r_sstatus() } & SSTATUS_SPP != 0 {
         unsafe { panic(c"usertrap: not from user mode".as_ptr()) };
     }
@@ -174,36 +174,36 @@ pub unsafe extern "C" fn usertrap() -> u64 {
         unsafe { intr_on() };
 
         unsafe { syscall() };
-    } else if {
-        which_dev = unsafe { devintr() };
-        which_dev != 0
-    } {
-        // Handled by a device.
-    } else if (scause == 15 || scause == 13)
-        && unsafe {
-            vmfault(
-                (*p).pagetable,
-                (*p).sz,
-                r_stval(),
-                if scause == 13 { 1 } else { 0 },
-            )
-        } != 0
-    {
-        // Lazily allocated page.
     } else {
-        unsafe {
-            printk(
-                c"usertrap(): unexpected scause 0x%lx pid=%d\n".as_ptr(),
-                scause as c_ulong,
-                (*p).pid,
-            );
-            printk(
-                c"            sepc=0x%lx stval=0x%lx\n".as_ptr(),
-                r_sepc() as c_ulong,
-                r_stval() as c_ulong,
-            );
+        which_dev = unsafe { devintr() };
+        if which_dev == 0 {
+            if (scause == 15 || scause == 13)
+                && unsafe {
+                    vmfault(
+                        (*p).pagetable,
+                        (*p).sz,
+                        r_stval(),
+                        if scause == 13 { 1 } else { 0 },
+                    )
+                } != 0
+            {
+                // Lazily allocated page.
+            } else {
+                unsafe {
+                    printk(
+                        c"usertrap(): unexpected scause 0x%lx pid=%d\n".as_ptr(),
+                        scause as c_ulong,
+                        (*p).pid,
+                    );
+                    printk(
+                        c"            sepc=0x%lx stval=0x%lx\n".as_ptr(),
+                        r_sepc() as c_ulong,
+                        r_stval() as c_ulong,
+                    );
+                }
+                unsafe { setkilled(p) };
+            }
         }
-        unsafe { setkilled(p) };
     }
 
     if unsafe { killed(p) } != 0 {
@@ -220,7 +220,7 @@ pub unsafe extern "C" fn usertrap() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn prepare_return() {
+pub(crate) unsafe extern "C" fn prepare_return() {
     let p = unsafe { myproc() };
     let trapframe = unsafe { (*p).trapframe };
 
@@ -248,8 +248,7 @@ pub unsafe extern "C" fn prepare_return() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kerneltrap() {
-    let which_dev;
+pub(crate) unsafe extern "C" fn kerneltrap() {
     let sepc = unsafe { r_sepc() };
     let sstatus = unsafe { r_sstatus() };
     let scause = unsafe { r_scause() };
@@ -261,7 +260,7 @@ pub unsafe extern "C" fn kerneltrap() {
         unsafe { panic(c"kerneltrap: interrupts enabled".as_ptr()) };
     }
 
-    which_dev = unsafe { devintr() };
+    let which_dev = unsafe { devintr() };
     if which_dev == 0 {
         unsafe {
             printk(
@@ -285,7 +284,7 @@ pub unsafe extern "C" fn kerneltrap() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn clockintr() {
+pub(crate) unsafe extern "C" fn clockintr() {
     if unsafe { cpuid() } == 0 {
         let _guard = TICKS_LOCK.lock();
         unsafe {
@@ -299,7 +298,7 @@ pub unsafe extern "C" fn clockintr() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn devintr() -> c_int {
+pub(crate) unsafe extern "C" fn devintr() -> c_int {
     let scause = unsafe { r_scause() };
 
     if scause == 0x8000_0000_0000_0009 {

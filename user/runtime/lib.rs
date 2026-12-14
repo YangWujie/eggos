@@ -10,8 +10,8 @@
 
 extern crate alloc;
 
-pub mod sys;
 mod mem;
+pub mod sys;
 mod ulib;
 
 pub use alloc::boxed::Box;
@@ -26,22 +26,22 @@ pub use ulib::{args, atoi_str, Stat};
 
 // open(2) flags: an `int` bitmask.  RDONLY/WRONLY/RDWR are the access mode;
 // CREATE/TRUNC are independent flag bits.
-pub const O_RDONLY: i32   = 0x000;
-pub const O_WRONLY: i32   = 0x001;
-pub const O_RDWR:   i32   = 0x002;
-pub const O_CREATE: i32   = 0x200;
-pub const O_TRUNC:  i32   = 0x400;
+pub const O_RDONLY: i32 = 0x000;
+pub const O_WRONLY: i32 = 0x001;
+pub const O_RDWR: i32 = 0x002;
+pub const O_CREATE: i32 = 0x200;
+pub const O_TRUNC: i32 = 0x400;
 
 // struct stat.type values: a C `short`.
-pub const T_DIR:    i16   = 1;
-pub const T_FILE:   i16   = 2;
-pub const T_DEVICE: i16   = 3;
+pub const T_DIR: i16 = 1;
+pub const T_FILE: i16 = 2;
+pub const T_DEVICE: i16 = 3;
 
 // mknod() major device number: an `int` in the kernel.
-pub const CONSOLE:  i32   = 1;
+pub const CONSOLE: i32 = 1;
 
 // Directory entry name width: a Rust length/index.
-pub const DIRSIZ:   usize = 14;
+pub const DIRSIZ: usize = 14;
 
 pub mod consts {
     pub use crate::{
@@ -100,7 +100,7 @@ macro_rules! entry {
     ($main:path) => {
         #[no_mangle]
         pub extern "C" fn start(argc: usize, argv: *const *const u8) -> ! {
-            let args = $crate::args(argc, argv);
+            let args = unsafe { $crate::args(argc, argv) };
             let status = $main(&args);
             $crate::sys::exit(status)
         }

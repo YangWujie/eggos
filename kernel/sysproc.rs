@@ -18,31 +18,31 @@ unsafe fn read_ticks() -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_exit() -> u64 {
+pub(crate) unsafe extern "C" fn sys_exit() -> u64 {
     let mut n = 0 as c_int;
     unsafe { argint(0, &mut n) };
     unsafe { kexit(n) }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_getpid() -> u64 {
+pub(crate) unsafe extern "C" fn sys_getpid() -> u64 {
     unsafe { (*myproc()).pid as u64 }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_fork() -> u64 {
+pub(crate) unsafe extern "C" fn sys_fork() -> u64 {
     unsafe { kfork() as u64 }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_wait() -> u64 {
+pub(crate) unsafe extern "C" fn sys_wait() -> u64 {
     let mut p = 0u64;
     unsafe { argaddr(0, &mut p) };
     unsafe { kwait(p) as u64 }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_sbrk() -> u64 {
+pub(crate) unsafe extern "C" fn sys_sbrk() -> u64 {
     let mut n = 0 as c_int;
     let mut t = 0 as c_int;
     unsafe {
@@ -72,7 +72,7 @@ pub unsafe extern "C" fn sys_sbrk() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_pause() -> u64 {
+pub(crate) unsafe extern "C" fn sys_pause() -> u64 {
     let mut n = 0 as c_int;
     unsafe { argint(0, &mut n) };
     if n < 0 {
@@ -99,14 +99,14 @@ pub unsafe extern "C" fn sys_pause() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_kill() -> u64 {
+pub(crate) unsafe extern "C" fn sys_kill() -> u64 {
     let mut pid = 0 as c_int;
     unsafe { argint(0, &mut pid) };
     unsafe { kkill(pid) as u64 }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_uptime() -> u64 {
+pub(crate) unsafe extern "C" fn sys_uptime() -> u64 {
     let _guard = TICKS_LOCK.lock();
     unsafe { read_ticks() as u64 }
 }

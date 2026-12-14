@@ -23,7 +23,7 @@ const IER_RX_ENABLE: u8 = 1 << 0;
 const IER_TX_ENABLE: u8 = 1 << 1;
 const FCR_FIFO_ENABLE: u8 = 1 << 0;
 const FCR_FIFO_CLEAR: u8 = 3 << 1;
-const LCR_EIGHT_BITS: u8 = 3 << 0;
+const LCR_EIGHT_BITS: u8 = 3;
 const LCR_BAUD_LATCH: u8 = 1 << 7;
 const LSR_RX_READY: u8 = 1 << 0;
 const LSR_TX_IDLE: u8 = 1 << 5;
@@ -48,7 +48,7 @@ unsafe fn write_reg(reg: usize, value: u8) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uartinit() {
+pub(crate) unsafe extern "C" fn uartinit() {
     unsafe {
         // Disable interrupts.
         write_reg(IER, 0x00);
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn uartinit() {
 ///
 /// This may sleep and therefore must not be called from interrupt context.
 #[no_mangle]
-pub unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
+pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
     let mut guard = TX_LOCK.lock();
 
     let mut i = 0i32;
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
 ///
 /// Used by `printk` and by the console echo path.
 #[no_mangle]
-pub unsafe extern "C" fn uartputc_sync(c: c_int) {
+pub(crate) unsafe extern "C" fn uartputc_sync(c: c_int) {
     let panicking = unsafe { is_panicking() };
 
     if !panicking {
@@ -138,7 +138,7 @@ unsafe fn uartgetc() -> c_int {
 
 /// Handle a UART interrupt.
 #[no_mangle]
-pub unsafe extern "C" fn uartintr() {
+pub(crate) unsafe extern "C" fn uartintr() {
     // Acknowledge the interrupt.
     unsafe { read_reg(ISR) };
 

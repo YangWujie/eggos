@@ -81,12 +81,12 @@ static FTABLE_LOCK: SpinLock = SpinLock::new(b"ftable\0");
 static mut FILES: [File; NFILE] = [File::new(); NFILE];
 
 #[no_mangle]
-pub unsafe extern "C" fn fileinit() {
+pub(crate) unsafe extern "C" fn fileinit() {
     // FTABLE_LOCK is statically initialized.
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn filealloc() -> *mut File {
+pub(crate) unsafe extern "C" fn filealloc() -> *mut File {
     let _guard = FTABLE_LOCK.lock();
     let base = ptr::addr_of_mut!(FILES).cast::<File>();
     let mut i = 0usize;
@@ -104,7 +104,7 @@ pub unsafe extern "C" fn filealloc() -> *mut File {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
+pub(crate) unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
     let _guard = FTABLE_LOCK.lock();
     if unsafe { (*f).ref_ } < 1 {
         unsafe { panic(c"filedup".as_ptr()) };
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fileclose(f: *mut File) {
+pub(crate) unsafe extern "C" fn fileclose(f: *mut File) {
     let guard = FTABLE_LOCK.lock();
 
     if unsafe { (*f).ref_ } < 1 {
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn fileclose(f: *mut File) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn filestat(f: *mut File, addr: u64) -> c_int {
+pub(crate) unsafe extern "C" fn filestat(f: *mut File, addr: u64) -> c_int {
     let p = unsafe { myproc() };
 
     if unsafe { (*f).type_ } == FD_INODE || unsafe { (*f).type_ } == FD_DEVICE {
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn filestat(f: *mut File, addr: u64) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c_int {
     if unsafe { (*f).readable } == 0 || n < 0 {
         return -1;
     }
@@ -208,7 +208,7 @@ pub unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> c_int {
     if unsafe { (*f).writable } == 0 || n < 0 {
         return -1;
     }

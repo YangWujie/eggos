@@ -24,7 +24,7 @@ pub struct Pipe {
 const _: () = assert!(core::mem::size_of::<File>() == 40);
 
 #[no_mangle]
-pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_int {
+pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_int {
     unsafe {
         *f0 = ptr::null_mut();
         *f1 = ptr::null_mut();
@@ -79,7 +79,7 @@ pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn pipeclose(pi: *mut Pipe, writable: c_int) {
+pub(crate) unsafe extern "C" fn pipeclose(pi: *mut Pipe, writable: c_int) {
     let guard = unsafe { (*pi).lock.lock() };
 
     unsafe {
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn pipeclose(pi: *mut Pipe, writable: c_int) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
     let mut i = 0 as c_int;
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> c_int 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
 

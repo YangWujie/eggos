@@ -87,7 +87,7 @@ unsafe fn printptr(x: u64) {
 
 /// Print formatted output to the console.
 #[no_mangle]
-pub unsafe extern "C" fn printk(fmt: *const c_char, mut ap: ...) -> i32 {
+pub(crate) unsafe extern "C" fn printk(fmt: *const c_char, mut ap: ...) -> i32 {
     let fmt = fmt.cast::<u8>();
     let _guard = if unsafe { is_panicking() } {
         None
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn printk(fmt: *const c_char, mut ap: ...) -> i32 {
 
 /// Print a panic message and stop forever.
 #[no_mangle]
-pub unsafe extern "C" fn panic(s: *const c_char) -> ! {
+pub(crate) unsafe extern "C" fn panic(s: *const c_char) -> ! {
     unsafe { set_panicking(1) };
     unsafe { printk(c"panic: ".as_ptr()) };
     unsafe { printk(c"%s\n".as_ptr(), s) };

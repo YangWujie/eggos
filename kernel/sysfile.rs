@@ -75,7 +75,7 @@ unsafe fn fdalloc(f: *mut File) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_dup() -> u64 {
+pub(crate) unsafe extern "C" fn sys_dup() -> u64 {
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
         return u64::MAX;
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn sys_dup() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_read() -> u64 {
+pub(crate) unsafe extern "C" fn sys_read() -> u64 {
     let mut p = 0u64;
     let mut n = 0 as c_int;
     unsafe {
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn sys_read() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_write() -> u64 {
+pub(crate) unsafe extern "C" fn sys_write() -> u64 {
     let mut p = 0u64;
     let mut n = 0 as c_int;
     unsafe {
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn sys_write() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_close() -> u64 {
+pub(crate) unsafe extern "C" fn sys_close() -> u64 {
     let mut fd = 0 as c_int;
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, &mut fd, &mut f) } < 0 {
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn sys_close() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_fstat() -> u64 {
+pub(crate) unsafe extern "C" fn sys_fstat() -> u64 {
     let mut st = 0u64;
     unsafe { argaddr(1, &mut st) };
 
@@ -164,7 +164,7 @@ unsafe fn link_bad(ip: *mut Inode) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_link() -> u64 {
+pub(crate) unsafe extern "C" fn sys_link() -> u64 {
     let mut old = [0u8; MAXPATH];
     let mut new = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
@@ -252,7 +252,7 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_unlink() -> u64 {
+pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     let mut path = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
     let mut de = Dirent::default();
@@ -392,12 +392,11 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         iupdate(ip);
     }
 
-    if type_ == T_DIR {
-        if unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) } < 0
-            || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) } < 0
-        {
-            return unsafe { create_fail(ip, dp) };
-        }
+    if type_ == T_DIR
+        && (unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) } < 0
+            || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) } < 0)
+    {
+        return unsafe { create_fail(ip, dp) };
     }
 
     if unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) } < 0 {
@@ -416,7 +415,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_open() -> u64 {
+pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     let mut path = [0u8; MAXPATH];
     let mut omode = 0 as c_int;
 
@@ -504,7 +503,7 @@ pub unsafe extern "C" fn sys_open() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_mkdir() -> u64 {
+pub(crate) unsafe extern "C" fn sys_mkdir() -> u64 {
     let mut path = [0u8; MAXPATH];
 
     unsafe { begin_op() };
@@ -527,7 +526,7 @@ pub unsafe extern "C" fn sys_mkdir() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_mknod() -> u64 {
+pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
     let mut path = [0u8; MAXPATH];
     let mut major = 0 as c_int;
     let mut minor = 0 as c_int;
@@ -564,7 +563,7 @@ pub unsafe extern "C" fn sys_mknod() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_chdir() -> u64 {
+pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
     let mut path = [0u8; MAXPATH];
     let p = unsafe { myproc() };
 
@@ -611,7 +610,7 @@ unsafe fn free_argv(argv: &[*mut c_char; MAXARG]) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_exec() -> u64 {
+pub(crate) unsafe extern "C" fn sys_exec() -> u64 {
     let mut path = [0u8; MAXPATH];
     let mut uargv = 0u64;
     let mut argv: [*mut c_char; MAXARG] = [ptr::null_mut(); MAXARG];
@@ -665,7 +664,7 @@ pub unsafe extern "C" fn sys_exec() -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn sys_pipe() -> u64 {
+pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
     let mut fdarray = 0u64;
     let mut rf: *mut File = ptr::null_mut();
     let mut wf: *mut File = ptr::null_mut();

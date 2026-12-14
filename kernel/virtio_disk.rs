@@ -221,7 +221,7 @@ unsafe fn alloc3_desc(idx: *mut [c_int; 3]) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn virtio_disk_init() {
+pub(crate) unsafe extern "C" fn virtio_disk_init() {
     let d = disk();
     let mut status = 0u32;
 
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn virtio_disk_init() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
+pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
     let d = disk();
     let sector = unsafe { (*b).blockno as u64 * (BSIZE as u64 / 512) };
     let mut guard = unsafe { (*d).vdisk_lock.lock() };
@@ -328,13 +328,13 @@ pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
 
     let req = unsafe { (*d).ops.get_unchecked_mut(i0) };
     unsafe {
-        (*req).type_ = if write != 0 {
+        req.type_ = if write != 0 {
             VIRTIO_BLK_T_OUT
         } else {
             VIRTIO_BLK_T_IN
         };
-        (*req).reserved = 0;
-        (*req).sector = sector;
+        req.reserved = 0;
+        req.sector = sector;
 
         let desc0 = (*d).desc.add(i0);
         (*desc0).addr = req as *mut VirtioBlkReq as u64;
@@ -349,15 +349,15 @@ pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         (*desc1).next = i2 as u16;
 
         let info = (*d).info.get_unchecked_mut(i0);
-        (*info).status = 0xff;
+        info.status = 0xff;
         let desc2 = (*d).desc.add(i2);
-        (*desc2).addr = ptr::addr_of_mut!((*info).status) as u64;
+        (*desc2).addr = ptr::addr_of_mut!(info.status) as u64;
         (*desc2).len = 1;
         (*desc2).flags = VRING_DESC_F_WRITE;
         (*desc2).next = 0;
 
         (*b).disk = 1;
-        (*info).b = b;
+        info.b = b;
 
         let avail = (*d).avail;
         let slot = ((*avail).idx as usize) % NUM;
@@ -377,7 +377,7 @@ pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
             guard = (*d).vdisk_lock.lock();
         }
 
-        (*info).b = ptr::null_mut();
+        info.b = ptr::null_mut();
         free_chain(i0);
     }
 
@@ -385,7 +385,7 @@ pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn virtio_disk_intr() {
+pub(crate) unsafe extern "C" fn virtio_disk_intr() {
     let d = disk();
     let guard = unsafe { (*d).vdisk_lock.lock() };
 
@@ -397,14 +397,14 @@ pub unsafe extern "C" fn virtio_disk_intr() {
         while (*d).used_idx != (*(*d).used).idx {
             io_fence();
             let slot = ((*d).used_idx as usize) % NUM;
-            let id = (*(*(*d).used).ring.get_unchecked(slot)).id as usize;
+            let id = (*(*d).used).ring.get_unchecked(slot).id as usize;
             let info = (*d).info.get_unchecked(id);
 
-            if (*info).status != 0 {
+            if info.status != 0 {
                 panic(c"virtio_disk_intr status".as_ptr());
             }
 
-            let b = (*info).b;
+            let b = info.b;
             (*b).disk = 0;
             wakeup(b.cast::<c_void>());
 

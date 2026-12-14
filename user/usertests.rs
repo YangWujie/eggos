@@ -5,8 +5,8 @@
 use core::ptr::{self, NonNull};
 use xv6user::sys;
 use xv6user::{
-    format, free_raw, malloc_raw, print, print_to, println, vec, String, Vec, O_CREATE, O_RDONLY,
-    O_RDWR, O_TRUNC, O_WRONLY, Stat, T_DIR,
+    format, free_raw, malloc_raw, print, print_to, println, vec, Stat, String, Vec, O_CREATE,
+    O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, T_DIR,
 };
 
 const BSIZE: usize = 1024;
@@ -50,7 +50,6 @@ fn cstr(s: &str) -> Vec<u8> {
     sys::cstr(s)
 }
 
-
 // what if you pass ridiculous pointers to system calls
 // that read user memory with copyin?
 fn copyin(s: &str) {
@@ -90,7 +89,10 @@ fn copyin(s: &str) {
         }
         let n = sys::sys_write(fds[1], addr as *const u8, 8192);
         if n > 0 {
-            println!("write(pipe, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
+            println!(
+                "write(pipe, 0x{:x}, 8192) returned {}, not -1 or 0",
+                addr, n
+            );
             sys::exit(1);
         }
         sys::close(fds[0]);
@@ -248,7 +250,7 @@ fn copyinstr3(s: &str) {
     if ret != -1 {
         println!(
             "unlink({}) returned {}, not -1",
-            sys::cstr_to_string(b as *const u8),
+            unsafe { sys::cstr_to_string(b as *const u8) },
             ret
         );
         sys::exit(1);
@@ -258,7 +260,7 @@ fn copyinstr3(s: &str) {
     if fd != -1 {
         println!(
             "open({}) returned {}, not -1",
-            sys::cstr_to_string(b as *const u8),
+            unsafe { sys::cstr_to_string(b as *const u8) },
             fd
         );
         sys::exit(1);
@@ -268,8 +270,8 @@ fn copyinstr3(s: &str) {
     if ret != -1 {
         println!(
             "link({}, {}) returned {}, not -1",
-            sys::cstr_to_string(b as *const u8),
-            sys::cstr_to_string(b as *const u8),
+            unsafe { sys::cstr_to_string(b as *const u8) },
+            unsafe { sys::cstr_to_string(b as *const u8) },
             ret
         );
         sys::exit(1);
@@ -281,7 +283,7 @@ fn copyinstr3(s: &str) {
     if ret != -1 {
         println!(
             "exec({}) returned {}, not -1",
-            sys::cstr_to_string(b as *const u8),
+            unsafe { sys::cstr_to_string(b as *const u8) },
             fd
         );
         sys::exit(1);
@@ -413,10 +415,7 @@ fn truncate2(s: &str) {
 }
 
 fn truncate3(s: &str) {
-    sys::close(sys::open(
-        "truncfile",
-        O_CREATE | O_TRUNC | O_WRONLY,
-    ));
+    sys::close(sys::open("truncfile", O_CREATE | O_TRUNC | O_WRONLY));
 
     let pid = sys::fork();
     if pid < 0 {
@@ -1220,11 +1219,7 @@ fn sharedfd(s: &str) {
         sys::exit(1);
     }
     let pid = sys::fork();
-    memset(
-        b.as_mut_ptr(),
-        if pid == 0 { b'c' } else { b'p' },
-        b.len(),
-    );
+    memset(b.as_mut_ptr(), if pid == 0 { b'c' } else { b'p' }, b.len());
     for _ in 0..N {
         if sys::sys_write(fd, b.as_ptr(), b.len()) != SZ as i32 {
             println!("{}: write sharedfd failed", s);
@@ -1397,18 +1392,14 @@ fn createdelete(s: &str) {
             name[1] = b'0' + (i as u8);
             let fd = unsafe { sys::open_raw(name.as_ptr(), 0) };
             if (i == 0 || i >= N / 2) && fd < 0 {
-                println!(
-                    "{}: oops createdelete {} didn't exist",
-                    s,
+                println!("{}: oops createdelete {} didn't exist", s, unsafe {
                     sys::cstr_to_string(name.as_ptr())
-                );
+                });
                 sys::exit(1);
             } else if (i >= 1 && i < N / 2) && fd >= 0 {
-                println!(
-                    "{}: oops createdelete {} did exist",
-                    s,
+                println!("{}: oops createdelete {} did exist", s, unsafe {
                     sys::cstr_to_string(name.as_ptr())
-                );
+                });
                 sys::exit(1);
             }
             if fd >= 0 {
@@ -1553,10 +1544,9 @@ fn concreate(s: &str) {
         } else {
             let fd = unsafe { sys::open_raw(file.as_ptr(), O_CREATE | O_RDWR) };
             if fd < 0 {
-                println!(
-                    "concreate create {} failed",
+                println!("concreate create {} failed", unsafe {
                     sys::cstr_to_string(file.as_ptr())
-                );
+                });
                 sys::exit(1);
             }
             sys::close(fd);
@@ -1590,19 +1580,15 @@ fn concreate(s: &str) {
         if de.name[0] == b'C' && de.name[2] == 0 {
             let i = de.name[1] as i32 - b'0' as i32;
             if i < 0 || i >= fa.len() as i32 {
-                println!(
-                    "{}: concreate weird file {}",
-                    s,
+                println!("{}: concreate weird file {}", s, unsafe {
                     sys::cstr_to_string(de.name.as_ptr())
-                );
+                });
                 sys::exit(1);
             }
             if fa[i as usize] != 0 {
-                println!(
-                    "{}: concreate duplicate file {}",
-                    s,
+                println!("{}: concreate duplicate file {}", s, unsafe {
                     sys::cstr_to_string(de.name.as_ptr())
-                );
+                });
                 sys::exit(1);
             }
             fa[i as usize] = 1;
@@ -1912,8 +1898,7 @@ fn bigfile(s: &str) {
             println!("{}: short read bigfile", s);
             sys::exit(1);
         }
-        if unsafe { *buf() } != (i / 2) as u8
-            || unsafe { *buf().add(SZ / 2 - 1) } != (i / 2) as u8
+        if unsafe { *buf() } != (i / 2) as u8 || unsafe { *buf().add(SZ / 2 - 1) } != (i / 2) as u8
         {
             println!("{}: read bigfile wrong data", s);
             sys::exit(1);
@@ -1940,10 +1925,7 @@ fn fourteen(s: &str) {
         println!("{}: mkdir 12345678901234/123456789012345 failed", s);
         sys::exit(1);
     }
-    let mut fd = sys::open(
-        "123456789012345/123456789012345/123456789012345",
-        O_CREATE,
-    );
+    let mut fd = sys::open("123456789012345/123456789012345/123456789012345", O_CREATE);
     if fd < 0 {
         println!(
             "{}: create 123456789012345/123456789012345/123456789012345 failed",
@@ -2522,10 +2504,12 @@ fn fsfull() {
         name[3] = b'0'.wrapping_add(((nfiles % 100) / 10) as u8);
         name[4] = b'0'.wrapping_add((nfiles % 10) as u8);
         name[5] = 0;
-        println!("writing {}", sys::cstr_to_string(name.as_ptr()));
+        println!("writing {}", unsafe { sys::cstr_to_string(name.as_ptr()) });
         let fd = unsafe { sys::open_raw(name.as_ptr(), O_CREATE | O_RDWR) };
         if fd < 0 {
-            println!("open {} failed", sys::cstr_to_string(name.as_ptr()));
+            println!("open {} failed", unsafe {
+                sys::cstr_to_string(name.as_ptr())
+            });
             break;
         }
         let mut total: i32 = 0;
@@ -3453,84 +3437,303 @@ struct Test {
 }
 
 static QUICKTESTS: &[Test] = &[
-    Test { f: copyin, s: "copyin" },
-    Test { f: copyout, s: "copyout" },
-    Test { f: copyinstr1, s: "copyinstr1" },
-    Test { f: copyinstr2, s: "copyinstr2" },
-    Test { f: copyinstr3, s: "copyinstr3" },
-    Test { f: rwsbrk, s: "rwsbrk" },
-    Test { f: truncate1, s: "truncate1" },
-    Test { f: truncate2, s: "truncate2" },
-    Test { f: truncate3, s: "truncate3" },
-    Test { f: openiputtest, s: "openiput" },
-    Test { f: exitiputtest, s: "exitiput" },
-    Test { f: iputtest, s: "iput" },
-    Test { f: opentest, s: "opentest" },
-    Test { f: writetest, s: "writetest" },
-    Test { f: writebig, s: "writebig" },
-    Test { f: createtest, s: "createtest" },
-    Test { f: dirtest, s: "dirtest" },
-    Test { f: exectest, s: "exectest" },
-    Test { f: pipezero, s: "pipezero" },
-    Test { f: pipe1, s: "pipe1" },
-    Test { f: killstatus, s: "killstatus" },
-    Test { f: killzero, s: "killzero" },
-    Test { f: preempt, s: "preempt" },
-    Test { f: exitwait, s: "exitwait" },
-    Test { f: reparent, s: "reparent" },
-    Test { f: twochildren, s: "twochildren" },
-    Test { f: forkfork, s: "forkfork" },
-    Test { f: forkforkfork, s: "forkforkfork" },
-    Test { f: reparent2, s: "reparent2" },
+    Test {
+        f: copyin,
+        s: "copyin",
+    },
+    Test {
+        f: copyout,
+        s: "copyout",
+    },
+    Test {
+        f: copyinstr1,
+        s: "copyinstr1",
+    },
+    Test {
+        f: copyinstr2,
+        s: "copyinstr2",
+    },
+    Test {
+        f: copyinstr3,
+        s: "copyinstr3",
+    },
+    Test {
+        f: rwsbrk,
+        s: "rwsbrk",
+    },
+    Test {
+        f: truncate1,
+        s: "truncate1",
+    },
+    Test {
+        f: truncate2,
+        s: "truncate2",
+    },
+    Test {
+        f: truncate3,
+        s: "truncate3",
+    },
+    Test {
+        f: openiputtest,
+        s: "openiput",
+    },
+    Test {
+        f: exitiputtest,
+        s: "exitiput",
+    },
+    Test {
+        f: iputtest,
+        s: "iput",
+    },
+    Test {
+        f: opentest,
+        s: "opentest",
+    },
+    Test {
+        f: writetest,
+        s: "writetest",
+    },
+    Test {
+        f: writebig,
+        s: "writebig",
+    },
+    Test {
+        f: createtest,
+        s: "createtest",
+    },
+    Test {
+        f: dirtest,
+        s: "dirtest",
+    },
+    Test {
+        f: exectest,
+        s: "exectest",
+    },
+    Test {
+        f: pipezero,
+        s: "pipezero",
+    },
+    Test {
+        f: pipe1,
+        s: "pipe1",
+    },
+    Test {
+        f: killstatus,
+        s: "killstatus",
+    },
+    Test {
+        f: killzero,
+        s: "killzero",
+    },
+    Test {
+        f: preempt,
+        s: "preempt",
+    },
+    Test {
+        f: exitwait,
+        s: "exitwait",
+    },
+    Test {
+        f: reparent,
+        s: "reparent",
+    },
+    Test {
+        f: twochildren,
+        s: "twochildren",
+    },
+    Test {
+        f: forkfork,
+        s: "forkfork",
+    },
+    Test {
+        f: forkforkfork,
+        s: "forkforkfork",
+    },
+    Test {
+        f: reparent2,
+        s: "reparent2",
+    },
     Test { f: mem, s: "mem" },
-    Test { f: sharedfd, s: "sharedfd" },
-    Test { f: fourfiles, s: "fourfiles" },
-    Test { f: createdelete, s: "createdelete" },
-    Test { f: unlinkread, s: "unlinkread" },
-    Test { f: linktest, s: "linktest" },
-    Test { f: concreate, s: "concreate" },
-    Test { f: linkunlink, s: "linkunlink" },
-    Test { f: subdir, s: "subdir" },
-    Test { f: bigwrite, s: "bigwrite" },
-    Test { f: bigfile, s: "bigfile" },
-    Test { f: fourteen, s: "fourteen" },
-    Test { f: rmdot, s: "rmdot" },
-    Test { f: dirfile, s: "dirfile" },
+    Test {
+        f: sharedfd,
+        s: "sharedfd",
+    },
+    Test {
+        f: fourfiles,
+        s: "fourfiles",
+    },
+    Test {
+        f: createdelete,
+        s: "createdelete",
+    },
+    Test {
+        f: unlinkread,
+        s: "unlinkread",
+    },
+    Test {
+        f: linktest,
+        s: "linktest",
+    },
+    Test {
+        f: concreate,
+        s: "concreate",
+    },
+    Test {
+        f: linkunlink,
+        s: "linkunlink",
+    },
+    Test {
+        f: subdir,
+        s: "subdir",
+    },
+    Test {
+        f: bigwrite,
+        s: "bigwrite",
+    },
+    Test {
+        f: bigfile,
+        s: "bigfile",
+    },
+    Test {
+        f: fourteen,
+        s: "fourteen",
+    },
+    Test {
+        f: rmdot,
+        s: "rmdot",
+    },
+    Test {
+        f: dirfile,
+        s: "dirfile",
+    },
     Test { f: iref, s: "iref" },
-    Test { f: forktest, s: "forktest" },
-    Test { f: sbrkbasic, s: "sbrkbasic" },
-    Test { f: sbrkmuch, s: "sbrkmuch" },
-    Test { f: kernmem, s: "kernmem" },
-    Test { f: MAXVAplus, s: "MAXVAplus" },
-    Test { f: sbrkfail, s: "sbrkfail" },
-    Test { f: sbrkarg, s: "sbrkarg" },
-    Test { f: validatetest, s: "validatetest" },
-    Test { f: bsstest, s: "bsstest" },
-    Test { f: bigargtest, s: "bigargtest" },
-    Test { f: argptest, s: "argptest" },
-    Test { f: stacktest, s: "stacktest" },
-    Test { f: nowrite, s: "nowrite" },
-    Test { f: pgbug, s: "pgbug" },
-    Test { f: sbrkbugs, s: "sbrkbugs" },
-    Test { f: sbrklast, s: "sbrklast" },
-    Test { f: sbrk8000, s: "sbrk8000" },
-    Test { f: badarg, s: "badarg" },
-    Test { f: lazy_alloc, s: "lazy_alloc" },
-    Test { f: lazy_unmap, s: "lazy_unmap" },
-    Test { f: lazy_copy, s: "lazy_copy" },
-    Test { f: lazy_copyinstr, s: "lazy_copyinstr" },
-    Test { f: lazy_sbrk, s: "lazy_sbrk" },
-    Test { f: partial_write, s: "partial_write" },
-    Test { f: unlinkcwd, s: "unlinkcwd" },
+    Test {
+        f: forktest,
+        s: "forktest",
+    },
+    Test {
+        f: sbrkbasic,
+        s: "sbrkbasic",
+    },
+    Test {
+        f: sbrkmuch,
+        s: "sbrkmuch",
+    },
+    Test {
+        f: kernmem,
+        s: "kernmem",
+    },
+    Test {
+        f: MAXVAplus,
+        s: "MAXVAplus",
+    },
+    Test {
+        f: sbrkfail,
+        s: "sbrkfail",
+    },
+    Test {
+        f: sbrkarg,
+        s: "sbrkarg",
+    },
+    Test {
+        f: validatetest,
+        s: "validatetest",
+    },
+    Test {
+        f: bsstest,
+        s: "bsstest",
+    },
+    Test {
+        f: bigargtest,
+        s: "bigargtest",
+    },
+    Test {
+        f: argptest,
+        s: "argptest",
+    },
+    Test {
+        f: stacktest,
+        s: "stacktest",
+    },
+    Test {
+        f: nowrite,
+        s: "nowrite",
+    },
+    Test {
+        f: pgbug,
+        s: "pgbug",
+    },
+    Test {
+        f: sbrkbugs,
+        s: "sbrkbugs",
+    },
+    Test {
+        f: sbrklast,
+        s: "sbrklast",
+    },
+    Test {
+        f: sbrk8000,
+        s: "sbrk8000",
+    },
+    Test {
+        f: badarg,
+        s: "badarg",
+    },
+    Test {
+        f: lazy_alloc,
+        s: "lazy_alloc",
+    },
+    Test {
+        f: lazy_unmap,
+        s: "lazy_unmap",
+    },
+    Test {
+        f: lazy_copy,
+        s: "lazy_copy",
+    },
+    Test {
+        f: lazy_copyinstr,
+        s: "lazy_copyinstr",
+    },
+    Test {
+        f: lazy_sbrk,
+        s: "lazy_sbrk",
+    },
+    Test {
+        f: partial_write,
+        s: "partial_write",
+    },
+    Test {
+        f: unlinkcwd,
+        s: "unlinkcwd",
+    },
 ];
 
 static SLOWTESTS: &[Test] = &[
-    Test { f: bigdir, s: "bigdir" },
-    Test { f: manywrites, s: "manywrites" },
-    Test { f: badwrite, s: "badwrite" },
-    Test { f: execout, s: "execout" },
-    Test { f: diskfull, s: "diskfull" },
-    Test { f: outofinodes, s: "outofinodes" },
+    Test {
+        f: bigdir,
+        s: "bigdir",
+    },
+    Test {
+        f: manywrites,
+        s: "manywrites",
+    },
+    Test {
+        f: badwrite,
+        s: "badwrite",
+    },
+    Test {
+        f: execout,
+        s: "execout",
+    },
+    Test {
+        f: diskfull,
+        s: "diskfull",
+    },
+    Test {
+        f: outofinodes,
+        s: "outofinodes",
+    },
 ];
 
 fn run(f: TestFn, s: &'static str) -> bool {

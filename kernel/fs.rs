@@ -131,7 +131,7 @@ unsafe fn readsb(dev: u32, out: *mut Superblock) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fsinit(dev: c_int) {
+pub(crate) unsafe extern "C" fn fsinit(dev: c_int) {
     let sbp = ptr::addr_of_mut!(SB);
     unsafe { readsb(dev as u32, sbp) };
 
@@ -202,7 +202,7 @@ unsafe fn bfree(dev: u32, b: u32) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn iinit() {
+pub(crate) unsafe extern "C" fn iinit() {
     let it = itable();
     let base = unsafe { ptr::addr_of_mut!((*it).inode).cast::<Inode>() };
     let mut i = 0usize;
@@ -249,7 +249,7 @@ unsafe fn iget(dev: u32, inum: u32) -> *mut Inode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
+pub(crate) unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -282,7 +282,7 @@ pub unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn iupdate(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
     let bp = unsafe { bread((*ip).dev, iblock((*ip).inum)) };
     let dip = unsafe {
         (*bp)
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn iupdate(ip: *mut Inode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
+pub(crate) unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
     let it = itable();
     let _guard = unsafe { (*it).lock.lock() };
     unsafe { (*ip).ref_ += 1 };
@@ -317,7 +317,7 @@ pub unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ilock(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
     if ip.is_null() || unsafe { (*ip).ref_ } < 1 {
         unsafe { panic(c"ilock".as_ptr()) };
     }
@@ -356,7 +356,7 @@ pub unsafe extern "C" fn ilock(ip: *mut Inode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn iunlock(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
     if ip.is_null()
         || unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) } == 0
         || unsafe { (*ip).ref_ } < 1
@@ -384,7 +384,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn iput(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
     let it = itable();
     let mut guard = unsafe { (*it).lock.lock() };
 
@@ -414,7 +414,7 @@ pub unsafe extern "C" fn iput(ip: *mut Inode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn iunlockput(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn iunlockput(ip: *mut Inode) {
     unsafe {
         iunlock(ip);
         iput(ip);
@@ -422,7 +422,7 @@ pub unsafe extern "C" fn iunlockput(ip: *mut Inode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ireclaim(dev: c_int) {
+pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -504,7 +504,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn itrunc(ip: *mut Inode) {
+pub(crate) unsafe extern "C" fn itrunc(ip: *mut Inode) {
     let mut i = 0usize;
     while i < NDIRECT {
         let addr = unsafe { *(*ip).addrs.get_unchecked(i) };
@@ -543,7 +543,7 @@ pub unsafe extern "C" fn itrunc(ip: *mut Inode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
+pub(crate) unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
     unsafe {
         (*st).dev = (*ip).dev as c_int;
         (*st).ino = (*ip).inum;
@@ -554,7 +554,7 @@ pub unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn readi(
+pub(crate) unsafe extern "C" fn readi(
     ip: *mut Inode,
     user_dst: c_int,
     mut dst: u64,
@@ -605,7 +605,7 @@ pub unsafe extern "C" fn readi(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn writei(
+pub(crate) unsafe extern "C" fn writei(
     ip: *mut Inode,
     user_src: c_int,
     mut src: u64,
@@ -663,12 +663,12 @@ pub unsafe extern "C" fn writei(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn namecmp(s: *const c_char, t: *const c_char) -> c_int {
+pub(crate) unsafe extern "C" fn namecmp(s: *const c_char, t: *const c_char) -> c_int {
     unsafe { strncmp(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn dirlookup(
+pub(crate) unsafe extern "C" fn dirlookup(
     dp: *mut Inode,
     name: *const c_char,
     poff: *mut u32,
@@ -707,7 +707,7 @@ pub unsafe extern "C" fn dirlookup(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> c_int {
+pub(crate) unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> c_int {
     let ip = unsafe { dirlookup(dp, name, ptr::null_mut()) };
     if !ip.is_null() {
         unsafe { iput(ip) };
@@ -769,7 +769,7 @@ unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
     while unsafe { *path } != b'/' as c_char && unsafe { *path } != 0 {
         path = unsafe { path.add(1) };
     }
-    let len = (path as usize - s as usize) as usize;
+    let len = path as usize - s as usize;
 
     unsafe {
         if len >= DIRSIZ {
@@ -833,12 +833,12 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> *
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn namei(path: *const c_char) -> *mut Inode {
+pub(crate) unsafe extern "C" fn namei(path: *const c_char) -> *mut Inode {
     let mut name = [0u8; DIRSIZ];
     unsafe { namex(path, 0, name.as_mut_ptr().cast::<c_char>()) }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nameiparent(path: *const c_char, name: *mut c_char) -> *mut Inode {
+pub(crate) unsafe extern "C" fn nameiparent(path: *const c_char, name: *mut c_char) -> *mut Inode {
     unsafe { namex(path, 1, name) }
 }

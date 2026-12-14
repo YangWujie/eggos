@@ -125,19 +125,19 @@ unsafe fn kvmmake() -> PageTable {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: u64, perm: c_int) {
+pub(crate) unsafe extern "C" fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: u64, perm: c_int) {
     if unsafe { mappages(kpgtbl, va, sz, pa, perm) } != 0 {
         unsafe { fail(c"kvmmap") };
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kvminit() {
+pub(crate) unsafe extern "C" fn kvminit() {
     unsafe { KERNEL_PAGETABLE = kvmmake() };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kvminithart() {
+pub(crate) unsafe extern "C" fn kvminithart() {
     unsafe { sfence_vma() };
 
     let pa = unsafe { KERNEL_PAGETABLE } as u64;
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn kvminithart() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> *mut Pte {
+pub(crate) unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> *mut Pte {
     if va >= MAXVA {
         unsafe { fail(c"walk") };
     }
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> *m
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn walkaddr(pagetable: PageTable, va: u64) -> u64 {
+pub(crate) unsafe extern "C" fn walkaddr(pagetable: PageTable, va: u64) -> u64 {
     if va >= MAXVA {
         return 0;
     }
@@ -196,17 +196,17 @@ pub unsafe extern "C" fn walkaddr(pagetable: PageTable, va: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mappages(
+pub(crate) unsafe extern "C" fn mappages(
     pagetable: PageTable,
     va: u64,
     size: u64,
     pa: u64,
     perm: c_int,
 ) -> c_int {
-    if va % PGSIZE != 0 {
+    if !va.is_multiple_of(PGSIZE) {
         unsafe { fail(c"mappages: va not aligned") };
     }
-    if size % PGSIZE != 0 {
+    if !size.is_multiple_of(PGSIZE) {
         unsafe { fail(c"mappages: size not aligned") };
     }
     if size == 0 {
@@ -238,7 +238,7 @@ pub unsafe extern "C" fn mappages(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmcreate() -> PageTable {
+pub(crate) unsafe extern "C" fn uvmcreate() -> PageTable {
     let pagetable = unsafe { kalloc() }.cast::<Pte>();
     if pagetable.is_null() {
         return ptr::null_mut();
@@ -248,8 +248,13 @@ pub unsafe extern "C" fn uvmcreate() -> PageTable {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmunmap(pagetable: PageTable, va: u64, npages: u64, do_free: c_int) {
-    if va % PGSIZE != 0 {
+pub(crate) unsafe extern "C" fn uvmunmap(
+    pagetable: PageTable,
+    va: u64,
+    npages: u64,
+    do_free: c_int,
+) {
+    if !va.is_multiple_of(PGSIZE) {
         unsafe { fail(c"uvmunmap: not aligned") };
     }
 
@@ -273,7 +278,7 @@ pub unsafe extern "C" fn uvmunmap(pagetable: PageTable, va: u64, npages: u64, do
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmalloc(
+pub(crate) unsafe extern "C" fn uvmalloc(
     pagetable: PageTable,
     oldsz: u64,
     newsz: u64,
@@ -317,7 +322,7 @@ pub unsafe extern "C" fn uvmalloc(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmdealloc(pagetable: PageTable, oldsz: u64, newsz: u64) -> u64 {
+pub(crate) unsafe extern "C" fn uvmdealloc(pagetable: PageTable, oldsz: u64, newsz: u64) -> u64 {
     if newsz >= oldsz {
         return oldsz;
     }
@@ -350,7 +355,7 @@ unsafe fn freewalk(pagetable: PageTable) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmfree(pagetable: PageTable, sz: u64) {
+pub(crate) unsafe extern "C" fn uvmfree(pagetable: PageTable, sz: u64) {
     if sz > 0 {
         unsafe { uvmunmap(pagetable, 0, pg_round_up(sz) / PGSIZE, 1) };
     }
@@ -358,7 +363,7 @@ pub unsafe extern "C" fn uvmfree(pagetable: PageTable, sz: u64) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmcopy(old: PageTable, new: PageTable, sz: u64) -> c_int {
+pub(crate) unsafe extern "C" fn uvmcopy(old: PageTable, new: PageTable, sz: u64) -> c_int {
     let mut i = 0u64;
 
     while i < sz {
@@ -391,7 +396,7 @@ pub unsafe extern "C" fn uvmcopy(old: PageTable, new: PageTable, sz: u64) -> c_i
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
+pub(crate) unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
     let pte = unsafe { walk(pagetable, va, 0) };
     if pte.is_null() {
         unsafe { fail(c"uvmclear") };
@@ -400,7 +405,7 @@ pub unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn copyout(
+pub(crate) unsafe extern "C" fn copyout(
     pagetable: PageTable,
     psz: u64,
     mut dstva: u64,
@@ -444,7 +449,7 @@ pub unsafe extern "C" fn copyout(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn copyin(
+pub(crate) unsafe extern "C" fn copyin(
     pagetable: PageTable,
     psz: u64,
     dst: *mut u8,
@@ -479,7 +484,7 @@ pub unsafe extern "C" fn copyin(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn copyinstr(
+pub(crate) unsafe extern "C" fn copyinstr(
     pagetable: PageTable,
     psz: u64,
     dst: *mut u8,
@@ -530,7 +535,12 @@ pub unsafe extern "C" fn copyinstr(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn vmfault(pagetable: PageTable, psz: u64, va: u64, _read: c_int) -> u64 {
+pub(crate) unsafe extern "C" fn vmfault(
+    pagetable: PageTable,
+    psz: u64,
+    va: u64,
+    _read: c_int,
+) -> u64 {
     if va >= psz {
         return 0;
     }
@@ -565,7 +575,7 @@ pub unsafe extern "C" fn vmfault(pagetable: PageTable, psz: u64, va: u64, _read:
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ismapped(pagetable: PageTable, va: u64) -> c_int {
+pub(crate) unsafe extern "C" fn ismapped(pagetable: PageTable, va: u64) -> c_int {
     let pte = unsafe { walk(pagetable, va, 0) };
     if pte.is_null() {
         return 0;

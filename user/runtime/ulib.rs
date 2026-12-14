@@ -27,14 +27,19 @@ pub fn atoi_str(s: &str) -> i32 {
 }
 
 /// Convert the kernel-provided `(argc, argv)` into owned Rust strings.
-pub fn args(argc: usize, argv: *const *const u8) -> Vec<String> {
+///
+/// # Safety
+///
+/// `argv` must point to an array of at least `argc` pointers, each pointing
+/// to a NUL-terminated byte string or being null.
+pub unsafe fn args(argc: usize, argv: *const *const u8) -> Vec<String> {
     let mut v = Vec::with_capacity(argc);
     for i in 0..argc {
         let p = unsafe { *argv.add(i) };
         if p.is_null() {
             break;
         }
-        v.push(sys::cstr_to_string(p));
+        v.push(unsafe { sys::cstr_to_string(p) });
     }
     v
 }

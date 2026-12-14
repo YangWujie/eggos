@@ -1,9 +1,7 @@
 #![no_std]
 
 use xv6user::sys;
-use xv6user::{
-    eprintln, format, println, String, Stat, DIRSIZ, O_RDONLY, T_DEVICE, T_DIR, T_FILE,
-};
+use xv6user::{eprintln, format, println, Stat, String, DIRSIZ, O_RDONLY, T_DEVICE, T_DIR, T_FILE};
 
 fn fmtname(path: &str) -> String {
     let p = match path.rfind('/') {
@@ -39,7 +37,13 @@ fn ls(path: &str) {
 
     match st.type_ {
         T_DEVICE | T_FILE => {
-            println!("{} {} {} {}", fmtname(path), st.type_, st.ino, st.size as i32);
+            println!(
+                "{} {} {} {}",
+                fmtname(path),
+                st.type_,
+                st.ino,
+                st.size as i32
+            );
         }
         T_DIR => {
             let mut de = [0u8; 16];
@@ -60,7 +64,13 @@ fn ls(path: &str) {
                     println!("ls: cannot stat {}", full);
                     continue;
                 }
-                println!("{} {} {} {}", fmtname(&full), st2.type_, st2.ino, st2.size as i32);
+                println!(
+                    "{} {} {} {}",
+                    fmtname(&full),
+                    st2.type_,
+                    st2.ino,
+                    st2.size as i32
+                );
             }
         }
         _ => {}

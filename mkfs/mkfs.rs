@@ -129,12 +129,14 @@ fn dinode_to_bytes(din: &Dinode) -> [u8; DINODE_SIZE] {
 }
 
 fn dinode_from_bytes(buf: &[u8]) -> Dinode {
-    let mut din = Dinode::default();
-    din.type_ = get_u16(buf, 0) as i16;
-    din.major = get_u16(buf, 2) as i16;
-    din.minor = get_u16(buf, 4) as i16;
-    din.nlink = get_u16(buf, 6) as i16;
-    din.size = get_u32(buf, 8);
+    let mut din = Dinode {
+        type_: get_u16(buf, 0) as i16,
+        major: get_u16(buf, 2) as i16,
+        minor: get_u16(buf, 4) as i16,
+        nlink: get_u16(buf, 6) as i16,
+        size: get_u32(buf, 8),
+        ..Default::default()
+    };
     for (i, addr) in din.addrs.iter_mut().enumerate() {
         *addr = get_u32(buf, 12 + i * 4);
     }
@@ -167,9 +169,11 @@ fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, type_: u16) -> 
     let inum = *freeinode;
     *freeinode += 1;
 
-    let mut din = Dinode::default();
-    din.type_ = type_ as i16;
-    din.nlink = 1;
+    let din = Dinode {
+        type_: type_ as i16,
+        nlink: 1,
+        ..Default::default()
+    };
     winode(disk, sb, inum, &din);
     inum
 }
@@ -196,13 +200,12 @@ fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, dat
         let fbn = off / BSIZE;
         assert!(fbn < MAXFILE);
 
-        let x;
-        if fbn < NDIRECT {
+        let x = if fbn < NDIRECT {
             if din.addrs[fbn] == 0 {
                 din.addrs[fbn] = *freeblock;
                 *freeblock += 1;
             }
-            x = din.addrs[fbn];
+            din.addrs[fbn]
         } else {
             if din.addrs[NDIRECT] == 0 {
                 din.addrs[NDIRECT] = *freeblock;
@@ -217,8 +220,8 @@ fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, dat
                 *freeblock += 1;
                 disk.wsect(bn, &indirect);
             }
-            x = get_u32(&indirect, idx * 4);
-        }
+            get_u32(&indirect, idx * 4)
+        };
 
         let n1 = n.min((fbn + 1) * BSIZE - off);
         let mut buf = disk.rsect(x);

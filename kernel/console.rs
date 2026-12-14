@@ -46,7 +46,7 @@ fn cons() -> *mut Console {
 
 /// Send one character to the UART without sleeping or using interrupts.
 #[no_mangle]
-pub unsafe extern "C" fn consputc(c: c_int) {
+pub(crate) unsafe extern "C" fn consputc(c: c_int) {
     if c == BACKSPACE {
         unsafe {
             uartputc_sync(b'\x08' as c_int);
@@ -60,7 +60,7 @@ pub unsafe extern "C" fn consputc(c: c_int) {
 
 /// Handle a user-space write to the console.
 #[no_mangle]
-pub unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int) -> c_int {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
 
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int) -> c_
 
 /// Handle a user-space read from the console.
 #[no_mangle]
-pub unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> c_int {
     let target = n;
     let mut remaining = n;
     let c = unsafe { &mut *cons() };
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) ->
 
 /// Handle one input character from the UART interrupt path.
 #[no_mangle]
-pub unsafe extern "C" fn consoleintr(mut c: c_int) {
+pub(crate) unsafe extern "C" fn consoleintr(mut c: c_int) {
     let cons = unsafe { &mut *cons() };
     let _guard = cons.lock.lock();
 
@@ -188,7 +188,7 @@ pub unsafe extern "C" fn consoleintr(mut c: c_int) {
 
 /// Initialize the console and connect it to the device switch table.
 #[no_mangle]
-pub unsafe extern "C" fn consoleinit() {
+pub(crate) unsafe extern "C" fn consoleinit() {
     // The console lock is statically initialized.
     unsafe { uartinit() };
 

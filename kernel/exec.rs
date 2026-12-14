@@ -64,7 +64,7 @@ fn pg_round_up(x: u64) -> u64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {
     let mut perm = 0u64;
     if flags & 0x1 != 0 {
         perm = PTE_X;
@@ -99,7 +99,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int {
+pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int {
     let mut ip: *mut Inode;
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
@@ -216,13 +216,13 @@ pub unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) 
                 break 'body -1;
             }
 
-            let len = unsafe { c_str_len_raw(arg as *const u8) } as u64;
+            let len = unsafe { c_str_len_raw(arg) } as u64;
             sp -= len + 1;
             sp -= sp % 16;
             if sp < stackbase {
                 break 'body -1;
             }
-            if unsafe { copyout(pagetable, sz, sp, arg as *const u8, len + 1) } < 0 {
+            if unsafe { copyout(pagetable, sz, sp, arg, len + 1) } < 0 {
                 break 'body -1;
             }
 
@@ -251,8 +251,8 @@ pub unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) 
 
         unsafe { (*(*p).trapframe).regs[A1_INDEX] = sp };
 
-        let mut last = path as *const u8;
-        let mut s = path as *const u8;
+        let mut last = path;
+        let mut s = path;
         while unsafe { *s } != 0 {
             if unsafe { *s } == b'/' {
                 last = unsafe { s.add(1) };

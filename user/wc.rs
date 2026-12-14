@@ -21,13 +21,7 @@ fn wc(fd: i32, name: &str) {
             if ch == b'\n' {
                 l += 1;
             }
-            if ch == b' '
-                || ch == b'\r'
-                || ch == b'\t'
-                || ch == b'\n'
-                || ch == 0x0b
-                || ch == 0
-            {
+            if ch == b' ' || ch == b'\r' || ch == b'\t' || ch == b'\n' || ch == 0x0b || ch == 0 {
                 inword = false;
             } else if !inword {
                 w += 1;

@@ -60,7 +60,7 @@ pub fn exit(code: i32) -> ! {
     unsafe {
         syscall(SYS_EXIT, code as usize, 0, 0);
     }
-    loop {}
+    unreachable!()
 }
 
 pub fn wait(status: *mut i32) -> i32 {
@@ -264,7 +264,11 @@ pub fn exec(path: &str, args: &[&str]) -> i32 {
 }
 
 /// Copy a C string into a Rust `String` (lossily, for debugging output).
-pub fn cstr_to_string(p: *const u8) -> String {
+///
+/// # Safety
+///
+/// `p` must point to a NUL-terminated byte string.
+pub unsafe fn cstr_to_string(p: *const u8) -> String {
     let mut n = 0usize;
     unsafe {
         while ptr::read_volatile(p.add(n)) != 0 {
