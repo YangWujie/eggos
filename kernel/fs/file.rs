@@ -3,14 +3,14 @@
 use core::ffi::{c_char, c_int};
 use core::ptr::{self, NonNull};
 
+use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
-use crate::fs::{iput, readi, stati, writei, Inode, InodeGuard};
-use crate::log::Txn;
-use crate::pipe::{pipeclose, piperead, pipewrite, Pipe};
-use crate::printk::panic;
-use crate::proc::myproc;
-use crate::spinlock::SpinLock;
-use crate::vm::copyout;
+use crate::fs::log::Txn;
+use crate::fs::pipe::{pipeclose, piperead, pipewrite, Pipe};
+use crate::fs::vfs::{iput, readi, stati, writei, Inode, InodeGuard};
+use crate::mm::vm::copyout;
+use crate::proc::process::myproc;
+use crate::sync::spinlock::SpinLock;
 
 const NFILE: usize = 100;
 const NDEV: usize = 10;

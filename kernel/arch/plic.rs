@@ -3,7 +3,7 @@
 use core::ffi::c_int;
 use core::ptr::{read_volatile, write_volatile};
 
-use crate::proc::cpuid;
+use crate::proc::process::cpuid;
 
 const PLIC: usize = 0x0c00_0000;
 const UART0_IRQ: usize = 10;

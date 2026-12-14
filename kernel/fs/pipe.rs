@@ -4,11 +4,11 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::error::{Errno, KResult};
-use crate::file::{filealloc, fileclose, File, FD_PIPE};
-use crate::kalloc::{kalloc, kfree};
-use crate::proc::{killed, myproc, sleep, sleep_prepare, wakeup};
-use crate::spinlock::{initlock, SpinLock};
-use crate::vm::{copyin, copyout};
+use crate::fs::file::{filealloc, fileclose, File, FD_PIPE};
+use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::vm::{copyin, copyout};
+use crate::proc::process::{killed, myproc, sleep, sleep_prepare, wakeup};
+use crate::sync::spinlock::{initlock, SpinLock};
 
 const PIPESIZE: usize = 512;
 

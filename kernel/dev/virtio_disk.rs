@@ -4,12 +4,12 @@ use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::bio::Buf;
-use crate::kalloc::kalloc;
-use crate::printk::panic;
-use crate::proc::{sleep, sleep_prepare, wakeup};
-use crate::spinlock::SpinLock;
+use crate::dev::printk::panic;
+use crate::fs::bio::Buf;
+use crate::mm::kalloc::kalloc;
+use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::fill_raw;
+use crate::sync::spinlock::SpinLock;
 
 const VIRTIO0: usize = 0x1000_1000;
 const NUM: usize = 8;

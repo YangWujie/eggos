@@ -4,14 +4,14 @@ use core::arch::asm;
 use core::ffi::{c_int, c_ulong, c_void};
 use core::ptr;
 
-use crate::plic::{plic_claim, plic_complete};
-use crate::printk::{panic, printk};
-use crate::proc::{cpuid, kexit, killed, myproc, setkilled, wakeup, yield_cpu};
-use crate::spinlock::SpinLock;
-use crate::syscall::syscall;
-use crate::uart::uartintr;
-use crate::virtio_disk::virtio_disk_intr;
-use crate::vm::vmfault;
+use crate::arch::plic::{plic_claim, plic_complete};
+use crate::arch::uart::uartintr;
+use crate::dev::printk::{panic, printk};
+use crate::dev::virtio_disk::virtio_disk_intr;
+use crate::mm::vm::vmfault;
+use crate::proc::process::{cpuid, kexit, killed, myproc, setkilled, wakeup, yield_cpu};
+use crate::sync::spinlock::SpinLock;
+use crate::syscall::dispatch::syscall;
 
 const PGSIZE: u64 = 4096;
 const MAXVA: u64 = 1 << 38;

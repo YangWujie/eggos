@@ -9,8 +9,8 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::printk::panic;
-use crate::proc::{mycpu, Cpu};
+use crate::dev::printk::panic;
+use crate::proc::process::{mycpu, Cpu};
 
 const SSTATUS_SIE: u64 = 1 << 1;
 

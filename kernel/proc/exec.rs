@@ -3,13 +3,13 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
-use crate::fs::{namei, readi, Inode, InodeGuard};
-use crate::log::Txn;
-use crate::printk::panic;
-use crate::proc::{myproc, proc_freepagetable, proc_pagetable};
+use crate::fs::log::Txn;
+use crate::fs::vfs::{namei, readi, Inode, InodeGuard};
+use crate::mm::vm::{copyout, uvmalloc, uvmclear, walkaddr};
+use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
 use crate::string::{c_str_len_raw, copy_cstr_raw};
-use crate::vm::{copyout, uvmalloc, uvmclear, walkaddr};
 
 const ELF_MAGIC: u32 = 0x464c_457f;
 const ELF_PROG_LOAD: u32 = 1;

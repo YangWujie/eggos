@@ -2,17 +2,17 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::bio::binit;
-use crate::console::consoleinit;
-use crate::file::fileinit;
-use crate::fs::iinit;
-use crate::kalloc::kinit;
-use crate::plic::{plicinit, plicinithart};
-use crate::printk::{printk, printkinit};
-use crate::proc::{cpuid, procinit, scheduler, userinit};
-use crate::trap::{trapinit, trapinithart};
-use crate::virtio_disk::virtio_disk_init;
-use crate::vm::{kvminit, kvminithart};
+use crate::arch::plic::{plicinit, plicinithart};
+use crate::arch::trap::{trapinit, trapinithart};
+use crate::dev::console::consoleinit;
+use crate::dev::printk::{printk, printkinit};
+use crate::dev::virtio_disk::virtio_disk_init;
+use crate::fs::bio::binit;
+use crate::fs::file::fileinit;
+use crate::fs::vfs::iinit;
+use crate::mm::kalloc::kinit;
+use crate::mm::vm::{kvminit, kvminithart};
+use crate::proc::process::{cpuid, procinit, scheduler, userinit};
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 

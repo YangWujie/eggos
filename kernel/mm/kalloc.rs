@@ -5,9 +5,9 @@
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
-use crate::printk::panic;
-use crate::spinlock::SpinLock;
+use crate::dev::printk::panic;
 use crate::string::fill_raw;
+use crate::sync::spinlock::SpinLock;
 
 const PGSIZE: usize = 4096;
 const KERNBASE: usize = 0x8000_0000;

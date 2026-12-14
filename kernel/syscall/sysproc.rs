@@ -3,10 +3,12 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::arch::trap::{ticks, TICKS_LOCK};
 use crate::error::{Errno, KResult};
-use crate::proc::{growproc, kexit, kfork, killed, kkill, kwait, myproc, sleep, sleep_prepare};
-use crate::syscall::{argaddr, argint};
-use crate::trap::{ticks, TICKS_LOCK};
+use crate::proc::process::{
+    growproc, kexit, kfork, killed, kkill, kwait, myproc, sleep, sleep_prepare,
+};
+use crate::syscall::dispatch::{argaddr, argint};
 
 const SBRK_EAGER: c_int = 1;
 const MAXVA: u64 = 1 << 38;

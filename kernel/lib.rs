@@ -3,32 +3,55 @@
 
 //! Shared Rust kernel crate.
 //!
-//! Rust kernel files are modules of this crate so they can use each other's
-//! idiomatic Rust APIs directly. C-compatible exports remain available for the
-//! parts of the kernel that are still written in C.
+//! Kernel code is grouped by subsystem: architecture entry/trap handling,
+//! synchronization, memory management, filesystem, processes, devices, and
+//! syscall entry. C-compatible exports remain only at the assembly boundary.
 
-pub mod bio;
-pub mod console;
+pub mod arch {
+    pub mod plic;
+    pub mod start;
+    pub mod trap;
+    pub mod uart;
+}
+
+pub mod dev {
+    pub mod console;
+    pub mod printk;
+    pub mod virtio_disk;
+}
+
 pub mod error;
-pub mod exec;
-pub mod file;
-pub mod fs;
-pub mod kalloc;
+
+pub mod fs {
+    pub mod bio;
+    pub mod file;
+    pub mod log;
+    pub mod pipe;
+    pub mod vfs;
+}
+
 #[path = "main.rs"]
 pub mod kernel_main;
-pub mod log;
-pub mod pipe;
-pub mod plic;
-pub mod printk;
-pub mod proc;
-pub mod sleeplock;
-pub mod spinlock;
-pub mod start;
+
+pub mod mm {
+    pub mod kalloc;
+    pub mod vm;
+}
+
+pub mod proc {
+    pub mod exec;
+    pub mod process;
+}
+
 pub mod string;
-pub mod syscall;
-pub mod sysfile;
-pub mod sysproc;
-pub mod trap;
-pub mod uart;
-pub mod virtio_disk;
-pub mod vm;
+
+pub mod sync {
+    pub mod sleeplock;
+    pub mod spinlock;
+}
+
+pub mod syscall {
+    pub mod dispatch;
+    pub mod sysfile;
+    pub mod sysproc;
+}

@@ -3,12 +3,12 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::bio::{bpin, bread, bunpin, bwrite, Buf};
+use crate::dev::printk::{panic, printk};
 use crate::error::KResult;
-use crate::printk::{panic, printk};
-use crate::proc::{sleep, sleep_prepare, wakeup};
-use crate::spinlock::SpinLock;
+use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
+use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::copy_raw;
+use crate::sync::spinlock::SpinLock;
 
 const BSIZE: usize = 1024;
 const MAXOPBLOCKS: c_int = 10;

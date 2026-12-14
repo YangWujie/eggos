@@ -3,22 +3,22 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
+use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
-use crate::exec::kexec;
-use crate::file::{
+use crate::fs::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
 };
-use crate::fs::{
+use crate::fs::log::Txn;
+use crate::fs::pipe::pipealloc;
+use crate::fs::vfs::{
     dirlink, dirlookup, ialloc, iput, itrunc, iupdate, namecmp, namei, nameiparent, readi, writei,
     Dirent, Inode, InodeGuard,
 };
-use crate::kalloc::{kalloc, kfree};
-use crate::log::Txn;
-use crate::pipe::pipealloc;
-use crate::printk::panic;
-use crate::proc::myproc;
-use crate::syscall::{argaddr, argint, argstr, fetchaddr, fetchstr};
-use crate::vm::copyout;
+use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::vm::copyout;
+use crate::proc::exec::kexec;
+use crate::proc::process::myproc;
+use crate::syscall::dispatch::{argaddr, argint, argstr, fetchaddr, fetchstr};
 
 const NOFILE: usize = 16;
 const MAXPATH: usize = 128;

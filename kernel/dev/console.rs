@@ -6,12 +6,12 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::file::{devsw, Devsw};
-use crate::proc::{
+use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
+use crate::fs::file::{devsw, Devsw};
+use crate::proc::process::{
     either_copyin, either_copyout, killed, myproc, procdump, sleep, sleep_prepare, wakeup,
 };
-use crate::spinlock::SpinLock;
-use crate::uart::{uartinit, uartputc_sync, uartwrite};
+use crate::sync::spinlock::SpinLock;
 
 const INPUT_BUF_SIZE: usize = 128;
 const BACKSPACE: c_int = 0x100;

@@ -3,15 +3,15 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 
-use crate::bio::bread;
+use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
-use crate::file::Stat;
-use crate::log::{initlog, log_write, Superblock, Txn};
-use crate::printk::{panic, printk};
-use crate::proc::{either_copyin, either_copyout, myproc};
-use crate::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
-use crate::spinlock::SpinLock;
+use crate::fs::bio::bread;
+use crate::fs::file::Stat;
+use crate::fs::log::{initlog, log_write, Superblock, Txn};
+use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
+use crate::sync::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
+use crate::sync::spinlock::SpinLock;
 
 const BSIZE: u32 = 1024;
 const NINODE: usize = 50;

@@ -5,19 +5,19 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::arch::trap::prepare_return;
+use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
-use crate::exec::kexec;
-use crate::file::{fileclose, filedup, File};
-use crate::fs::{fsinit, idup, iput, namei, Inode};
-use crate::kalloc::{kalloc, kfree};
-use crate::log::Txn;
-use crate::printk::{panic, printk};
-use crate::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
-use crate::string::{copy_cstr_raw, copy_raw};
-use crate::trap::prepare_return;
-use crate::vm::{
+use crate::fs::file::{fileclose, filedup, File};
+use crate::fs::log::Txn;
+use crate::fs::vfs::{fsinit, idup, iput, namei, Inode};
+use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::vm::{
     copyin, copyout, kvmmap, mappages, uvmalloc, uvmcopy, uvmcreate, uvmdealloc, uvmfree, uvmunmap,
 };
+use crate::proc::exec::kexec;
+use crate::string::{copy_cstr_raw, copy_raw};
+use crate::sync::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 
 const NPROC: usize = 64;
 const NCPU: usize = 8;

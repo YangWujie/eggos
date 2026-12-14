@@ -3,10 +3,10 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
-use crate::printk::{panic, printk};
-use crate::proc::myproc;
-use crate::vm::{copyin, copyinstr};
+use crate::mm::vm::{copyin, copyinstr};
+use crate::proc::process::myproc;
 
 const A0_INDEX: usize = 9;
 const A7_INDEX: usize = 16;
@@ -36,12 +36,12 @@ const SYS_SYNC: usize = 22;
 
 type SyscallFn = unsafe fn() -> KResult<u64>;
 
-use crate::log::sys_sync;
-use crate::sysfile::{
+use crate::fs::log::sys_sync;
+use crate::syscall::sysfile::{
     sys_chdir, sys_close, sys_dup, sys_exec, sys_fstat, sys_link, sys_mkdir, sys_mknod, sys_open,
     sys_pipe, sys_read, sys_unlink, sys_write,
 };
-use crate::sysproc::{
+use crate::syscall::sysproc::{
     sys_exit, sys_fork, sys_getpid, sys_kill, sys_pause, sys_sbrk, sys_uptime, sys_wait,
 };
 

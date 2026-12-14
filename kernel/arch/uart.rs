@@ -4,10 +4,10 @@ use core::ffi::{c_int, c_void};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use crate::console::consoleintr;
-use crate::printk::{is_panicked, is_panicking};
-use crate::proc::{sleep, sleep_prepare, wakeup};
-use crate::spinlock::{pop_off, push_off, SpinLock};
+use crate::dev::console::consoleintr;
+use crate::dev::printk::{is_panicked, is_panicking};
+use crate::proc::process::{sleep, sleep_prepare, wakeup};
+use crate::sync::spinlock::{pop_off, push_off, SpinLock};
 
 const UART0: usize = 0x1000_0000;
 

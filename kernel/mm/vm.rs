@@ -4,10 +4,10 @@ use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
 
+use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
-use crate::kalloc::{kalloc, kfree};
-use crate::printk::panic;
-use crate::proc::proc_mapstacks;
+use crate::mm::kalloc::{kalloc, kfree};
+use crate::proc::process::proc_mapstacks;
 use crate::string::{copy_raw, fill_raw};
 
 type Pte = u64;

@@ -3,10 +3,10 @@
 use core::ffi::c_int;
 use core::ptr;
 
-use crate::printk::panic;
-use crate::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
-use crate::spinlock::SpinLock;
-use crate::virtio_disk::virtio_disk_rw;
+use crate::dev::printk::panic;
+use crate::dev::virtio_disk::virtio_disk_rw;
+use crate::sync::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
+use crate::sync::spinlock::SpinLock;
 
 const BSIZE: usize = 1024;
 const NBUF: usize = 30;

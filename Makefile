@@ -87,13 +87,13 @@ $K/%.o: $K/%.S
 # trampoline.S includes these headers.
 $K/trampoline.o: $K/riscv.h $K/memlayout.h
 
-KERNEL_RUST_SRCS = $(wildcard $K/*.rs)
+KERNEL_RUST_SRCS = $(wildcard $K/*.rs $K/*/*.rs)
 
 $K/kernel_rust.o: $(KERNEL_RUST_SRCS)
 	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=lib --crate-name=kernel_rust --emit=obj -o $@ $K/lib.rs
 
 tags: $(OBJS)
-	etags kernel/*.S kernel/*.rs mkfs/*.rs
+	etags kernel/*.S kernel/*.rs kernel/*/*.rs mkfs/*.rs
 
 # ---------------------------------------------------------------------------
 # Rust user runtime and programs.
@@ -218,4 +218,4 @@ check-qemu-version:
 
 .PHONY: fmt
 fmt:
-	rustfmt --edition 2021 $(wildcard kernel/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)
+	rustfmt --edition 2021 $(wildcard kernel/*.rs kernel/*/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)

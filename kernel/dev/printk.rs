@@ -3,8 +3,8 @@
 use core::ffi::{c_char, c_int, c_uint, c_ulong, c_ulonglong};
 use core::ptr;
 
-use crate::console::consputc;
-use crate::spinlock::SpinLock;
+use crate::dev::console::consputc;
+use crate::sync::spinlock::SpinLock;
 
 static DIGITS: &[u8; 16] = b"0123456789abcdef";
 

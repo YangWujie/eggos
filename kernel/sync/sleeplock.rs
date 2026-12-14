@@ -3,8 +3,8 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
-use crate::proc::{myproc, sleep, sleep_prepare, wakeup};
-use crate::spinlock::{acquire, initlock, release, SpinLock};
+use crate::proc::process::{myproc, sleep, sleep_prepare, wakeup};
+use crate::sync::spinlock::{acquire, initlock, release, SpinLock};
 
 /// Matches the xv6 `struct sleeplock` layout.
 pub struct Sleeplock {
