@@ -348,7 +348,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         (*desc0).next = i1 as u16;
 
         let desc1 = (*d).desc.add(i1);
-        (*desc1).addr = (*b).data.as_mut_ptr() as u64;
+        (*desc1).addr = (*b).data_ptr() as u64;
         (*desc1).len = BSIZE as u32;
         (*desc1).flags = if write != 0 { 0 } else { VRING_DESC_F_WRITE } | VRING_DESC_F_NEXT;
         (*desc1).next = i2 as u16;

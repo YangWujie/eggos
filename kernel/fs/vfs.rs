@@ -94,7 +94,7 @@ unsafe fn readsb(dev: u32, out: *mut Superblock) {
     unsafe {
         copy_raw(
             out.cast::<u8>(),
-            bp.data.as_ptr(),
+            bp.data().as_ptr(),
             core::mem::size_of::<Superblock>(),
         );
     }
@@ -116,7 +116,7 @@ pub(crate) unsafe extern "C" fn fsinit(dev: c_int) {
 unsafe fn bzero(dev: u32, bno: u32) {
     let mut bp = bread(dev, bno);
     unsafe {
-        fill_raw(bp.data.as_mut_ptr(), 0, BSIZE as usize);
+        fill_raw(bp.data_mut().as_mut_ptr(), 0, BSIZE as usize);
         log_write(bp.as_ptr());
     }
 }
@@ -133,9 +133,9 @@ unsafe fn balloc(dev: u32) -> Option<u32> {
             let m = 1u8 << (bi % 8);
             let idx = (bi / 8) as usize;
 
-            if bp.data[idx] & m == 0 {
+            if bp.data()[idx] & m == 0 {
                 unsafe {
-                    bp.data[idx] |= m;
+                    bp.data_mut()[idx] |= m;
                     log_write(bp.as_ptr());
                 }
                 drop(bp);
@@ -158,12 +158,12 @@ unsafe fn bfree(dev: u32, b: u32) {
     let m = 1u8 << (bi % 8);
     let idx = (bi / 8) as usize;
 
-    if bp.data[idx] & m == 0 {
+    if bp.data()[idx] & m == 0 {
         unsafe { panic(c"freeing free block".as_ptr()) };
     }
 
     unsafe {
-        bp.data[idx] &= !m;
+        bp.data_mut()[idx] &= !m;
         log_write(bp.as_ptr());
     }
 }
@@ -214,7 +214,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
     while inum < unsafe { (*sbp).ninodes } {
         let mut bp = bread(dev, iblock(inum));
         let dip = unsafe {
-            bp.data
+            bp.data_mut()
                 .as_mut_ptr()
                 .cast::<Dinode>()
                 .add((inum % IPB) as usize)
@@ -241,7 +241,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
 pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
     let mut bp = bread(unsafe { (*ip).dev }, iblock(unsafe { (*ip).inum }));
     let dip = unsafe {
-        bp.data
+        bp.data_mut()
             .as_mut_ptr()
             .cast::<Dinode>()
             .add(((*ip).inum % IPB) as usize)
@@ -281,7 +281,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
     if unsafe { (*ip).valid } == 0 {
         let bp = bread(unsafe { (*ip).dev }, iblock(unsafe { (*ip).inum }));
         let dip = unsafe {
-            bp.data
+            bp.data()
                 .as_ptr()
                 .cast::<Dinode>()
                 .add(((*ip).inum % IPB) as usize)
@@ -388,7 +388,7 @@ impl Drop for InodeGuard {
 unsafe fn ifree(dev: u32, inum: u32) {
     let mut bp = bread(dev, iblock(inum));
     let dip = unsafe {
-        bp.data
+        bp.data_mut()
             .as_mut_ptr()
             .cast::<Dinode>()
             .add((inum % IPB) as usize)
@@ -444,7 +444,12 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
 
     while inum < unsafe { (*sbp).ninodes } {
         let bp = bread(dev as u32, iblock(inum));
-        let dip = unsafe { bp.data.as_ptr().cast::<Dinode>().add((inum % IPB) as usize) };
+        let dip = unsafe {
+            bp.data()
+                .as_ptr()
+                .cast::<Dinode>()
+                .add((inum % IPB) as usize)
+        };
 
         let mut ip: *mut Inode = ptr::null_mut();
         if unsafe { (*dip).kind } != 0 && unsafe { (*dip).nlink } == 0 {
@@ -489,7 +494,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
         }
 
         let mut bp = bread(unsafe { (*ip).dev }, addr);
-        let a = bp.data.as_mut_ptr().cast::<u32>();
+        let a = bp.data_mut().as_mut_ptr().cast::<u32>();
         let mut addr = unsafe { *a.add(bn as usize) };
         if addr == 0 {
             let new_addr = (unsafe { balloc((*ip).dev) })?;
@@ -522,7 +527,7 @@ pub(crate) unsafe extern "C" fn itrunc(ip: *mut Inode) {
     let indirect = unsafe { *(*ip).addrs.get_unchecked(NDIRECT) };
     if indirect != 0 {
         let bp = bread(unsafe { (*ip).dev }, indirect);
-        let a = bp.data.as_ptr().cast::<u32>();
+        let a = bp.data().as_ptr().cast::<u32>();
         let mut j = 0usize;
         while j < NINDIRECT {
             let addr = unsafe { *a.add(j) };
@@ -580,13 +585,14 @@ pub(crate) unsafe fn readi(
         let Some(addr) = (unsafe { bmap(ip, off / BSIZE) }) else {
             break;
         };
-        let mut bp = bread(unsafe { (*ip).dev }, addr);
+        let bp = bread(unsafe { (*ip).dev }, addr);
         let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
         let src = unsafe {
-            bp.data
-                .as_mut_ptr()
+            bp.data()
+                .as_ptr()
                 .add((off % BSIZE) as usize)
                 .cast::<c_void>()
+                .cast_mut()
         };
 
         if unsafe { either_copyout(user_dst, dst, src, m as u64) }.is_err() {
@@ -625,7 +631,7 @@ pub(crate) unsafe fn writei(
         let mut bp = bread(unsafe { (*ip).dev }, addr);
         let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
         let dst = unsafe {
-            bp.data
+            bp.data_mut()
                 .as_mut_ptr()
                 .add((off % BSIZE) as usize)
                 .cast::<c_void>()

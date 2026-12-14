@@ -1,5 +1,6 @@
 //! Buffer cache.
 
+use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::ptr;
 
@@ -11,6 +12,11 @@ use crate::sync::spinlock::SpinLock;
 const BSIZE: usize = 1024;
 const NBUF: usize = 30;
 
+/// 8-byte aligned sector buffer so on-disk struct casts (`Dinode`, `u32`,
+/// `Logheader`) are always properly aligned regardless of `Buf` field layout.
+#[repr(align(8))]
+pub(crate) struct BlockData(pub(crate) [u8; BSIZE]);
+
 pub struct Buf {
     pub(crate) valid: c_int,
     pub(crate) disk: c_int,
@@ -20,7 +26,7 @@ pub struct Buf {
     pub(crate) refcnt: u32,
     pub(crate) prev: *mut Buf,
     pub(crate) next: *mut Buf,
-    pub(crate) data: [u8; BSIZE],
+    pub(crate) data: UnsafeCell<BlockData>,
 }
 
 impl Buf {
@@ -34,8 +40,14 @@ impl Buf {
             refcnt: 0,
             prev: ptr::null_mut(),
             next: ptr::null_mut(),
-            data: [0; BSIZE],
+            data: UnsafeCell::new(BlockData([0; BSIZE])),
         }
+    }
+
+    /// Raw pointer to the 8-byte-aligned block data buffer.
+    #[inline]
+    pub(crate) fn data_ptr(&self) -> *mut u8 {
+        self.data.get().cast::<u8>()
     }
 }
 
@@ -91,7 +103,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
         if unsafe { (*b).dev == dev && (*b).blockno == blockno } {
             unsafe { (*b).refcnt += 1 };
             drop(guard);
-            unsafe { acquiresleep(ptr::addr_of_mut!((*b).lock)) };
+            unsafe { acquiresleep(ptr::addr_of!((*b).lock)) };
             return b;
         }
         b = unsafe { (*b).next };
@@ -107,7 +119,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
                 (*b).refcnt = 1;
             }
             drop(guard);
-            unsafe { acquiresleep(ptr::addr_of_mut!((*b).lock)) };
+            unsafe { acquiresleep(ptr::addr_of!((*b).lock)) };
             return b;
         }
         b = unsafe { (*b).prev };
@@ -119,6 +131,8 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
 
 /// A locked buffer returned by [`bread`].
 ///
+/// Only exposes the sleeplock-protected block data (never `&mut Buf`), so
+/// concurrent `bcache` metadata updates under `BCACHE.lock` never alias.
 /// The buffer is released automatically when the guard is dropped.
 #[must_use = "the buffer is released when the guard is dropped"]
 pub(crate) struct BufGuard {
@@ -129,19 +143,17 @@ impl BufGuard {
     pub(crate) fn as_ptr(&self) -> *mut Buf {
         self.b
     }
-}
 
-impl core::ops::Deref for BufGuard {
-    type Target = Buf;
-
-    fn deref(&self) -> &Buf {
-        unsafe { &*self.b }
+    /// Borrow the 8-byte-aligned block payload.
+    #[inline]
+    pub(crate) fn data(&self) -> &[u8; BSIZE] {
+        unsafe { &(*(*self.b).data.get()).0 }
     }
-}
 
-impl core::ops::DerefMut for BufGuard {
-    fn deref_mut(&mut self) -> &mut Buf {
-        unsafe { &mut *self.b }
+    /// Mutably borrow the 8-byte-aligned block payload.
+    #[inline]
+    pub(crate) fn data_mut(&mut self) -> &mut [u8; BSIZE] {
+        unsafe { &mut (*(*self.b).data.get()).0 }
     }
 }
 
@@ -161,18 +173,18 @@ pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
 }
 
 pub(crate) unsafe fn bwrite(b: *mut Buf) {
-    if !unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } {
+    if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
         unsafe { panic(c"bwrite".as_ptr()) };
     }
     unsafe { virtio_disk_rw(b, 1) };
 }
 
 pub(crate) unsafe fn brelse(b: *mut Buf) {
-    if !unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } {
+    if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
         unsafe { panic(c"brelse".as_ptr()) };
     }
 
-    unsafe { releasesleep(ptr::addr_of_mut!((*b).lock)) };
+    unsafe { releasesleep(ptr::addr_of!((*b).lock)) };
 
     let bc = ptr::addr_of_mut!(BCACHE);
     let head = unsafe { ptr::addr_of_mut!((*bc).head) };

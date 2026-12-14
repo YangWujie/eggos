@@ -82,7 +82,11 @@ unsafe fn install_trans(recovering: c_int) {
         );
 
         unsafe {
-            copy_raw(dbuf.data.as_mut_ptr(), lbuf.data.as_ptr(), BSIZE as usize);
+            copy_raw(
+                dbuf.data_mut().as_mut_ptr(),
+                lbuf.data().as_ptr(),
+                BSIZE as usize,
+            );
             bwrite(dbuf.as_ptr());
             if recovering == 0 {
                 bunpin(dbuf.as_ptr());
@@ -98,7 +102,7 @@ unsafe fn install_trans(recovering: c_int) {
 unsafe fn read_head() {
     let log = unsafe { &mut *log_ptr() };
     let buf = bread(log.dev as u32, log.start as u32);
-    let lh = buf.data.as_ptr() as *const Logheader;
+    let lh = buf.data().as_ptr() as *const Logheader;
 
     log.lh.n = unsafe { (*lh).n };
     let mut i = 0 as c_int;
@@ -113,7 +117,7 @@ unsafe fn read_head() {
 unsafe fn write_head() {
     let log = unsafe { &mut *log_ptr() };
     let mut buf = bread(log.dev as u32, log.start as u32);
-    let hb = buf.data.as_mut_ptr() as *mut Logheader;
+    let hb = buf.data_mut().as_mut_ptr() as *mut Logheader;
 
     unsafe { (*hb).n = log.lh.n };
     let mut i = 0 as c_int;
@@ -230,7 +234,11 @@ unsafe fn write_log() {
         );
 
         unsafe {
-            copy_raw(to.data.as_mut_ptr(), from.data.as_ptr(), BSIZE as usize);
+            copy_raw(
+                to.data_mut().as_mut_ptr(),
+                from.data().as_ptr(),
+                BSIZE as usize,
+            );
             bwrite(to.as_ptr());
         }
 
