@@ -461,22 +461,22 @@ pub(crate) unsafe fn ireclaim(dev: c_int) {
 
 unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
     if bn < NDIRECT as u32 {
-        let mut addr = unsafe { *(*ip).addrs.get_unchecked(bn as usize) };
+        let mut addr = unsafe { (*ip).addrs[bn as usize] };
         if addr == 0 {
             let a = (unsafe { balloc((*ip).dev) })?;
             addr = a;
-            unsafe { *(*ip).addrs.get_unchecked_mut(bn as usize) = addr };
+            unsafe { (*ip).addrs[bn as usize] = addr };
         }
         return Some(addr);
     }
 
     let bn = bn - NDIRECT as u32;
     if bn < NINDIRECT as u32 {
-        let mut addr = unsafe { *(*ip).addrs.get_unchecked(NDIRECT) };
+        let mut addr = unsafe { (*ip).addrs[NDIRECT] };
         if addr == 0 {
             let a = (unsafe { balloc((*ip).dev) })?;
             addr = a;
-            unsafe { *(*ip).addrs.get_unchecked_mut(NDIRECT) = addr };
+            unsafe { (*ip).addrs[NDIRECT] = addr };
         }
 
         let mut bp = bread(unsafe { (*ip).dev }, addr);
@@ -497,19 +497,17 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
 }
 
 pub(crate) unsafe fn itrunc(ip: *mut Inode) {
-    let mut i = 0usize;
-    while i < NDIRECT {
-        let addr = unsafe { *(*ip).addrs.get_unchecked(i) };
+    for i in 0..NDIRECT {
+        let addr = unsafe { (*ip).addrs[i] };
         if addr != 0 {
             unsafe {
                 bfree((*ip).dev, addr);
-                *(*ip).addrs.get_unchecked_mut(i) = 0;
+                (*ip).addrs[i] = 0;
             }
         }
-        i += 1;
     }
 
-    let indirect = unsafe { *(*ip).addrs.get_unchecked(NDIRECT) };
+    let indirect = unsafe { (*ip).addrs[NDIRECT] };
     if indirect != 0 {
         let bp = bread(unsafe { (*ip).dev }, indirect);
         let a = bp.data().as_ptr().cast::<u32>();
@@ -524,7 +522,7 @@ pub(crate) unsafe fn itrunc(ip: *mut Inode) {
         drop(bp);
         unsafe {
             bfree((*ip).dev, indirect);
-            *(*ip).addrs.get_unchecked_mut(NDIRECT) = 0;
+            (*ip).addrs[NDIRECT] = 0;
         }
     }
 

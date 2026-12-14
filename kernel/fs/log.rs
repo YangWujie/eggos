@@ -64,7 +64,7 @@ unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool
     let mut tail = 0 as c_int;
 
     while tail < lh.n {
-        let dst_block = unsafe { *lh.block.get_unchecked(tail as usize) };
+        let dst_block = lh.block[tail as usize];
         if recovering {
             kprintln!("recovering tail {} dst {}", tail, dst_block);
         }
@@ -96,12 +96,8 @@ unsafe fn read_head(dev: u32, start: c_int) -> Logheader {
     let mut out = Logheader::empty();
 
     out.n = unsafe { (*src).n };
-    let mut i = 0 as c_int;
-    while i < out.n {
-        unsafe {
-            *out.block.get_unchecked_mut(i as usize) = *(*src).block.get_unchecked(i as usize);
-        }
-        i += 1;
+    for i in 0..(out.n as usize) {
+        out.block[i] = unsafe { (*src).block[i] };
     }
     out
 }
@@ -111,12 +107,8 @@ unsafe fn write_head(dev: u32, start: c_int, lh: &Logheader) {
     let hb = buf.data_mut().as_mut_ptr().cast::<Logheader>();
 
     unsafe { (*hb).n = lh.n };
-    let mut i = 0 as c_int;
-    while i < lh.n {
-        unsafe {
-            *(*hb).block.get_unchecked_mut(i as usize) = *lh.block.get_unchecked(i as usize);
-        }
-        i += 1;
+    for i in 0..(lh.n as usize) {
+        unsafe { (*hb).block[i] = lh.block[i] };
     }
 
     unsafe {
@@ -214,8 +206,7 @@ unsafe fn write_log(dev: u32, start: c_int, lh: &Logheader) {
 
     while tail < lh.n {
         let mut to = bread(dev, (start + tail + 1) as u32);
-        let from = bread(dev, unsafe { *lh.block.get_unchecked(tail as usize) }
-            as u32);
+        let from = bread(dev, lh.block[tail as usize] as u32);
 
         unsafe {
             copy_raw(
@@ -253,15 +244,13 @@ pub(crate) unsafe fn log_write(b: *mut Buf) {
     let blockno = unsafe { (*b).blockno };
     let mut i = 0 as c_int;
     while i < log.lh.n {
-        if unsafe { *log.lh.block.get_unchecked(i as usize) } == blockno as c_int {
+        if log.lh.block[i as usize] == blockno as c_int {
             break;
         }
         i += 1;
     }
 
-    unsafe {
-        *log.lh.block.get_unchecked_mut(i as usize) = blockno as c_int;
-    }
+    log.lh.block[i as usize] = blockno as c_int;
     if i == log.lh.n {
         unsafe { bpin(b) };
         log.lh.n += 1;

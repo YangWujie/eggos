@@ -138,13 +138,11 @@ impl DiskState {
     }
 
     fn alloc_desc(&mut self) -> Option<usize> {
-        let mut i = 0usize;
-        while i < NUM {
-            if unsafe { *self.free.get_unchecked(i) } {
-                unsafe { *self.free.get_unchecked_mut(i) = false };
+        for (i, slot) in self.free.iter_mut().enumerate() {
+            if *slot {
+                *slot = false;
                 return Some(i);
             }
-            i += 1;
         }
         None
     }
@@ -153,7 +151,7 @@ impl DiskState {
         if i >= NUM {
             panic!("free_desc 1");
         }
-        if unsafe { *self.free.get_unchecked(i) } {
+        if self.free[i] {
             panic!("free_desc 2");
         }
 
@@ -168,7 +166,7 @@ impl DiskState {
                     next: 0,
                 },
             );
-            *self.free.get_unchecked_mut(i) = true;
+            self.free[i] = true;
             wakeup(free_chan());
         }
     }
@@ -190,12 +188,10 @@ impl DiskState {
         let mut i = 0usize;
         while i < 3 {
             match self.alloc_desc() {
-                Some(id) => unsafe { *idx.get_unchecked_mut(i) = id },
+                Some(id) => idx[i] = id,
                 None => {
-                    let mut j = 0usize;
-                    while j < i {
-                        unsafe { self.free_desc(*idx.get_unchecked(j)) };
-                        j += 1;
+                    for &prev in &idx[..i] {
+                        unsafe { self.free_desc(prev) };
                     }
                     return None;
                 }
@@ -307,11 +303,7 @@ pub(crate) unsafe fn virtio_disk_init() {
         write_reg(VIRTIO_MMIO_QUEUE_READY, 1);
     }
 
-    let mut i = 0usize;
-    while i < NUM {
-        unsafe { *disk.free.get_unchecked_mut(i) = true };
-        i += 1;
-    }
+    disk.free = [true; NUM];
 
     status |= VIRTIO_CONFIG_S_DRIVER_OK;
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
@@ -328,8 +320,8 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         disk = disk.sleep(free_chan());
     };
 
-    let req_ptr = unsafe { DMA_SLOTS.ops.get_unchecked(i0) }.get();
-    let status_ptr = unsafe { DMA_SLOTS.status.get_unchecked(i0) }.get();
+    let req_ptr = DMA_SLOTS.ops[i0].get();
+    let status_ptr = DMA_SLOTS.status[i0].get();
 
     unsafe {
         write_volatile(
@@ -377,7 +369,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         );
 
         write_volatile(ptr::addr_of_mut!((*b).disk), 1);
-        *disk.inflight.get_unchecked_mut(i0) = b;
+        disk.inflight[i0] = b;
 
         let avail = disk.avail;
         let avail_idx = read_volatile(ptr::addr_of!((*avail).idx));
@@ -395,7 +387,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
             disk = disk.sleep(b.cast::<c_void>());
         }
 
-        *disk.inflight.get_unchecked_mut(i0) = ptr::null_mut();
+        disk.inflight[i0] = ptr::null_mut();
         disk.free_chain(i0);
     }
 }
@@ -418,13 +410,13 @@ pub(crate) unsafe fn virtio_disk_intr() {
                     .add(slot),
             );
             let id = elem.id as usize;
-            let status_byte = read_volatile(DMA_SLOTS.status.get_unchecked(id).get());
+            let status_byte = read_volatile(DMA_SLOTS.status[id].get());
 
             if status_byte != 0 {
                 panic!("virtio_disk_intr status");
             }
 
-            let b = *disk.inflight.get_unchecked(id);
+            let b = disk.inflight[id];
             write_volatile(ptr::addr_of_mut!((*b).disk), 0);
             wakeup(b.cast::<c_void>());
 

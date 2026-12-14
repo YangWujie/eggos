@@ -33,7 +33,7 @@ unsafe fn argfd(n: c_int) -> Option<(c_int, *mut File)> {
         return None;
     }
 
-    let f = unsafe { *(*myproc()).ofile.get_unchecked(fd as usize) };
+    let f = unsafe { (*myproc()).ofile[fd as usize] };
     if f.is_null() {
         return None;
     }
@@ -46,8 +46,8 @@ unsafe fn fdalloc(f: *mut File) -> Option<c_int> {
     let mut fd = 0usize;
 
     while fd < NOFILE {
-        if unsafe { *(*p).ofile.get_unchecked(fd) }.is_null() {
-            unsafe { *(*p).ofile.get_unchecked_mut(fd) = f };
+        if unsafe { (*p).ofile[fd] }.is_null() {
+            unsafe { (*p).ofile[fd] = f };
             return Some(fd as c_int);
         }
         fd += 1;
@@ -105,7 +105,7 @@ pub(crate) unsafe fn sys_close() -> KResult<u64> {
     };
 
     unsafe {
-        *(*myproc()).ofile.get_unchecked_mut(fd as usize) = ptr::null_mut();
+        (*myproc()).ofile[fd as usize] = ptr::null_mut();
         fileclose(f);
     }
     Ok(0)
@@ -549,7 +549,7 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
 
     let Some(fd1) = (unsafe { fdalloc(wf) }) else {
         unsafe {
-            *(*p).ofile.get_unchecked_mut(fd0 as usize) = ptr::null_mut();
+            (*p).ofile[fd0 as usize] = ptr::null_mut();
             fileclose(rf);
             fileclose(wf);
         }
@@ -578,8 +578,8 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
         .is_err()
     {
         unsafe {
-            *(*p).ofile.get_unchecked_mut(fd0 as usize) = ptr::null_mut();
-            *(*p).ofile.get_unchecked_mut(fd1 as usize) = ptr::null_mut();
+            (*p).ofile[fd0 as usize] = ptr::null_mut();
+            (*p).ofile[fd1 as usize] = ptr::null_mut();
             fileclose(rf);
             fileclose(wf);
         }

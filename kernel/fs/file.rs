@@ -103,15 +103,12 @@ static FTABLE: FileTable = FileTable {
 
 pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
     let _guard = FTABLE.lock.lock();
-    let mut i = 0usize;
-
-    while i < NFILE {
-        let f = unsafe { FTABLE.slots.get_unchecked(i) }.get();
+    for slot in &FTABLE.slots {
+        let f = slot.get();
         if unsafe { (*f).refs } == 0 {
             unsafe { (*f).refs = 1 };
             return NonNull::new(f);
         }
-        i += 1;
     }
 
     None
