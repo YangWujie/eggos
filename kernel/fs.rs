@@ -397,6 +397,18 @@ impl InodeGuard {
     pub(crate) unsafe fn from_locked_put(ip: *mut Inode) -> InodeGuard {
         InodeGuard { ip, put: true }
     }
+
+    /// Relinquish the guard without unlocking, transferring the lock to the
+    /// caller.
+    ///
+    /// # Safety
+    ///
+    /// The caller must eventually unlock and release the inode reference.
+    pub(crate) unsafe fn into_raw(self) -> *mut Inode {
+        let ip = self.ip;
+        core::mem::forget(self);
+        ip
+    }
 }
 
 impl Drop for InodeGuard {

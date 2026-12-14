@@ -8,8 +8,8 @@ use crate::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
 };
 use crate::fs::{
-    dirlink, dirlookup, ialloc, ilock, iput, itrunc, iunlockput, iupdate, namecmp, namei,
-    nameiparent, readi, writei, Dirent, Inode, InodeGuard,
+    dirlink, dirlookup, ialloc, iput, itrunc, iupdate, namecmp, namei, nameiparent, readi, writei,
+    Dirent, Inode, InodeGuard,
 };
 use crate::kalloc::{kalloc, kfree};
 use crate::log::Txn;
@@ -330,16 +330,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     0
 }
 
-unsafe fn create_fail(ip: *mut Inode, dp: *mut Inode) -> *mut Inode {
-    let _dp = unsafe { InodeGuard::from_locked_put(dp) };
-    let _ip = unsafe { InodeGuard::from_locked_put(ip) };
-    unsafe {
-        (*ip).nlink = 0;
-        iupdate(ip);
-    }
-    ptr::null_mut()
-}
-
 unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mut Inode {
     let mut name = [0u8; DIRSIZ];
     let dp = unsafe { nameiparent(path, name.as_mut_ptr().cast::<c_char>()) };
@@ -347,37 +337,33 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         return ptr::null_mut();
     }
 
-    unsafe { ilock(dp) };
+    let dp_guard = InodeGuard::lock_put(dp);
     if unsafe { (*dp).nlink } == 0 {
-        unsafe { iunlockput(dp) };
         return ptr::null_mut();
     }
     if type_ == T_DIR && unsafe { (*dp).nlink } == NLINK_MAX {
-        unsafe { iunlockput(dp) };
         return ptr::null_mut();
     }
 
     let ip = unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), ptr::null_mut()) };
     if !ip.is_null() {
-        unsafe { iunlockput(dp) };
-        unsafe { ilock(ip) };
+        drop(dp_guard);
+        let ip_guard = InodeGuard::lock_put(ip);
         if type_ == T_FILE
             && (unsafe { (*ip).type_ } == T_FILE || unsafe { (*ip).type_ } == T_DEVICE)
         {
-            return ip;
+            return unsafe { ip_guard.into_raw() };
         }
-        unsafe { iunlockput(ip) };
         return ptr::null_mut();
     }
 
     let ip = unsafe { ialloc((*dp).dev, type_) };
     if ip.is_null() {
-        unsafe { iunlockput(dp) };
         return ptr::null_mut();
     }
 
+    let ip_guard = InodeGuard::lock_put(ip);
     unsafe {
-        ilock(ip);
         (*ip).major = major;
         (*ip).minor = minor;
         (*ip).nlink = 1;
@@ -388,11 +374,19 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         && (unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) } < 0
             || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) } < 0)
     {
-        return unsafe { create_fail(ip, dp) };
+        unsafe {
+            (*ip).nlink = 0;
+            iupdate(ip);
+        }
+        return ptr::null_mut();
     }
 
     if unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) } < 0 {
-        return unsafe { create_fail(ip, dp) };
+        unsafe {
+            (*ip).nlink = 0;
+            iupdate(ip);
+        }
+        return ptr::null_mut();
     }
 
     if type_ == T_DIR {
@@ -402,8 +396,8 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         }
     }
 
-    unsafe { iunlockput(dp) };
-    ip
+    drop(dp_guard);
+    unsafe { ip_guard.into_raw() }
 }
 
 #[no_mangle]
@@ -429,14 +423,11 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         if ip.is_null() {
             return u64::MAX;
         }
-        unsafe { ilock(ip) };
+        let ip_guard = InodeGuard::lock_put(ip);
         if unsafe { (*ip).type_ } == T_DIR && omode != O_RDONLY {
-            unsafe {
-                iunlockput(ip);
-            }
             return u64::MAX;
         }
-        ip
+        unsafe { ip_guard.into_raw() }
     };
 
     let _ilock = unsafe { InodeGuard::from_locked(ip) };

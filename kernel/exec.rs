@@ -3,8 +3,8 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
-use crate::fs::{ilock, iunlockput, namei, readi, Inode};
-use crate::log::{begin_op, end_op};
+use crate::fs::{namei, readi, Inode, InodeGuard};
+use crate::log::Txn;
 use crate::printk::panic;
 use crate::proc::{myproc, proc_freepagetable, proc_pagetable};
 use crate::string::{c_str_len_raw, copy_cstr_raw};
@@ -100,96 +100,91 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int {
-    let mut ip: *mut Inode;
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
 
     let result = 'body: {
-        unsafe { begin_op() };
-
-        ip = unsafe { namei(path) };
-        if ip.is_null() {
-            unsafe { end_op() };
-            break 'body -1;
-        }
-        unsafe { ilock(ip) };
-
         let mut elf = Elfhdr::default();
-        if unsafe {
-            readi(
-                ip,
-                0,
-                &mut elf as *mut Elfhdr as u64,
-                0,
-                core::mem::size_of::<Elfhdr>() as u32,
-            )
-        } != core::mem::size_of::<Elfhdr>() as c_int
+
         {
-            break 'body -1;
-        }
-
-        if elf.magic != ELF_MAGIC {
-            break 'body -1;
-        }
-
-        let p = unsafe { myproc() };
-        pagetable = unsafe { proc_pagetable(p) };
-        if pagetable.is_null() {
-            break 'body -1;
-        }
-
-        let mut off = elf.phoff as u32;
-        let mut i = 0u16;
-        while i < elf.phnum {
-            let mut ph = Proghdr::default();
+            let _txn = Txn::begin();
+            let ip = unsafe { namei(path) };
+            if ip.is_null() {
+                break 'body -1;
+            }
+            let _ilock = InodeGuard::lock_put(ip);
             if unsafe {
                 readi(
                     ip,
                     0,
-                    &mut ph as *mut Proghdr as u64,
-                    off,
-                    core::mem::size_of::<Proghdr>() as u32,
+                    &mut elf as *mut Elfhdr as u64,
+                    0,
+                    core::mem::size_of::<Elfhdr>() as u32,
                 )
-            } != core::mem::size_of::<Proghdr>() as c_int
+            } != core::mem::size_of::<Elfhdr>() as c_int
             {
                 break 'body -1;
             }
 
-            if ph.type_ == ELF_PROG_LOAD {
-                if ph.memsz < ph.filesz {
-                    break 'body -1;
-                }
+            if elf.magic != ELF_MAGIC {
+                break 'body -1;
+            }
 
-                let end = match ph.vaddr.checked_add(ph.memsz) {
-                    Some(end) => end,
-                    None => break 'body -1,
-                };
+            let p = unsafe { myproc() };
+            pagetable = unsafe { proc_pagetable(p) };
+            if pagetable.is_null() {
+                break 'body -1;
+            }
 
-                if ph.vaddr % PGSIZE != 0 {
-                    break 'body -1;
-                }
-
-                let sz1 = unsafe { uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int)) };
-                if sz1 == 0 {
-                    break 'body -1;
-                }
-                sz = sz1;
-
-                if unsafe { loadseg(pagetable, ph.vaddr, ip, ph.off as u32, ph.filesz as u32) } < 0
+            let mut off = elf.phoff as u32;
+            let mut i = 0u16;
+            while i < elf.phnum {
+                let mut ph = Proghdr::default();
+                if unsafe {
+                    readi(
+                        ip,
+                        0,
+                        &mut ph as *mut Proghdr as u64,
+                        off,
+                        core::mem::size_of::<Proghdr>() as u32,
+                    )
+                } != core::mem::size_of::<Proghdr>() as c_int
                 {
                     break 'body -1;
                 }
+
+                if ph.type_ == ELF_PROG_LOAD {
+                    if ph.memsz < ph.filesz {
+                        break 'body -1;
+                    }
+
+                    let end = match ph.vaddr.checked_add(ph.memsz) {
+                        Some(end) => end,
+                        None => break 'body -1,
+                    };
+
+                    if ph.vaddr % PGSIZE != 0 {
+                        break 'body -1;
+                    }
+
+                    let sz1 =
+                        unsafe { uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int)) };
+                    if sz1 == 0 {
+                        break 'body -1;
+                    }
+                    sz = sz1;
+
+                    if unsafe { loadseg(pagetable, ph.vaddr, ip, ph.off as u32, ph.filesz as u32) }
+                        < 0
+                    {
+                        break 'body -1;
+                    }
+                }
+
+                off = off.wrapping_add(core::mem::size_of::<Proghdr>() as u32);
+                i += 1;
             }
-
-            off = off.wrapping_add(core::mem::size_of::<Proghdr>() as u32);
-            i += 1;
         }
-
-        unsafe {
-            iunlockput(ip);
-            end_op();
-        }
-        ip = ptr::null_mut();
 
         let p = unsafe { myproc() };
         let oldsz = unsafe { (*p).sz };
@@ -273,16 +268,8 @@ pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c
         argc as c_int
     };
 
-    if result < 0 {
-        if !pagetable.is_null() {
-            unsafe { proc_freepagetable(pagetable, sz) };
-        }
-        if !ip.is_null() {
-            unsafe {
-                iunlockput(ip);
-                end_op();
-            }
-        }
+    if result < 0 && !pagetable.is_null() {
+        unsafe { proc_freepagetable(pagetable, sz) };
     }
 
     result
