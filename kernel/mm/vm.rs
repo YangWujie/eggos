@@ -89,20 +89,17 @@ unsafe fn kvmmake() -> PageTable {
     kpgtbl
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: u64, perm: c_int) {
+pub(crate) unsafe fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: u64, perm: c_int) {
     if unsafe { mappages(kpgtbl, va, sz, pa, perm) }.is_err() {
         fail("kvmmap");
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kvminit() {
+pub(crate) unsafe fn kvminit() {
     KERNEL_PAGETABLE.store(unsafe { kvmmake() }, Ordering::Release);
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kvminithart() {
+pub(crate) unsafe fn kvminithart() {
     unsafe { sfence_vma() };
 
     let pt = KERNEL_PAGETABLE.load(Ordering::Acquire);
@@ -200,13 +197,7 @@ pub(crate) unsafe fn uvmcreate() -> Option<NonNull<Pte>> {
     Some(pagetable)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uvmunmap(
-    pagetable: PageTable,
-    va: u64,
-    npages: u64,
-    do_free: c_int,
-) {
+pub(crate) unsafe fn uvmunmap(pagetable: PageTable, va: u64, npages: u64, do_free: c_int) {
     if !va.is_multiple_of(PGSIZE) {
         fail("uvmunmap: not aligned");
     }
@@ -278,8 +269,7 @@ pub(crate) unsafe fn uvmalloc(
     Ok(newsz)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uvmdealloc(pagetable: PageTable, oldsz: u64, newsz: u64) -> u64 {
+pub(crate) unsafe fn uvmdealloc(pagetable: PageTable, oldsz: u64, newsz: u64) -> u64 {
     if newsz >= oldsz {
         return oldsz;
     }
@@ -311,8 +301,7 @@ unsafe fn freewalk(pagetable: PageTable) {
     unsafe { kfree(pagetable.cast::<c_void>()) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uvmfree(pagetable: PageTable, sz: u64) {
+pub(crate) unsafe fn uvmfree(pagetable: PageTable, sz: u64) {
     if sz > 0 {
         unsafe { uvmunmap(pagetable, 0, pg_round_up(sz) / PGSIZE, 1) };
     }
@@ -355,8 +344,7 @@ pub(crate) unsafe fn uvmcopy(old: PageTable, new: PageTable, sz: u64) -> KResult
     Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
+pub(crate) unsafe fn uvmclear(pagetable: PageTable, va: u64) {
     let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
         fail("uvmclear");
     };

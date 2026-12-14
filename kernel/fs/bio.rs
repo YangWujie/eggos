@@ -93,8 +93,7 @@ unsafe impl Sync for BufPool {}
 static BCACHE_META: SpinLock<BcacheMeta> = SpinLock::new_with(b"bcache\0", BcacheMeta::new());
 static BUFS: BufPool = BufPool([const { UnsafeCell::new(Buf::new()) }; NBUF]);
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn binit() {
+pub(crate) unsafe fn binit() {
     let mut meta = BCACHE_META.lock();
     meta.prev[HEAD] = HEAD;
     meta.next[HEAD] = HEAD;

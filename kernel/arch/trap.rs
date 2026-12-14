@@ -44,17 +44,10 @@ fn kernelvec_addr() -> u64 {
     kernelvec as *const () as u64
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn trapinit() {
-    // TICKS_LOCK is statically initialized.
-}
-
-#[no_mangle]
-pub(crate) unsafe extern "C" fn trapinithart() {
+pub(crate) unsafe fn trapinithart() {
     unsafe { w_stvec(kernelvec_addr()) };
 }
 
-#[no_mangle]
 pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     if unsafe { r_sstatus() } & SSTATUS_SPP != 0 {
         panic!("usertrap: not from user mode");
@@ -127,8 +120,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     make_satp(unsafe { (*p).pagetable })
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn prepare_return() {
+pub(crate) unsafe fn prepare_return() {
     let p = unsafe { myproc() };
     let trapframe = unsafe { (*p).trapframe };
 
@@ -189,8 +181,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn clockintr() {
+pub(crate) unsafe fn clockintr() {
     if unsafe { cpuid() } == 0 {
         let mut t = TICKS.lock();
         *t = t.wrapping_add(1);

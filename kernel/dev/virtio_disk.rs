@@ -224,8 +224,7 @@ unsafe fn write_reg(reg: usize, value: u32) {
     unsafe { write_volatile((VIRTIO0 + reg) as *mut u32, value) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn virtio_disk_init() {
+pub(crate) unsafe fn virtio_disk_init() {
     let mut disk = DISK.lock();
     let mut status = 0u32;
 
@@ -318,8 +317,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_init() {
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
+pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
     let sector = unsafe { (*b).blockno as u64 * (BSIZE as u64 / 512) };
     let mut disk = DISK.lock();
 
@@ -402,8 +400,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn virtio_disk_intr() {
+pub(crate) unsafe fn virtio_disk_intr() {
     let mut disk = DISK.lock();
 
     unsafe {

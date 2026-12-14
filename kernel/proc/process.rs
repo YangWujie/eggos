@@ -178,8 +178,7 @@ unsafe fn holding_proc(p: *mut Proc) -> bool {
     unsafe { holding(ptr::addr_of_mut!((*p).lock)) }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
+pub(crate) unsafe fn proc_mapstacks(kpgtbl: *mut u64) {
     let mut i = 0usize;
     while i < NPROC {
         let Some(pa) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
@@ -192,8 +191,7 @@ pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn procinit() {
+pub(crate) unsafe fn procinit() {
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
     while i < NPROC {
@@ -206,19 +204,16 @@ pub(crate) unsafe extern "C" fn procinit() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn cpuid() -> c_int {
+pub(crate) unsafe fn cpuid() -> c_int {
     unsafe { r_tp() as c_int }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn mycpu() -> *mut Cpu {
+pub(crate) unsafe fn mycpu() -> *mut Cpu {
     let id = unsafe { cpuid() } as usize;
     unsafe { ptr::addr_of_mut!(CPUS).cast::<Cpu>().add(id) }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn myproc() -> *mut Proc {
+pub(crate) unsafe fn myproc() -> *mut Proc {
     unsafe { push_off() };
     let p = unsafe { (*mycpu()).proc };
     unsafe { pop_off() };
@@ -340,8 +335,7 @@ pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
     NonNull::new(pagetable)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
+pub(crate) unsafe fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
     unsafe {
         uvmunmap(pagetable, TRAMPOLINE, 1, 0);
         uvmunmap(pagetable, TRAPFRAME, 1, 0);
@@ -349,8 +343,7 @@ pub(crate) unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64)
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn userinit() {
+pub(crate) unsafe fn userinit() {
     let p = unsafe { allocproc() };
     INITPROC.store(p, Ordering::Release);
 
@@ -550,8 +543,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn scheduler() -> ! {
+pub(crate) unsafe fn scheduler() -> ! {
     let c = unsafe { mycpu() };
     unsafe { (*c).proc = ptr::null_mut() };
 
@@ -588,8 +580,7 @@ pub(crate) unsafe extern "C" fn scheduler() -> ! {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sched() {
+pub(crate) unsafe fn sched() {
     let p = unsafe { myproc() };
 
     if !unsafe { holding_proc(p) } {
@@ -654,8 +645,7 @@ pub(crate) unsafe fn forkret() {
     unsafe { f(satp) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
+pub(crate) unsafe fn sleep_prepare(chan: *mut c_void) {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -667,8 +657,7 @@ pub(crate) unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sleep() {
+pub(crate) unsafe fn sleep() {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -680,8 +669,7 @@ pub(crate) unsafe extern "C" fn sleep() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn wakeup(chan: *mut c_void) {
+pub(crate) unsafe fn wakeup(chan: *mut c_void) {
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
 
@@ -729,8 +717,7 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
     Err(Errno::Inval)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn setkilled(p: *mut Proc) {
+pub(crate) unsafe fn setkilled(p: *mut Proc) {
     unsafe {
         lock_proc(p);
         (*p).killed = 1;
@@ -777,8 +764,7 @@ pub(crate) unsafe fn either_copyin(
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn procdump() {
+pub(crate) unsafe fn procdump() {
     static STATES: [&str; 6] = ["unused", "used", "sleep ", "runble", "run   ", "zombie"];
 
     kprintln!();

@@ -24,16 +24,14 @@ fn sclaim(hart: usize) -> usize {
     PLIC + 0x201004 + hart * 0x2000
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn plicinit() {
+pub(crate) unsafe fn plicinit() {
     unsafe {
         write_volatile((PLIC + UART0_IRQ_USIZE * 4) as *mut u32, 1);
         write_volatile((PLIC + VIRTIO0_IRQ_USIZE * 4) as *mut u32, 1);
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn plicinithart() {
+pub(crate) unsafe fn plicinithart() {
     let hart = unsafe { cpuid() } as usize;
 
     unsafe {
@@ -45,14 +43,12 @@ pub(crate) unsafe extern "C" fn plicinithart() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn plic_claim() -> c_int {
+pub(crate) unsafe fn plic_claim() -> c_int {
     let hart = unsafe { cpuid() } as usize;
     unsafe { read_volatile(sclaim(hart) as *const u32) as c_int }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn plic_complete(irq: c_int) {
+pub(crate) unsafe fn plic_complete(irq: c_int) {
     let hart = unsafe { cpuid() } as usize;
     unsafe { write_volatile(sclaim(hart) as *mut u32, irq as u32) };
 }

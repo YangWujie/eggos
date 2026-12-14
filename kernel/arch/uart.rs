@@ -44,8 +44,7 @@ unsafe fn write_reg(reg: usize, value: u8) {
     unsafe { write_volatile((UART0 + reg) as *mut u8, value) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uartinit() {
+pub(crate) unsafe fn uartinit() {
     unsafe {
         // Disable interrupts.
         write_reg(IER, 0x00);
@@ -73,8 +72,7 @@ pub(crate) unsafe extern "C" fn uartinit() {
 /// Transmit `buf[..n]` through the UART.
 ///
 /// This may sleep and therefore must not be called from interrupt context.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
+pub(crate) unsafe fn uartwrite(buf: *const u8, n: c_int) {
     let mut busy = TX_BUSY.lock();
 
     let mut i = 0i32;
@@ -94,8 +92,7 @@ pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
 /// Write one byte synchronously, without interrupts.
 ///
 /// Used by `printk` and by the console echo path.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uartputc_sync(c: c_int) {
+pub(crate) unsafe fn uartputc_sync(c: c_int) {
     let panicking = is_panicking();
 
     if !panicking {
@@ -129,8 +126,7 @@ unsafe fn uartgetc() -> c_int {
 }
 
 /// Handle a UART interrupt.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn uartintr() {
+pub(crate) unsafe fn uartintr() {
     // Acknowledge the interrupt.
     unsafe { read_reg(ISR) };
 

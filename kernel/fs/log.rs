@@ -131,8 +131,7 @@ unsafe fn recover_from_log(dev: u32, start: c_int) {
     unsafe { write_head(dev, start, &empty) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
+pub(crate) unsafe fn initlog(dev: c_int, sb: *mut Superblock) {
     if core::mem::size_of::<Logheader>() >= BSIZE as usize {
         panic!("initlog: too big logheader");
     }
@@ -148,8 +147,7 @@ pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
     unsafe { recover_from_log(dev, start) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn begin_op() {
+pub(crate) unsafe fn begin_op() {
     let mut log = LOG.lock();
 
     loop {
@@ -164,8 +162,7 @@ pub(crate) unsafe extern "C" fn begin_op() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn end_op() {
+pub(crate) unsafe fn end_op() {
     let commit_snap = {
         let mut log = LOG.lock();
 
@@ -243,8 +240,7 @@ unsafe fn commit(dev: u32, start: c_int, lh: &Logheader) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
+pub(crate) unsafe fn log_write(b: *mut Buf) {
     let mut log = LOG.lock();
 
     if log.lh.n >= LOGBLOCKS as c_int {

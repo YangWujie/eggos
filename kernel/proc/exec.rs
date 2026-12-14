@@ -54,8 +54,7 @@ struct Proghdr {
 const _: () = assert!(core::mem::size_of::<Elfhdr>() == 64);
 const _: () = assert!(core::mem::size_of::<Proghdr>() == 56);
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {
+pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
     let mut perm = 0u64;
     if flags & 0x1 != 0 {
         perm = PTE_X;

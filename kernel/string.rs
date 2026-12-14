@@ -1,10 +1,8 @@
 //! Kernel memory and string routines.
 //!
-//! This module provides two layers:
-//!
-//! - idiomatic Rust helpers operating on byte slices and pointers;
-//! - C-compatible exported functions retained while the rest of the kernel is
-//!   still written in C.
+//! Provides idiomatic Rust slice helpers, raw pointer helpers for kernel
+//! internals, and the compiler-builtin memory intrinsics (`memset`, `memcmp`,
+//! `bcmp`, `memmove`, `memcpy`) required in `#![no_std]`.
 //!
 //! The low-level byte loops use volatile accesses so LLVM does not turn them
 //! back into calls to `memcpy`, `memmove`, or `memset`, which would recurse
@@ -230,10 +228,10 @@ pub(crate) unsafe fn copy_cstr_raw(dst: *mut u8, src: *const u8, cap: usize) {
     while i + 1 < cap {
         let c = unsafe { read_volatile(src.add(i)) };
         unsafe { write_volatile(dst.add(i), c) };
-        i += 1;
         if c == 0 {
-            break;
+            return;
         }
+        i += 1;
     }
     unsafe { write_volatile(dst.add(i), 0) };
 }
@@ -272,7 +270,7 @@ pub(crate) unsafe extern "C" fn memmove(
     dst
 }
 
-// memcpy exists to placate GCC. Use memmove semantics.
+// memcpy exists to satisfy LLVM/compiler builtins. Use memmove semantics.
 #[no_mangle]
 #[inline(never)]
 pub(crate) unsafe extern "C" fn memcpy(
@@ -282,35 +280,4 @@ pub(crate) unsafe extern "C" fn memcpy(
 ) -> *mut c_void {
     unsafe { copy_raw(dst.cast::<u8>(), src.cast::<u8>(), n) };
     dst
-}
-
-#[no_mangle]
-#[inline(never)]
-pub(crate) unsafe extern "C" fn strncmp(p: *const u8, q: *const u8, n: usize) -> i32 {
-    unsafe { compare_cstr_raw(p, q, n) }
-}
-
-#[no_mangle]
-#[inline(never)]
-pub(crate) unsafe extern "C" fn strncpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
-    if n > 0 {
-        unsafe { copy_fixed_raw(s, t, n as usize) };
-    }
-    s
-}
-
-/// Like `strncpy` but guaranteed to NUL-terminate.
-#[no_mangle]
-#[inline(never)]
-pub(crate) unsafe extern "C" fn safestrcpy(s: *mut u8, t: *const u8, n: i32) -> *mut u8 {
-    if n > 0 {
-        unsafe { copy_cstr_raw(s, t, n as usize) };
-    }
-    s
-}
-
-#[no_mangle]
-#[inline(never)]
-pub(crate) unsafe extern "C" fn strlen(s: *const u8) -> usize {
-    unsafe { c_str_len_raw(s) }
 }

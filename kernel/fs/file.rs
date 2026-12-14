@@ -101,12 +101,6 @@ static FTABLE: FileTable = FileTable {
     slots: [const { UnsafeCell::new(File::new()) }; NFILE],
 };
 
-#[no_mangle]
-pub(crate) unsafe fn fileinit() {
-    // FTABLE is statically initialized.
-}
-
-#[no_mangle]
 pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
     let _guard = FTABLE.lock.lock();
     let mut i = 0usize;
@@ -123,7 +117,6 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
     None
 }
 
-#[no_mangle]
 pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
     let _guard = FTABLE.lock.lock();
     if unsafe { (*f).refs } < 1 {
@@ -133,7 +126,6 @@ pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
     f
 }
 
-#[no_mangle]
 pub(crate) unsafe fn fileclose(f: *mut File) {
     let guard = FTABLE.lock.lock();
 

@@ -45,15 +45,13 @@ unsafe fn freerange(start: usize, limit: usize) {
 }
 
 /// Initialize the physical page allocator.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kinit() {
+pub(crate) unsafe fn kinit() {
     // KMEM_LOCK is statically initialized.
     unsafe { freerange(end_addr(), PHYSTOP) };
 }
 
 /// Free one 4096-byte physical page.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kfree(pa: *mut c_void) {
+pub(crate) unsafe fn kfree(pa: *mut c_void) {
     let addr = pa as usize;
 
     if !addr.is_multiple_of(PGSIZE) || addr < end_addr() || addr >= PHYSTOP {

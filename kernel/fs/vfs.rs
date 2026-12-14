@@ -15,7 +15,7 @@ use crate::fs_layout::{
 use crate::kprintln;
 use crate::param::NINODE;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
-use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
+use crate::string::{compare_cstr_raw, copy_fixed_raw, copy_raw, fill_raw};
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
@@ -101,8 +101,7 @@ unsafe fn readsb(dev: u32, out: *mut Superblock) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn fsinit(dev: c_int) {
+pub(crate) unsafe fn fsinit(dev: c_int) {
     let sbp = SB.0.get();
     unsafe { readsb(dev as u32, sbp) };
 
@@ -169,11 +168,6 @@ unsafe fn bfree(dev: u32, b: u32) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn iinit() {
-    // ITABLE and each inode's sleeplock are statically initialized.
-}
-
 unsafe fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     let guard = ITABLE.lock.lock();
     let mut empty: *mut Inode = ptr::null_mut();
@@ -234,8 +228,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     None
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
+pub(crate) unsafe fn iupdate(ip: *mut Inode) {
     let mut bp = bread(unsafe { (*ip).dev }, iblock(unsafe { (*ip).inum }));
     let dip = unsafe {
         bp.data_mut()
@@ -259,15 +252,13 @@ pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
+pub(crate) unsafe fn idup(ip: *mut Inode) -> *mut Inode {
     let _guard = ITABLE.lock.lock();
     unsafe { (*ip).refs += 1 };
     ip
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
+pub(crate) unsafe fn ilock(ip: *mut Inode) {
     if ip.is_null() || unsafe { (*ip).refs } < 1 {
         panic!("ilock");
     }
@@ -303,8 +294,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
+pub(crate) unsafe fn iunlock(ip: *mut Inode) {
     if ip.is_null()
         || !unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) }
         || unsafe { (*ip).refs } < 1
@@ -408,8 +398,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
+pub(crate) unsafe fn iput(ip: *mut Inode) {
     let mut guard = ITABLE.lock.lock();
 
     let last = unsafe { (*ip).refs == 1 && (*ip).valid != 0 && (*ip).nlink == 0 };
@@ -437,16 +426,7 @@ pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn iunlockput(ip: *mut Inode) {
-    unsafe {
-        iunlock(ip);
-        iput(ip);
-    }
-}
-
-#[no_mangle]
-pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
+pub(crate) unsafe fn ireclaim(dev: c_int) {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -516,8 +496,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
     panic!("bmap: out of range");
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn itrunc(ip: *mut Inode) {
+pub(crate) unsafe fn itrunc(ip: *mut Inode) {
     let mut i = 0usize;
     while i < NDIRECT {
         let addr = unsafe { *(*ip).addrs.get_unchecked(i) };
@@ -555,8 +534,7 @@ pub(crate) unsafe extern "C" fn itrunc(ip: *mut Inode) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
+pub(crate) unsafe fn stati(ip: *mut Inode, st: *mut Stat) {
     unsafe {
         (*st).dev = (*ip).dev as c_int;
         (*st).ino = (*ip).inum;
@@ -566,7 +544,6 @@ pub(crate) unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
     }
 }
 
-#[no_mangle]
 pub(crate) unsafe fn readi(
     ip: *mut Inode,
     user_dst: c_int,
@@ -663,7 +640,7 @@ pub(crate) unsafe fn writei(
 }
 
 pub(crate) unsafe fn namecmp(s: *const c_char, t: *const c_char) -> core::cmp::Ordering {
-    unsafe { strncmp(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }.cmp(&0)
+    unsafe { compare_cstr_raw(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }.cmp(&0)
 }
 
 pub(crate) unsafe fn dirlookup(

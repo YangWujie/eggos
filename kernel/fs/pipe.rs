@@ -33,7 +33,6 @@ impl Pipe {
     }
 }
 
-#[no_mangle]
 pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResult<()> {
     unsafe {
         *f0 = ptr::null_mut();
@@ -84,8 +83,7 @@ pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResul
     Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn pipeclose(pi: *mut Pipe, writable: c_int) {
+pub(crate) unsafe fn pipeclose(pi: *mut Pipe, writable: c_int) {
     let guard = unsafe { (*pi).lock.lock() };
 
     unsafe {
