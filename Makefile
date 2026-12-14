@@ -3,32 +3,11 @@ U=user
 
 OBJS = \
   $K/entry.o \
-  $K/start.o \
-  $K/console.o \
-  $K/printk.o \
-  $K/uart.o \
-  $K/kalloc.o \
-  $K/spinlock.o \
-  $K/string.o \
-  $K/main.o \
-  $K/vm.o \
-  $K/proc.o \
+  $K/kernel_rust.o \
   $K/swtch.o \
   $K/trampoline.o \
-  $K/trap.o \
-  $K/syscall.o \
-  $K/sysproc.o \
-  $K/bio.o \
-  $K/fs.o \
-  $K/log.o \
   $K/sleeplock.o \
-  $K/file.o \
-  $K/pipe.o \
-  $K/exec.o \
-  $K/sysfile.o \
-  $K/kernelvec.o \
-  $K/plic.o \
-  $K/virtio_disk.o
+  $K/kernelvec.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -59,6 +38,13 @@ CC = $(TOOLPREFIX)gcc
 LD = $(TOOLPREFIX)ld
 OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
+
+# Rust toolchain for freestanding riscv64 user programs.
+RUSTC = rustc
+RUST_TARGET = riscv64gc-unknown-none-elf
+RUSTFLAGS = --target=$(RUST_TARGET) --edition=2021 -O -C panic=abort -C relocation-model=static
+KERNEL_RUSTFLAGS = --target=$(RUST_TARGET) --edition=2021 -O -C panic=abort \
+	-C relocation-model=static -C code-model=medium
 
 # Deterministic builds.
 DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
@@ -99,38 +85,34 @@ $K/kernel: $(OBJS) $K/kernel.ld
 $K/%.o: $K/%.S
 	$(CC) -march=rv64gc -g $(DETFLAGS) -c -o $@ $<
 
+KERNEL_RUST_SRCS = $(wildcard $K/*.rs)
+
+$K/kernel_rust.o: $(KERNEL_RUST_SRCS)
+	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=lib --crate-name=kernel_rust --emit=obj -o $@ $K/lib.rs
+
 tags: $(OBJS)
 	etags kernel/*.S kernel/*.c
 
-ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
+# ---------------------------------------------------------------------------
+# Rust user runtime and programs.
+# ---------------------------------------------------------------------------
 
-_%: %.o $(ULIB) $U/user.ld
-	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $< $(ULIB)
-	$(OBJDUMP) -S $@ > $*.asm
-	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
+RUST_SRCS = \
+	$U/runtime/lib.rs \
+	$U/runtime/sys.rs \
+	$U/runtime/mem.rs \
+	$U/runtime/ulib.rs
 
-$U/usys.S : $U/usys.pl
-	perl $U/usys.pl > $U/usys.S
+RUSTLIB = $U/runtime/libxv6user.rlib
+RUSTSTATIC = $U/runtime/libxv6user.a
 
-$U/usys.o : $U/usys.S
-	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
+$(RUSTLIB): $(RUST_SRCS)
+	$(RUSTC) $(RUSTFLAGS) --crate-type=rlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
 
-$U/_forktest: $U/forktest.o $(ULIB)
-	# forktest has less library code linked in - needs to be small
-	# in order to be able to max out the proc table.
-	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_forktest $U/forktest.o $U/ulib.o $U/usys.o
-	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
+$(RUSTSTATIC): $(RUST_SRCS)
+	$(RUSTC) $(RUSTFLAGS) --crate-type=staticlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
 
-mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
-	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
-
-# Prevent deletion of intermediate files, e.g. cat.o, after first build, so
-# that disk image changes after first build are persistent until clean.  More
-# details:
-# http://www.gnu.org/software/make/manual/html_node/Chained-Rules.html
-.PRECIOUS: %.o
-
-UPROGS=\
+RUSTPROGS=\
 	$U/_cat\
 	$U/_echo\
 	$U/_forktest\
@@ -143,7 +125,6 @@ UPROGS=\
 	$U/_rm\
 	$U/_sh\
 	$U/_stressfs\
-	$U/_usertests\
 	$U/_grind\
 	$U/_wc\
 	$U/_zombie\
@@ -151,6 +132,39 @@ UPROGS=\
 	$U/_forphan\
 	$U/_dorphan\
 	$U/_sync\
+	$U/_hello_rust
+
+RUSTOBJS = $(patsubst $U/_%,$U/%.o,$(RUSTPROGS))
+
+$(RUSTOBJS): $U/%.o: $U/%.rs $(RUSTLIB)
+	$(RUSTC) $(RUSTFLAGS) --crate-type=lib --emit=obj --extern xv6user=$(RUSTLIB) -o $@ $<
+
+$(RUSTPROGS): $U/_%: $U/%.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
+	$(LD) $(LDFLAGS) --gc-sections -s --start-group -e start -T $U/user.ld \
+		-o $@ $< $(RUSTLIB) $(RUSTSTATIC) --end-group
+	$(OBJDUMP) -S $@ > $U/$*.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/$*.sym
+
+# usertests is Rust too now.
+$U/usertests.o: $U/usertests.rs $(RUSTLIB)
+	$(RUSTC) $(RUSTFLAGS) --crate-type=lib --emit=obj --extern xv6user=$(RUSTLIB) -o $@ $U/usertests.rs
+
+$U/_usertests: $U/usertests.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
+	$(LD) $(LDFLAGS) --gc-sections -s --start-group -e start -T $U/user.ld \
+		-o $@ $< $(RUSTLIB) $(RUSTSTATIC) --end-group
+	$(OBJDUMP) -S $@ > $U/usertests.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/usertests.sym
+
+mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
+	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
+
+# Prevent deletion of intermediate files, e.g. cat.o, after first build, so
+# that disk image changes after first build are persistent until clean.  More
+# details:
+# http://www.gnu.org/software/make/manual/html_node/Chained-Rules.html
+.PRECIOUS: %.o
+
+UPROGS = $(RUSTPROGS) $U/_usertests
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
@@ -160,9 +174,9 @@ fs.img: mkfs/mkfs README $(UPROGS)
 clean: 
 	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
 	*/*.o */*.d */*.asm */*.sym \
+	$U/runtime/*.rlib $U/runtime/*.a $U/runtime/*.o \
 	$K/kernel fs.img \
 	mkfs/mkfs .gdbinit \
-        $U/usys.S \
 	$(UPROGS)
 
 # try to generate a unique GDB port

@@ -10,3 +10,8 @@ _*
 /user/usys.S
 .gdbinit
 TAGS
+
+user/runtime/*.rlib
+user/runtime/*.a
+user/runtime/.tmp*
+user/runtime/rustchp*
