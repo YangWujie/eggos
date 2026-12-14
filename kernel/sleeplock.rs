@@ -6,7 +6,7 @@ use core::ptr;
 use crate::proc::{myproc, sleep, sleep_prepare, wakeup};
 use crate::spinlock::{acquire, initlock, release, SpinLock};
 
-/// Matches `struct sleeplock` in `kernel/sleeplock.h`.
+/// Matches the xv6 `struct sleeplock` layout.
 #[repr(C)]
 pub struct Sleeplock {
     locked: u32,

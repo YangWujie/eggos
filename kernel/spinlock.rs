@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 const SSTATUS_SIE: u64 = 1 << 1;
 
-/// Matches `struct cpu` in `kernel/proc.h`.
+/// Matches the xv6 `struct cpu` layout.
 ///
 /// The context array is only present to preserve the C layout; this module
 /// only reads `noff` and `intena`.
@@ -23,7 +23,7 @@ struct Cpu {
     intena: i32,
 }
 
-/// Matches `struct spinlock` in `kernel/spinlock.h`.
+/// Matches the xv6 `struct spinlock` layout.
 #[repr(C)]
 #[allow(dead_code)]
 pub struct SpinLock {

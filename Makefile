@@ -84,13 +84,16 @@ $K/kernel: $(OBJS) $K/kernel.ld
 $K/%.o: $K/%.S
 	$(CC) -march=rv64gc -g $(DETFLAGS) -c -o $@ $<
 
+# trampoline.S includes these headers.
+$K/trampoline.o: $K/riscv.h $K/memlayout.h
+
 KERNEL_RUST_SRCS = $(wildcard $K/*.rs)
 
 $K/kernel_rust.o: $(KERNEL_RUST_SRCS)
 	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=lib --crate-name=kernel_rust --emit=obj -o $@ $K/lib.rs
 
 tags: $(OBJS)
-	etags kernel/*.S kernel/*.c
+	etags kernel/*.S kernel/*.rs mkfs/*.rs
 
 # ---------------------------------------------------------------------------
 # Rust user runtime and programs.
@@ -154,8 +157,8 @@ $U/_usertests: $U/usertests.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
 	$(OBJDUMP) -S $@ > $U/usertests.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/usertests.sym
 
-mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
-	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
+mkfs/mkfs: mkfs/mkfs.rs
+	$(RUSTC) --edition=2021 -O -o $@ $<
 
 # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
 # that disk image changes after first build are persistent until clean.  More
@@ -215,4 +218,4 @@ check-qemu-version:
 
 .PHONY: fmt
 fmt:
-	clang-format -i $(wildcard kernel/*.[ch] user/*.[ch] mkfs/*.c)
+	rustfmt --edition 2021 $(wildcard kernel/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)

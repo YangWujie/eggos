@@ -15,3 +15,4 @@ user/runtime/*.rlib
 user/runtime/*.a
 user/runtime/.tmp*
 user/runtime/rustchp*
+test-xv6.out
