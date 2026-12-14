@@ -1,5 +1,6 @@
 //! File descriptor table and file operations.
 
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int};
 use core::ptr::{self, NonNull};
 
@@ -75,21 +76,33 @@ pub struct Stat {
 
 const _: () = assert!(core::mem::size_of::<Stat>() == 24);
 
-static FILES: SpinLock<[File; NFILE]> = SpinLock::new_with(b"ftable\0", [File::new(); NFILE]);
+struct FileTable {
+    lock: SpinLock,
+    slots: [UnsafeCell<File>; NFILE],
+}
+
+// SAFETY: `lock` serializes slot allocation and `refs` updates; individual
+// `File` slots are accessed via raw pointers from `UnsafeCell::get` without
+// creating `&mut` references that alias active slots.
+unsafe impl Sync for FileTable {}
+
+static FTABLE: FileTable = FileTable {
+    lock: SpinLock::new(b"ftable\0"),
+    slots: [const { UnsafeCell::new(File::new()) }; NFILE],
+};
 
 #[no_mangle]
 pub(crate) unsafe fn fileinit() {
-    // FILES is statically initialized.
+    // FTABLE is statically initialized.
 }
 
 #[no_mangle]
 pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
-    let mut files = FILES.lock();
-    let base = files.as_mut_ptr();
+    let _guard = FTABLE.lock.lock();
     let mut i = 0usize;
 
     while i < NFILE {
-        let f = unsafe { base.add(i) };
+        let f = unsafe { FTABLE.slots.get_unchecked(i) }.get();
         if unsafe { (*f).refs } == 0 {
             unsafe { (*f).refs = 1 };
             return NonNull::new(f);
@@ -102,7 +115,7 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
 
 #[no_mangle]
 pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
-    let _guard = FILES.lock();
+    let _guard = FTABLE.lock.lock();
     if unsafe { (*f).refs } < 1 {
         unsafe { panic(c"filedup".as_ptr()) };
     }
@@ -112,7 +125,7 @@ pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
 
 #[no_mangle]
 pub(crate) unsafe fn fileclose(f: *mut File) {
-    let guard = FILES.lock();
+    let guard = FTABLE.lock.lock();
 
     if unsafe { (*f).refs } < 1 {
         unsafe { panic(c"fileclose".as_ptr()) };
