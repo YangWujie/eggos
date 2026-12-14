@@ -1,8 +1,8 @@
 //! File descriptor table and file operations.
 
 use core::cell::UnsafeCell;
-use core::ffi::{c_char, c_int};
-use core::ptr::{self, NonNull};
+use core::ffi::c_int;
+use core::ptr::NonNull;
 
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
@@ -17,11 +17,6 @@ use crate::sync::spinlock::SpinLock;
 
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
 const BSIZE: usize = BSIZE_U32 as usize;
-
-pub(crate) const FD_NONE: c_int = 0;
-pub(crate) const FD_PIPE: c_int = 1;
-pub(crate) const FD_INODE: c_int = 2;
-pub(crate) const FD_DEVICE: c_int = 3;
 
 pub(crate) type DevFn = unsafe fn(c_int, u64, c_int) -> KResult<c_int>;
 
@@ -60,28 +55,28 @@ fn get_dev(major: i16) -> Option<Devsw> {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum FileKind {
+    None,
+    Pipe(*mut Pipe),
+    Inode { ip: *mut Inode, off: u32 },
+    Device { ip: *mut Inode, major: i16 },
+}
+
+#[derive(Clone, Copy)]
 pub struct File {
-    pub(crate) kind: c_int,
+    pub(crate) kind: FileKind,
     pub(crate) refs: c_int,
-    pub(crate) readable: c_char,
-    pub(crate) writable: c_char,
-    pub(crate) pipe: *mut Pipe,
-    pub(crate) ip: *mut Inode,
-    pub(crate) off: u32,
-    pub(crate) major: i16,
+    pub(crate) readable: bool,
+    pub(crate) writable: bool,
 }
 
 impl File {
     const fn new() -> Self {
         Self {
-            kind: FD_NONE,
+            kind: FileKind::None,
             refs: 0,
-            readable: 0,
-            writable: 0,
-            pipe: ptr::null_mut(),
-            ip: ptr::null_mut(),
-            off: 0,
-            major: 0,
+            readable: false,
+            writable: false,
         }
     }
 }
@@ -139,29 +134,32 @@ pub(crate) unsafe fn fileclose(f: *mut File) {
     let ff = unsafe { *f };
     unsafe {
         (*f).refs = 0;
-        (*f).kind = FD_NONE;
+        (*f).kind = FileKind::None;
     }
     drop(guard);
 
-    if ff.kind == FD_PIPE {
-        unsafe { pipeclose(ff.pipe, ff.writable as c_int) };
-    } else if ff.kind == FD_INODE || ff.kind == FD_DEVICE {
-        let _txn = Txn::begin();
-        unsafe { iput(ff.ip) };
+    match ff.kind {
+        FileKind::Pipe(pi) => unsafe { pipeclose(pi, ff.writable as c_int) },
+        FileKind::Inode { ip, .. } | FileKind::Device { ip, .. } => {
+            let _txn = Txn::begin();
+            unsafe { iput(ip) };
+        }
+        FileKind::None => {}
     }
 }
 
 pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
     let p = unsafe { myproc() };
 
-    if unsafe { (*f).kind } != FD_INODE && unsafe { (*f).kind } != FD_DEVICE {
-        return Err(Errno::Inval);
-    }
+    let ip = match unsafe { (*f).kind } {
+        FileKind::Inode { ip, .. } | FileKind::Device { ip, .. } => ip,
+        FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
+    };
 
     let mut st = Stat::default();
     unsafe {
-        let _ilock = LockedInode::lock_raw((*f).ip);
-        stati((*f).ip, &mut st);
+        let _ilock = LockedInode::lock_raw(ip);
+        stati(ip, &mut st);
     }
 
     if unsafe {
@@ -182,14 +180,14 @@ pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
 }
 
 pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
-    if unsafe { (*f).readable } == 0 || n < 0 {
+    if !unsafe { (*f).readable } || n < 0 {
         return Err(Errno::BadFd);
     }
 
     match unsafe { (*f).kind } {
-        FD_PIPE => unsafe { piperead((*f).pipe, addr, n) },
-        FD_DEVICE => {
-            let Some(dev) = get_dev(unsafe { (*f).major }) else {
+        FileKind::Pipe(pi) => unsafe { piperead(pi, addr, n) },
+        FileKind::Device { major, .. } => {
+            let Some(dev) = get_dev(major) else {
                 return Err(Errno::Inval);
             };
             match dev.read {
@@ -197,27 +195,33 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
                 None => Err(Errno::Inval),
             }
         }
-        FD_INODE => unsafe {
-            let _ilock = LockedInode::lock_raw((*f).ip);
-            let r = readi((*f).ip, 1, addr, (*f).off, n as u32)?;
+        FileKind::Inode { ip, .. } => unsafe {
+            let _ilock = LockedInode::lock_raw(ip);
+            let off = match (*f).kind {
+                FileKind::Inode { off, .. } => off,
+                _ => unreachable!(),
+            };
+            let r = readi(ip, 1, addr, off, n as u32)?;
             if r > 0 {
-                (*f).off += r;
+                if let FileKind::Inode { ref mut off, .. } = (*f).kind {
+                    *off += r;
+                }
             }
             Ok(r as c_int)
         },
-        _ => panic!("fileread"),
+        FileKind::None => panic!("fileread"),
     }
 }
 
 pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
-    if unsafe { (*f).writable } == 0 || n < 0 {
+    if !unsafe { (*f).writable } || n < 0 {
         return Err(Errno::BadFd);
     }
 
     match unsafe { (*f).kind } {
-        FD_PIPE => unsafe { pipewrite((*f).pipe, addr, n) },
-        FD_DEVICE => {
-            let Some(dev) = get_dev(unsafe { (*f).major }) else {
+        FileKind::Pipe(pi) => unsafe { pipewrite(pi, addr, n) },
+        FileKind::Device { major, .. } => {
+            let Some(dev) = get_dev(major) else {
                 return Err(Errno::Inval);
             };
             match dev.write {
@@ -225,7 +229,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 None => Err(Errno::Inval),
             }
         }
-        FD_INODE => {
+        FileKind::Inode { ip, .. } => {
             let max = ((MAXOPBLOCKS - 4) / 2) * BSIZE;
             let mut i = 0 as c_int;
 
@@ -236,12 +240,18 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 }
 
                 let _txn = Txn::begin();
-                let _ilock = unsafe { LockedInode::lock_raw((*f).ip) };
-                let r = unsafe {
-                    writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32)?
+                let _ilock = unsafe { LockedInode::lock_raw(ip) };
+                let off = match unsafe { (*f).kind } {
+                    FileKind::Inode { off, .. } => off,
+                    _ => unreachable!(),
                 };
+                let r = unsafe { writei(ip, 1, addr.wrapping_add(i as u64), off, n1 as u32)? };
                 if r > 0 {
-                    unsafe { (*f).off += r };
+                    unsafe {
+                        if let FileKind::Inode { ref mut off, .. } = (*f).kind {
+                            *off += r;
+                        }
+                    }
                 }
 
                 if r != n1 as u32 {
@@ -256,6 +266,6 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 Err(Errno::Fault)
             }
         }
-        _ => panic!("filewrite"),
+        FileKind::None => panic!("filewrite"),
     }
 }

@@ -7,7 +7,7 @@ use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 use crate::arch::riscv::PGSIZE as PGSIZE_U64;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{
-    filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
+    filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FileKind,
 };
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
@@ -377,16 +377,19 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     };
 
     unsafe {
-        if (*ip.as_ptr()).kind == T_DEVICE {
-            (*f).kind = FD_DEVICE;
-            (*f).major = (*ip.as_ptr()).major;
+        (*f).kind = if (*ip.as_ptr()).kind == T_DEVICE {
+            FileKind::Device {
+                ip: ip.as_ptr(),
+                major: (*ip.as_ptr()).major,
+            }
         } else {
-            (*f).kind = FD_INODE;
-            (*f).off = 0;
-        }
-        (*f).ip = ip.as_ptr();
-        (*f).readable = (omode & O_WRONLY == 0) as c_char;
-        (*f).writable = (omode & O_WRONLY != 0 || omode & O_RDWR != 0) as c_char;
+            FileKind::Inode {
+                ip: ip.as_ptr(),
+                off: 0,
+            }
+        };
+        (*f).readable = omode & O_WRONLY == 0;
+        (*f).writable = omode & O_WRONLY != 0 || omode & O_RDWR != 0;
 
         if omode & O_TRUNC != 0 && (*ip.as_ptr()).kind == T_FILE {
             itrunc(ip.as_ptr());

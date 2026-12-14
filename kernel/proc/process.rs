@@ -24,12 +24,28 @@ use crate::proc::exec::load;
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
 use crate::sync::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 
-const UNUSED: c_int = 0;
-const USED: c_int = 1;
-const SLEEPING: c_int = 2;
-const RUNNABLE: c_int = 3;
-const RUNNING: c_int = 4;
-const ZOMBIE: c_int = 5;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcState {
+    Unused,
+    Used,
+    Sleeping,
+    Runnable,
+    Running,
+    Zombie,
+}
+
+impl ProcState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unused => "unused",
+            Self::Used => "used",
+            Self::Sleeping => "sleep ",
+            Self::Runnable => "runble",
+            Self::Running => "run   ",
+            Self::Zombie => "zombie",
+        }
+    }
+}
 
 const TRAPFRAME_SIZE: usize = 288;
 
@@ -117,9 +133,9 @@ pub struct Trapframe {
 #[allow(dead_code)]
 pub struct Proc {
     pub(crate) lock: SpinLock,
-    pub(crate) state: c_int,
+    pub(crate) state: ProcState,
     pub(crate) chan: *mut c_void,
-    pub(crate) killed: c_int,
+    pub(crate) killed: bool,
     pub(crate) xstate: c_int,
     pub(crate) pid: c_int,
     pub(crate) parent: *mut Proc,
@@ -137,9 +153,9 @@ impl Proc {
     const fn new() -> Self {
         Self {
             lock: SpinLock::new(b"proc\0"),
-            state: UNUSED,
+            state: ProcState::Unused,
             chan: ptr::null_mut(),
-            killed: 0,
+            killed: false,
             xstate: 0,
             pid: 0,
             parent: ptr::null_mut(),
@@ -160,7 +176,7 @@ pub struct Cpu {
     proc: *mut Proc,
     context: Context,
     pub(crate) noff: c_int,
-    pub(crate) intena: c_int,
+    pub(crate) intena: bool,
 }
 
 impl Cpu {
@@ -169,7 +185,7 @@ impl Cpu {
             proc: ptr::null_mut(),
             context: Context::new(),
             noff: 0,
-            intena: 0,
+            intena: false,
         }
     }
 }
@@ -230,7 +246,7 @@ pub(crate) unsafe fn procinit() {
     while i < NPROC {
         let p = unsafe { base.add(i) };
         unsafe {
-            (*p).state = UNUSED;
+            (*p).state = ProcState::Unused;
             (*p).kstack = kstack(i);
         }
         i += 1;
@@ -264,10 +280,10 @@ unsafe fn allocproc() -> *mut Proc {
     while i < NPROC {
         let p = unsafe { base.add(i) };
         unsafe { lock_proc(p) };
-        if unsafe { (*p).state } == UNUSED {
+        if unsafe { (*p).state } == ProcState::Unused {
             unsafe {
                 (*p).pid = allocpid();
-                (*p).state = USED;
+                (*p).state = ProcState::Used;
             }
 
             let Some(tf) = (unsafe { kalloc() }).map(|p| p.cast::<Trapframe>()) else {
@@ -321,9 +337,9 @@ unsafe fn freeproc(p: *mut Proc) {
         (*p).pid = 0;
         (*p).name[0] = 0;
         (*p).chan = ptr::null_mut();
-        (*p).killed = 0;
+        (*p).killed = false;
         (*p).xstate = 0;
-        (*p).state = UNUSED;
+        (*p).state = ProcState::Unused;
     }
 }
 
@@ -382,7 +398,7 @@ pub(crate) unsafe fn userinit() {
 
     unsafe {
         (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), InodeRef::into_raw);
-        (*p).state = RUNNABLE;
+        (*p).state = ProcState::Runnable;
         unlock_proc(p);
     }
 }
@@ -453,7 +469,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
 
     unsafe {
         lock_proc(np);
-        (*np).state = RUNNABLE;
+        (*np).state = ProcState::Runnable;
         unlock_proc(np);
     }
 
@@ -509,7 +525,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
         wakeup((*p).parent.cast::<c_void>());
         lock_proc(p);
         (*p).xstate = status;
-        (*p).state = ZOMBIE;
+        (*p).state = ProcState::Zombie;
     }
     drop(wait_guard);
 
@@ -532,7 +548,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
                 unsafe { lock_proc(pp) };
                 havekids = true;
 
-                if unsafe { (*pp).state } == ZOMBIE {
+                if unsafe { (*pp).state } == ProcState::Zombie {
                     let pid = unsafe { (*pp).pid };
 
                     if addr != 0
@@ -593,12 +609,12 @@ pub(crate) unsafe fn scheduler() -> ! {
         while i < NPROC {
             let p = unsafe { base.add(i) };
             unsafe { lock_proc(p) };
-            if unsafe { (*p).state } == RUNNABLE {
+            if unsafe { (*p).state } == ProcState::Runnable {
                 unsafe {
-                    (*p).state = RUNNING;
+                    (*p).state = ProcState::Running;
                     (*c).proc = p;
                     swtch(ptr::addr_of_mut!((*c).context), ptr::addr_of!((*p).context));
-                    (*mycpu()).intena = 0;
+                    (*mycpu()).intena = false;
                     (*c).proc = ptr::null_mut();
                 }
                 found = true;
@@ -622,7 +638,7 @@ pub(crate) unsafe fn sched() {
     if unsafe { (*mycpu()).noff } != 1 {
         panic!("sched locks");
     }
-    if unsafe { (*p).state } == RUNNING {
+    if unsafe { (*p).state } == ProcState::Running {
         panic!("sched RUNNING");
     }
     if unsafe { intr_get() } {
@@ -643,7 +659,7 @@ pub(crate) unsafe fn yield_now() {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
-        (*p).state = RUNNABLE;
+        (*p).state = ProcState::Runnable;
         sched();
         unlock_proc(p);
     }
@@ -695,7 +711,7 @@ pub(crate) unsafe fn sleep() {
     unsafe {
         lock_proc(p);
         if !(*p).chan.is_null() {
-            (*p).state = SLEEPING;
+            (*p).state = ProcState::Sleeping;
             sched();
         }
         unlock_proc(p);
@@ -712,8 +728,8 @@ pub(crate) unsafe fn wakeup(chan: *mut c_void) {
         if unsafe { (*p).chan } == chan {
             unsafe {
                 (*p).chan = ptr::null_mut();
-                if (*p).state == SLEEPING {
-                    (*p).state = RUNNABLE;
+                if (*p).state == ProcState::Sleeping {
+                    (*p).state = ProcState::Runnable;
                 }
             }
         }
@@ -735,9 +751,9 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
         unsafe { lock_proc(p) };
         if unsafe { (*p).pid } == pid {
             unsafe {
-                (*p).killed = 1;
-                if (*p).state == SLEEPING {
-                    (*p).state = RUNNABLE;
+                (*p).killed = true;
+                if (*p).state == ProcState::Sleeping {
+                    (*p).state = ProcState::Runnable;
                 }
                 unlock_proc(p);
             }
@@ -753,7 +769,7 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
 pub(crate) unsafe fn setkilled(p: *mut Proc) {
     unsafe {
         lock_proc(p);
-        (*p).killed = 1;
+        (*p).killed = true;
         unlock_proc(p);
     }
 }
@@ -761,7 +777,7 @@ pub(crate) unsafe fn setkilled(p: *mut Proc) {
 pub(crate) unsafe fn killed(p: *mut Proc) -> bool {
     unsafe {
         lock_proc(p);
-        let k = (*p).killed != 0;
+        let k = (*p).killed;
         unlock_proc(p);
         k
     }
@@ -798,8 +814,6 @@ pub(crate) unsafe fn either_copyin(
 }
 
 pub(crate) unsafe fn procdump() {
-    static STATES: [&str; 6] = ["unused", "used", "sleep ", "runble", "run   ", "zombie"];
-
     kprintln!();
 
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
@@ -808,14 +822,13 @@ pub(crate) unsafe fn procdump() {
     while i < NPROC {
         let p = unsafe { base.add(i) };
         let state = unsafe { (*p).state };
-        if state == UNUSED {
+        if state == ProcState::Unused {
             i += 1;
             continue;
         }
 
-        let s = STATES.get(state as usize).copied().unwrap_or("???");
         let name = cstr_as_str(unsafe { &(*p).name });
-        kprintln!("{} {} {}", unsafe { (*p).pid }, s, name);
+        kprintln!("{} {} {}", unsafe { (*p).pid }, state.as_str(), name);
 
         i += 1;
     }

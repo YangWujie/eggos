@@ -4,7 +4,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::error::{Errno, KResult};
-use crate::fs::file::{filealloc, fileclose, File, FD_PIPE};
+use crate::fs::file::{filealloc, fileclose, File, FileKind};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{copyin, copyout};
 use crate::param::PIPESIZE;
@@ -57,15 +57,13 @@ pub(crate) unsafe fn pipealloc() -> KResult<(*mut File, *mut File)> {
     unsafe {
         ptr::write(pi, Pipe::new());
 
-        (*file0).kind = FD_PIPE;
-        (*file0).readable = 1;
-        (*file0).writable = 0;
-        (*file0).pipe = pi;
+        (*file0).kind = FileKind::Pipe(pi);
+        (*file0).readable = true;
+        (*file0).writable = false;
 
-        (*file1).kind = FD_PIPE;
-        (*file1).readable = 0;
-        (*file1).writable = 1;
-        (*file1).pipe = pi;
+        (*file1).kind = FileKind::Pipe(pi);
+        (*file1).readable = false;
+        (*file1).writable = true;
     }
 
     Ok((file0, file1))

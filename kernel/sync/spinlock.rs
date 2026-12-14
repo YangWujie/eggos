@@ -148,7 +148,7 @@ pub(crate) unsafe fn push_off() {
     let cpu = unsafe { &mut *mycpu() };
 
     if cpu.noff == 0 {
-        cpu.intena = old as i32;
+        cpu.intena = old;
     }
     cpu.noff += 1;
 }
@@ -165,7 +165,7 @@ pub(crate) unsafe fn pop_off() {
     }
 
     cpu.noff -= 1;
-    if cpu.noff == 0 && cpu.intena != 0 {
+    if cpu.noff == 0 && cpu.intena {
         unsafe { intr_on() };
     }
 }
