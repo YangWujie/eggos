@@ -47,12 +47,17 @@ DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
 
 LDFLAGS = -z max-page-size=4096
 
-.PHONY: cargo-kernel cargo-user cargo-mkfs fmt clippy test-host clean qemu qemu-gdb check-qemu-version print-gdbport
+.PHONY: fmt clippy test-host clean qemu qemu-gdb check-qemu-version print-gdbport
 
-cargo-kernel:
+SHARED_SRCS = $(wildcard Cargo.toml .cargo/config.toml shared/Cargo.toml shared/*.rs)
+KERNEL_SRCS = $(SHARED_SRCS) $(wildcard kernel/Cargo.toml kernel/*.rs kernel/*/*.rs)
+USER_SRCS = $(SHARED_SRCS) $(wildcard user/Cargo.toml user/build.rs user/user.ld user/*.rs user/runtime/Cargo.toml user/runtime/*.rs)
+MKFS_SRCS = $(SHARED_SRCS) $(wildcard mkfs/Cargo.toml mkfs/*.rs)
+
+$(KERNEL_LIB): $(KERNEL_SRCS)
 	$(CARGO) build --release --target $(RUST_TARGET) -p xv6-kernel
 
-$K/kernel: $(ASM_OBJS) $K/kernel.ld cargo-kernel
+$K/kernel: $(ASM_OBJS) $(KERNEL_LIB) $K/kernel.ld
 	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $K/entry.o $(KERNEL_LIB) $K/swtch.o $K/trampoline.o $K/kernelvec.o
 	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
 	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
@@ -94,19 +99,21 @@ USER_BINS = \
 	usertests
 
 UPROGS = $(addprefix $U/_,$(USER_BINS))
+USER_STAMP = $(TARGET_DIR)/.user.stamp
 
-cargo-user:
+$(USER_STAMP): $(USER_SRCS)
 	$(CARGO) build --release --target $(RUST_TARGET) -p xv6-user
+	touch $@
 
-$(UPROGS): $U/_%: cargo-user
+$(UPROGS): $U/_%: $(USER_STAMP)
 	cp $(TARGET_DIR)/$* $@
 	$(OBJDUMP) -S $@ > $U/$*.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/$*.sym
 
-cargo-mkfs:
+$(MKFS): $(MKFS_SRCS)
 	$(CARGO) build --release -p mkfs
 
-fs.img: cargo-mkfs README $(UPROGS)
+fs.img: $(MKFS) README $(UPROGS)
 	$(MKFS) fs.img README $(UPROGS)
 
 clean:
