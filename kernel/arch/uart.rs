@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
-use crate::proc::process::{sleep, sleep_prepare, wakeup};
+use crate::proc::process::wakeup;
 use crate::sync::spinlock::{pop_off, push_off, SpinLock};
 
 const RHR: usize = 0; // receive holding register
@@ -83,10 +83,7 @@ pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
     while i < n {
         while TX_BUSY.load(Ordering::Relaxed) != 0 {
             // Wait for a UART interrupt to clear tx_busy.
-            unsafe { sleep_prepare(tx_chan()) };
-            drop(guard);
-            unsafe { sleep() };
-            guard = TX_LOCK.lock();
+            guard = guard.sleep(tx_chan());
         }
 
         let c = unsafe { *buf.add(i as usize) };

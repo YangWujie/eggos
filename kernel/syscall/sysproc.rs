@@ -7,9 +7,7 @@ use crate::abi::SBRK_EAGER;
 use crate::arch::trap::{ticks, TICKS_LOCK};
 use crate::error::{Errno, KResult};
 use crate::param::TRAPFRAME;
-use crate::proc::process::{
-    exit, fork, growproc, kill, killed, myproc, sleep, sleep_prepare, wait,
-};
+use crate::proc::process::{exit, fork, growproc, kill, killed, myproc, wait};
 use crate::syscall::dispatch::{argaddr, argint};
 
 #[inline]
@@ -80,10 +78,7 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
             return Err(Errno::Fault);
         }
 
-        unsafe { sleep_prepare(ptr::addr_of_mut!(ticks).cast::<c_void>()) };
-        drop(guard);
-        unsafe { sleep() };
-        guard = TICKS_LOCK.lock();
+        guard = guard.sleep(ptr::addr_of!(ticks).cast::<c_void>());
     }
 
     drop(guard);

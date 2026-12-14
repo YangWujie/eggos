@@ -549,10 +549,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
             return Err(Errno::Fault);
         }
 
-        unsafe { sleep_prepare(p.cast::<c_void>()) };
-        drop(wait_guard);
-        unsafe { sleep() };
-        wait_guard = WAIT_LOCK.lock();
+        wait_guard = wait_guard.sleep(p.cast::<c_void>());
     }
 }
 

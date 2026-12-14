@@ -8,7 +8,7 @@ use crate::fs::file::{filealloc, fileclose, File, FD_PIPE};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{copyin, copyout};
 use crate::param::PIPESIZE;
-use crate::proc::process::{killed, myproc, sleep, sleep_prepare, wakeup};
+use crate::proc::process::{killed, myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
 
 pub struct Pipe {
@@ -118,13 +118,8 @@ pub(crate) unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_
         }
 
         if unsafe { (*pi).nwrite == (*pi).nread.wrapping_add(PIPESIZE as u32) } {
-            unsafe {
-                wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>());
-                sleep_prepare(ptr::addr_of_mut!((*pi).nwrite).cast::<c_void>());
-            }
-            drop(guard);
-            unsafe { sleep() };
-            guard = unsafe { (*pi).lock.lock() };
+            unsafe { wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>()) };
+            guard = guard.sleep(unsafe { ptr::addr_of!((*pi).nwrite).cast::<c_void>() });
         } else {
             let mut ch = 0u8;
             if unsafe {
@@ -168,12 +163,7 @@ pub(crate) unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_i
             return Err(Errno::Fault);
         }
 
-        unsafe {
-            sleep_prepare(ptr::addr_of_mut!((*pi).nread).cast::<c_void>());
-        }
-        drop(guard);
-        unsafe { sleep() };
-        guard = unsafe { (*pi).lock.lock() };
+        guard = guard.sleep(unsafe { ptr::addr_of!((*pi).nread).cast::<c_void>() });
     }
 
     let mut i = 0 as c_int;

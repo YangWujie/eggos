@@ -4,7 +4,7 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::marker::PhantomData;
 
-use crate::proc::process::{myproc, sleep, sleep_prepare, wakeup};
+use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
 
 struct SleepState {
@@ -67,10 +67,7 @@ impl<T> Sleeplock<T> {
     pub(crate) unsafe fn acquire_raw(&self) {
         let mut st = self.state.lock();
         while st.locked {
-            unsafe { sleep_prepare(self.chan()) };
-            drop(st);
-            unsafe { sleep() };
-            st = self.state.lock();
+            st = st.sleep(self.chan());
         }
         st.locked = true;
         st.pid = unsafe { (*myproc()).pid };

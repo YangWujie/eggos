@@ -10,9 +10,7 @@ use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{devsw, Devsw};
-use crate::proc::process::{
-    either_copyin, either_copyout, killed, myproc, procdump, sleep, sleep_prepare, wakeup,
-};
+use crate::proc::process::{either_copyin, either_copyout, killed, myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
 
 const INPUT_BUF_SIZE: usize = 128;
@@ -104,10 +102,7 @@ pub(crate) unsafe fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> KRe
                 return Err(Errno::Fault);
             }
 
-            unsafe { sleep_prepare(r_chan()) };
-            drop(cons);
-            unsafe { sleep() };
-            cons = CONS.lock();
+            cons = cons.sleep(r_chan());
         }
 
         let ch = cons.buf[(cons.r as usize) % INPUT_BUF_SIZE];

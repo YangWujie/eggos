@@ -9,7 +9,7 @@ use crate::fs::bio::Buf;
 use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::mm::kalloc::kalloc;
 use crate::param::VIRTIO0;
-use crate::proc::process::{sleep, sleep_prepare, wakeup};
+use crate::proc::process::wakeup;
 use crate::string::fill_raw;
 use crate::sync::spinlock::SpinLock;
 
@@ -327,10 +327,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         if let Some(idx) = unsafe { disk.alloc3_desc() } {
             break idx;
         }
-        unsafe { sleep_prepare(free_chan()) };
-        drop(disk);
-        unsafe { sleep() };
-        disk = DISK.lock();
+        disk = disk.sleep(free_chan());
     };
 
     let req_ptr = unsafe { DMA_SLOTS.ops.get_unchecked(i0) }.get();
@@ -396,14 +393,8 @@ pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         io_fence();
         write_reg(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
-        loop {
-            if read_volatile(ptr::addr_of!((*b).disk)) != 1 {
-                break;
-            }
-            sleep_prepare(b.cast::<c_void>());
-            drop(disk);
-            sleep();
-            disk = DISK.lock();
+        while read_volatile(ptr::addr_of!((*b).disk)) == 1 {
+            disk = disk.sleep(b.cast::<c_void>());
         }
 
         *disk.inflight.get_unchecked_mut(i0) = ptr::null_mut();

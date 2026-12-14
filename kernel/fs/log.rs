@@ -7,7 +7,7 @@ use crate::error::KResult;
 use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
 use crate::fs_layout::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
-use crate::proc::process::{sleep, sleep_prepare, wakeup};
+use crate::proc::process::wakeup;
 use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
 
@@ -156,10 +156,7 @@ pub(crate) unsafe extern "C" fn begin_op() {
         if log.committing
             || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS as c_int > LOGBLOCKS as c_int
         {
-            unsafe { sleep_prepare(log_chan()) };
-            drop(log);
-            unsafe { sleep() };
-            log = LOG.lock();
+            log = log.sleep(log_chan());
         } else {
             log.outstanding += 1;
             break;
@@ -280,14 +277,8 @@ pub(crate) unsafe fn sys_sync() -> KResult<u64> {
 
     if log.committing || log.outstanding > 0 {
         let target = log.ncommit + 1;
-        loop {
-            if log.ncommit >= target {
-                break;
-            }
-            unsafe { sleep_prepare(log_chan()) };
-            drop(log);
-            unsafe { sleep() };
-            log = LOG.lock();
+        while log.ncommit < target {
+            log = log.sleep(log_chan());
         }
     }
 
