@@ -313,3 +313,58 @@ fn main() {
 
     balloc(&mut disk, &sb, freeblock);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dinode_round_trip() {
+        let mut addrs = [0u32; NDIRECT + 1];
+        for (i, slot) in addrs.iter_mut().enumerate() {
+            *slot = 100 + i as u32;
+        }
+        let original = Dinode {
+            kind: T_FILE,
+            major: 1,
+            minor: 2,
+            nlink: 3,
+            size: 12345,
+            addrs,
+        };
+        let bytes = dinode_to_bytes(&original);
+        let decoded = dinode_from_bytes(&bytes);
+        assert_eq!(decoded.kind, original.kind);
+        assert_eq!(decoded.major, original.major);
+        assert_eq!(decoded.minor, original.minor);
+        assert_eq!(decoded.nlink, original.nlink);
+        assert_eq!(decoded.size, original.size);
+        assert_eq!(decoded.addrs, original.addrs);
+    }
+
+    #[test]
+    fn superblock_and_dirent_encoding() {
+        let sb = Superblock {
+            magic: FSMAGIC,
+            size: FSSIZE,
+            nblocks: 1953,
+            ninodes: NINODES,
+            nlog: LOGBLOCKS + 1,
+            logstart: 2,
+            inodestart: 33,
+            bmapstart: 46,
+        };
+        let raw = superblock_to_bytes(&sb);
+        assert_eq!(get_u32(&raw, 0), FSMAGIC);
+        assert_eq!(get_u32(&raw, 4), FSSIZE);
+        assert_eq!(get_u32(&raw, 28), 46);
+
+        let mut name = [0u8; DIRSIZ];
+        name[..4].copy_from_slice(b"init");
+        let de = Dirent { inum: 7, name };
+        let de_raw = dirent_to_bytes(&de);
+        assert_eq!(get_u16(&de_raw, 0), 7);
+        assert_eq!(&de_raw[2..6], b"init");
+        assert_eq!(&de_raw[6..], &[0u8; DIRSIZ - 4]);
+    }
+}
