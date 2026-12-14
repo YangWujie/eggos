@@ -598,11 +598,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         )
     };
     unsafe { free_argv(&argv) };
-    if ret < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(ret as u64)
-    }
+    Ok(ret? as u64)
 }
 
 pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
@@ -613,9 +609,7 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
 
     unsafe { argaddr(0, &mut fdarray) };
 
-    if unsafe { pipealloc(&mut rf, &mut wf) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { pipealloc(&mut rf, &mut wf)? };
 
     let fd0 = unsafe { fdalloc(rf) };
     if fd0 < 0 {

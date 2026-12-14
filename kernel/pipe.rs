@@ -3,6 +3,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::error::{Errno, KResult};
 use crate::file::{filealloc, fileclose, File, FD_PIPE};
 use crate::kalloc::{kalloc, kfree};
 use crate::proc::{killed, myproc, sleep, sleep_prepare, wakeup};
@@ -24,7 +25,7 @@ pub struct Pipe {
 const _: () = assert!(core::mem::size_of::<File>() == 40);
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_int {
+pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResult<()> {
     unsafe {
         *f0 = ptr::null_mut();
         *f1 = ptr::null_mut();
@@ -32,7 +33,7 @@ pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File
 
     let file0 = unsafe { filealloc() };
     if file0.is_null() {
-        return -1;
+        return Err(Errno::NoMem);
     }
     unsafe { *f0 = file0 };
 
@@ -42,7 +43,7 @@ pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File
             fileclose(file0);
             *f0 = ptr::null_mut();
         }
-        return -1;
+        return Err(Errno::NoMem);
     }
     unsafe { *f1 = file1 };
 
@@ -54,7 +55,7 @@ pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File
             *f0 = ptr::null_mut();
             *f1 = ptr::null_mut();
         }
-        return -1;
+        return Err(Errno::NoMem);
     }
 
     unsafe {
@@ -75,7 +76,7 @@ pub(crate) unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File
         (*file1).pipe = pi;
     }
 
-    0
+    Ok(())
 }
 
 #[no_mangle]

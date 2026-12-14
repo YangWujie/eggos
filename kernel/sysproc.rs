@@ -29,23 +29,13 @@ pub(crate) unsafe fn sys_getpid() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_fork() -> KResult<u64> {
-    let pid = unsafe { kfork() };
-    if pid < 0 {
-        Err(Errno::NoMem)
-    } else {
-        Ok(pid as u64)
-    }
+    Ok(unsafe { kfork()? } as u64)
 }
 
 pub(crate) unsafe fn sys_wait() -> KResult<u64> {
     let mut p = 0u64;
     unsafe { argaddr(0, &mut p) };
-    let pid = unsafe { kwait(p) };
-    if pid < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(pid as u64)
-    }
+    Ok(unsafe { kwait(p)? } as u64)
 }
 
 pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
@@ -60,9 +50,7 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
     let addr = unsafe { (*p).sz };
 
     if t == SBRK_EAGER || n < 0 {
-        if unsafe { growproc(n) } < 0 {
-            return Err(Errno::NoMem);
-        }
+        unsafe { growproc(n)? };
     } else {
         let new = addr.wrapping_add(n as i64 as u64);
         if new < addr {
@@ -106,12 +94,8 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
 pub(crate) unsafe fn sys_kill() -> KResult<u64> {
     let mut pid = 0 as c_int;
     unsafe { argint(0, &mut pid) };
-    let r = unsafe { kkill(pid) };
-    if r < 0 {
-        Err(Errno::Inval)
-    } else {
-        Ok(r as u64)
-    }
+    unsafe { kkill(pid)? };
+    Ok(0)
 }
 
 pub(crate) unsafe fn sys_uptime() -> KResult<u64> {

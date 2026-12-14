@@ -5,6 +5,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::error::{Errno, KResult};
 use crate::exec::kexec;
 use crate::file::{fileclose, filedup, File};
 use crate::fs::{fsinit, idup, iput, namei, Inode};
@@ -416,33 +417,31 @@ pub(crate) unsafe extern "C" fn userinit() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn growproc(n: c_int) -> c_int {
+pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     let p = unsafe { myproc() };
     let mut sz = unsafe { (*p).sz };
 
     if n > 0 {
         if sz + n as u64 > TRAPFRAME {
-            return -1;
+            return Err(Errno::Inval);
         }
         sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, (1u64 << 2) as c_int) };
         if sz == 0 {
-            return -1;
+            return Err(Errno::NoMem);
         }
     } else if n < 0 {
         sz = unsafe { uvmdealloc((*p).pagetable, sz, sz.wrapping_add(n as i64 as u64)) };
     }
 
     unsafe { (*p).sz = sz };
-    0
+    Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kfork() -> c_int {
+pub(crate) unsafe fn kfork() -> KResult<c_int> {
     let p = unsafe { myproc() };
     let np = unsafe { allocproc() };
     if np.is_null() {
-        return -1;
+        return Err(Errno::NoMem);
     }
 
     if unsafe { uvmcopy((*p).pagetable, (*np).pagetable, (*p).sz) } < 0 {
@@ -450,7 +449,7 @@ pub(crate) unsafe extern "C" fn kfork() -> c_int {
             freeproc(np);
             unlock_proc(np);
         }
-        return -1;
+        return Err(Errno::NoMem);
     }
     unsafe { (*np).sz = (*p).sz };
 
@@ -491,7 +490,7 @@ pub(crate) unsafe extern "C" fn kfork() -> c_int {
         unlock_proc(np);
     }
 
-    pid
+    Ok(pid)
 }
 
 unsafe fn reparent(p: *mut Proc) {
@@ -551,8 +550,7 @@ pub(crate) unsafe extern "C" fn kexit(status: c_int) -> ! {
     unsafe { panic(c"zombie exit".as_ptr()) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kwait(addr: u64) -> c_int {
+pub(crate) unsafe fn kwait(addr: u64) -> KResult<c_int> {
     let p = unsafe { myproc() };
     let mut wait_guard = WAIT_LOCK.lock();
 
@@ -584,7 +582,7 @@ pub(crate) unsafe extern "C" fn kwait(addr: u64) -> c_int {
                         unsafe {
                             unlock_proc(pp);
                         }
-                        return -1;
+                        return Err(Errno::Fault);
                     }
 
                     unsafe {
@@ -593,7 +591,7 @@ pub(crate) unsafe extern "C" fn kwait(addr: u64) -> c_int {
                         unlock_proc(pp);
                     }
                     drop(wait_guard);
-                    return pid;
+                    return Ok(pid);
                 }
 
                 unsafe { unlock_proc(pp) };
@@ -603,7 +601,7 @@ pub(crate) unsafe extern "C" fn kwait(addr: u64) -> c_int {
 
         if !havekids || unsafe { killed(p) } != 0 {
             drop(wait_guard);
-            return -1;
+            return Err(Errno::Fault);
         }
 
         unsafe { sleep_prepare(p.cast::<c_void>()) };
@@ -701,7 +699,7 @@ pub(crate) unsafe extern "C" fn forkret() {
 
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];
-        let argc = unsafe { kexec(init.as_ptr(), argv.as_ptr()) };
+        let argc = unsafe { kexec(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
         unsafe { (*(*p).trapframe).regs[A0_INDEX] = argc as u64 };
         if argc == -1 {
             unsafe { panic(c"exec".as_ptr()) };
@@ -766,10 +764,9 @@ pub(crate) unsafe extern "C" fn wakeup(chan: *mut c_void) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kkill(pid: c_int) -> c_int {
+pub(crate) unsafe fn kkill(pid: c_int) -> KResult<()> {
     if pid == 0 {
-        return -1;
+        return Err(Errno::Inval);
     }
 
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
@@ -786,13 +783,13 @@ pub(crate) unsafe extern "C" fn kkill(pid: c_int) -> c_int {
                 }
                 unlock_proc(p);
             }
-            return 0;
+            return Ok(());
         }
         unsafe { unlock_proc(p) };
         i += 1;
     }
 
-    -1
+    Err(Errno::Inval)
 }
 
 #[no_mangle]

@@ -3,6 +3,7 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::error::{Errno, KResult};
 use crate::fs::{namei, readi, Inode, InodeGuard};
 use crate::log::Txn;
 use crate::printk::panic;
@@ -99,7 +100,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int {
+pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> KResult<c_int> {
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
 
@@ -272,5 +273,9 @@ pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c
         unsafe { proc_freepagetable(pagetable, sz) };
     }
 
-    result
+    if result < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(result)
+    }
 }
