@@ -89,7 +89,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
             PGSIZE as u32
         };
 
-        if unsafe { readi(ip, 0, pa, offset.wrapping_add(i), n) } != n as c_int {
+        if unsafe { readi(ip, 0, pa, offset.wrapping_add(i), n) } != Ok(n) {
             return -1;
         }
         i += PGSIZE as u32;
@@ -121,7 +121,7 @@ pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c
                     0,
                     core::mem::size_of::<Elfhdr>() as u32,
                 )
-            } != core::mem::size_of::<Elfhdr>() as c_int
+            } != Ok(core::mem::size_of::<Elfhdr>() as u32)
             {
                 break 'body -1;
             }
@@ -148,7 +148,7 @@ pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c
                         off,
                         core::mem::size_of::<Proghdr>() as u32,
                     )
-                } != core::mem::size_of::<Proghdr>() as c_int
+                } != Ok(core::mem::size_of::<Proghdr>() as u32)
                 {
                     break 'body -1;
                 }

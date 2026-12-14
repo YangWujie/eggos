@@ -4,6 +4,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
 use crate::bio::bread;
+use crate::error::{Errno, KResult};
 use crate::file::Stat;
 use crate::log::{initlog, log_write, Superblock, Txn};
 use crate::printk::{panic, printk};
@@ -599,20 +600,20 @@ pub(crate) unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn readi(
+pub(crate) unsafe fn readi(
     ip: *mut Inode,
     user_dst: c_int,
     mut dst: u64,
     mut off: u32,
     mut n: u32,
-) -> c_int {
+) -> KResult<u32> {
     let size = unsafe { (*ip).size };
     let end = match off.checked_add(n) {
         Some(end) => end,
-        None => return 0,
+        None => return Ok(0),
     };
     if off > size {
-        return 0;
+        return Ok(0);
     }
     if end > size {
         n = size - off;
@@ -634,8 +635,7 @@ pub(crate) unsafe extern "C" fn readi(
         };
 
         if unsafe { either_copyout(user_dst, dst, src, m as u64) } == -1 {
-            tot = u32::MAX;
-            break;
+            return Err(Errno::Fault);
         }
 
         tot += m;
@@ -643,24 +643,23 @@ pub(crate) unsafe extern "C" fn readi(
         dst += m as u64;
     }
 
-    tot as c_int
+    Ok(tot)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn writei(
+pub(crate) unsafe fn writei(
     ip: *mut Inode,
     user_src: c_int,
     mut src: u64,
     mut off: u32,
     n: u32,
-) -> c_int {
+) -> KResult<u32> {
     let size = unsafe { (*ip).size };
     let end = match off.checked_add(n) {
         Some(end) => end,
-        None => return -1,
+        None => return Err(Errno::Inval),
     };
     if off > size || end > MAXFILE * BSIZE {
-        return -1;
+        return Err(Errno::Inval);
     }
 
     let mut tot = 0u32;
@@ -694,7 +693,7 @@ pub(crate) unsafe extern "C" fn writei(
     }
     unsafe { iupdate(ip) };
 
-    tot as c_int
+    Ok(tot)
 }
 
 #[no_mangle]
@@ -723,7 +722,7 @@ pub(crate) unsafe extern "C" fn dirlookup(
                 off,
                 core::mem::size_of::<Dirent>() as u32,
             )
-        } != core::mem::size_of::<Dirent>() as c_int
+        } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
             unsafe { panic(c"dirlookup read".as_ptr()) };
         }
@@ -760,7 +759,7 @@ pub(crate) unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inu
                 off,
                 core::mem::size_of::<Dirent>() as u32,
             )
-        } != core::mem::size_of::<Dirent>() as c_int
+        } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
             unsafe { panic(c"dirlink read".as_ptr()) };
         }
@@ -783,7 +782,7 @@ pub(crate) unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inu
             off,
             core::mem::size_of::<Dirent>() as u32,
         )
-    } != core::mem::size_of::<Dirent>() as c_int
+    } != Ok(core::mem::size_of::<Dirent>() as u32)
     {
         return -1;
     }

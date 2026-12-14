@@ -231,7 +231,7 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
                 off,
                 core::mem::size_of::<Dirent>() as u32,
             )
-        } != core::mem::size_of::<Dirent>() as c_int
+        } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
             unsafe { panic(c"isdirempty: readi".as_ptr()) };
         }
@@ -299,7 +299,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
             off,
             core::mem::size_of::<Dirent>() as u32,
         )
-    } != core::mem::size_of::<Dirent>() as c_int
+    } != Ok(core::mem::size_of::<Dirent>() as u32)
     {
         unsafe { panic(c"unlink: writei".as_ptr()) };
     }

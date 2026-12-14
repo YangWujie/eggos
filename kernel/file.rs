@@ -192,11 +192,11 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
         }
         FD_INODE => unsafe {
             let _ilock = InodeGuard::lock((*f).ip);
-            let r = readi((*f).ip, 1, addr, (*f).off, n as u32);
+            let r = readi((*f).ip, 1, addr, (*f).off, n as u32)?;
             if r > 0 {
-                (*f).off += r as u32;
+                (*f).off += r;
             }
-            r
+            r as c_int
         },
         _ => unsafe { panic(c"fileread".as_ptr()) },
     };
@@ -238,16 +238,17 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
 
                 let _txn = Txn::begin();
                 let _ilock = unsafe { InodeGuard::lock((*f).ip) };
-                let r =
-                    unsafe { writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32) };
+                let r = unsafe {
+                    writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32)?
+                };
                 if r > 0 {
-                    unsafe { (*f).off += r as u32 };
+                    unsafe { (*f).off += r };
                 }
 
-                if r != n1 {
+                if r != n1 as u32 {
                     break;
                 }
-                i += r;
+                i += r as c_int;
             }
 
             if i == n {
