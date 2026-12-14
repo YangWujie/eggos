@@ -6,47 +6,16 @@ use core::ptr;
 use crate::dev::printk::{panic, printk};
 use crate::error::KResult;
 use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
+use crate::fs::vfs::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
-
-const BSIZE: usize = 1024;
-const MAXOPBLOCKS: c_int = 10;
-const LOGBLOCKS: usize = 30;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Superblock {
-    pub(crate) magic: u32,
-    pub(crate) size: u32,
-    pub(crate) nblocks: u32,
-    pub(crate) ninodes: u32,
-    pub(crate) nlog: u32,
-    pub(crate) logstart: u32,
-    pub(crate) inodestart: u32,
-    pub(crate) bmapstart: u32,
-}
-
-impl Superblock {
-    pub(crate) const fn new() -> Self {
-        Self {
-            magic: 0,
-            size: 0,
-            nblocks: 0,
-            ninodes: 0,
-            nlog: 0,
-            logstart: 0,
-            inodestart: 0,
-            bmapstart: 0,
-        }
-    }
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Logheader {
     n: c_int,
-    block: [c_int; LOGBLOCKS],
+    block: [c_int; LOGBLOCKS as usize],
 }
 
 struct Log {
@@ -70,14 +39,14 @@ impl Log {
             ncommit: 0,
             lh: Logheader {
                 n: 0,
-                block: [0; LOGBLOCKS],
+                block: [0; LOGBLOCKS as usize],
             },
         }
     }
 }
 
 const _: () = assert!(core::mem::size_of::<Superblock>() == 32);
-const _: () = assert!(core::mem::size_of::<Logheader>() < BSIZE);
+const _: () = assert!(core::mem::size_of::<Logheader>() < BSIZE as usize);
 
 static mut LOG: Log = Log::new();
 
@@ -113,7 +82,7 @@ unsafe fn install_trans(recovering: c_int) {
         );
 
         unsafe {
-            copy_raw(dbuf.data.as_mut_ptr(), lbuf.data.as_ptr(), BSIZE);
+            copy_raw(dbuf.data.as_mut_ptr(), lbuf.data.as_ptr(), BSIZE as usize);
             bwrite(dbuf.as_ptr());
             if recovering == 0 {
                 bunpin(dbuf.as_ptr());
@@ -169,7 +138,7 @@ unsafe fn recover_from_log() {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
-    if core::mem::size_of::<Logheader>() >= BSIZE {
+    if core::mem::size_of::<Logheader>() >= BSIZE as usize {
         unsafe { panic(c"initlog: too big logheader".as_ptr()) };
     }
 
@@ -187,7 +156,7 @@ pub(crate) unsafe extern "C" fn begin_op() {
 
     loop {
         if log.committing != 0
-            || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS > LOGBLOCKS as c_int
+            || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS as c_int > LOGBLOCKS as c_int
         {
             unsafe { sleep_prepare(log_chan()) };
             drop(guard);
@@ -261,7 +230,7 @@ unsafe fn write_log() {
         );
 
         unsafe {
-            copy_raw(to.data.as_mut_ptr(), from.data.as_ptr(), BSIZE);
+            copy_raw(to.data.as_mut_ptr(), from.data.as_ptr(), BSIZE as usize);
             bwrite(to.as_ptr());
         }
 

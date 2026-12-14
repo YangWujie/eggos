@@ -89,7 +89,7 @@ $K/trampoline.o: $K/riscv.h $K/memlayout.h
 
 KERNEL_RUST_SRCS = $(wildcard $K/*.rs $K/*/*.rs)
 
-$K/kernel_rust.o: $(KERNEL_RUST_SRCS)
+$K/kernel_rust.o: $(KERNEL_RUST_SRCS) shared/layout.rs
 	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=lib --crate-name=kernel_rust --emit=obj -o $@ $K/lib.rs
 
 tags: $(OBJS)
@@ -157,7 +157,7 @@ $U/_usertests: $U/usertests.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
 	$(OBJDUMP) -S $@ > $U/usertests.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/usertests.sym
 
-mkfs/mkfs: mkfs/mkfs.rs
+mkfs/mkfs: mkfs/mkfs.rs shared/layout.rs
 	$(RUSTC) --edition=2021 -O -o $@ $<
 
 # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
@@ -218,4 +218,4 @@ check-qemu-version:
 
 .PHONY: fmt
 fmt:
-	rustfmt --edition 2021 $(wildcard kernel/*.rs kernel/*/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)
+	rustfmt --edition 2021 $(wildcard kernel/*.rs kernel/*/*.rs shared/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)

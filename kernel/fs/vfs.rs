@@ -7,43 +7,15 @@ use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::file::Stat;
-use crate::fs::log::{initlog, log_write, Superblock, Txn};
+use crate::fs::log::{initlog, log_write, Txn};
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
-const BSIZE: u32 = 1024;
+include!("../../shared/layout.rs");
+
 const NINODE: usize = 50;
-const NDIRECT: usize = 12;
-const NINDIRECT: usize = 256;
-const MAXFILE: u32 = (NDIRECT + NINDIRECT) as u32;
-const DIRSIZ: usize = 14;
-const IPB: u32 = 16;
-const BPB: u32 = BSIZE * 8;
-const FSMAGIC: u32 = 0x1020_3040;
-const ROOTDEV: u32 = 1;
-const ROOTINO: u32 = 1;
-
-const T_DIR: i16 = 1;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Dinode {
-    type_: i16,
-    major: i16,
-    minor: i16,
-    nlink: i16,
-    size: u32,
-    addrs: [u32; NDIRECT + 1],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Dirent {
-    pub(crate) inum: u16,
-    pub(crate) name: [u8; DIRSIZ],
-}
 
 pub struct Inode {
     pub(crate) dev: u32,

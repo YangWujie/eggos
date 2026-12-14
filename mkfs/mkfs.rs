@@ -8,59 +8,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::process;
 
-const BSIZE: usize = 1024;
-const FSSIZE: u32 = 2000;
-const MAXOPBLOCKS: u32 = 10;
-const LOGBLOCKS: u32 = MAXOPBLOCKS * 3;
-const NINODES: u32 = 200;
-const ROOTINO: u32 = 1;
-const FSMAGIC: u32 = 0x1020_3040;
-const NDIRECT: usize = 12;
-const NINDIRECT: usize = BSIZE / 4;
-const MAXFILE: usize = NDIRECT + NINDIRECT;
-const DIRSIZ: usize = 14;
-const T_DIR: u16 = 1;
-const T_FILE: u16 = 2;
-const BPB: u32 = BSIZE as u32 * 8;
-
-const DINODE_SIZE: usize = 64;
-const DIRENT_SIZE: usize = 16;
-const IPB: usize = BSIZE / DINODE_SIZE;
-
-#[derive(Clone, Copy, Default)]
-struct Dinode {
-    type_: i16,
-    major: i16,
-    minor: i16,
-    nlink: i16,
-    size: u32,
-    addrs: [u32; NDIRECT + 1],
-}
-
-#[derive(Clone, Copy)]
-struct Dirent {
-    inum: u16,
-    name: [u8; DIRSIZ],
-}
-
-#[derive(Clone, Copy)]
-struct Superblock {
-    magic: u32,
-    size: u32,
-    nblocks: u32,
-    ninodes: u32,
-    nlog: u32,
-    logstart: u32,
-    inodestart: u32,
-    bmapstart: u32,
-}
+include!("../shared/layout.rs");
 
 struct Disk {
     file: File,
 }
 
 impl Disk {
-    fn wsect(&mut self, sec: u32, buf: &[u8; BSIZE]) {
+    fn wsect(&mut self, sec: u32, buf: &[u8; BSIZE as usize]) {
         let offset = sec as u64 * BSIZE as u64;
         self.file
             .seek(SeekFrom::Start(offset))
@@ -68,12 +23,12 @@ impl Disk {
         self.file.write_all(buf).unwrap_or_else(|e| die("write", e));
     }
 
-    fn rsect(&mut self, sec: u32) -> [u8; BSIZE] {
+    fn rsect(&mut self, sec: u32) -> [u8; BSIZE as usize] {
         let offset = sec as u64 * BSIZE as u64;
         self.file
             .seek(SeekFrom::Start(offset))
             .unwrap_or_else(|e| die("lseek", e));
-        let mut buf = [0u8; BSIZE];
+        let mut buf = [0u8; BSIZE as usize];
         self.file
             .read_exact(&mut buf)
             .unwrap_or_else(|e| die("read", e));
@@ -151,26 +106,26 @@ fn dirent_to_bytes(de: &Dirent) -> [u8; DIRENT_SIZE] {
 }
 
 fn winode(disk: &mut Disk, sb: &Superblock, inum: u32, din: &Dinode) {
-    let bn = inum / IPB as u32 + sb.inodestart;
+    let bn = inum / IPB + sb.inodestart;
     let mut buf = disk.rsect(bn);
-    let off = (inum as usize % IPB) * DINODE_SIZE;
+    let off = (inum as usize % IPB as usize) * DINODE_SIZE;
     buf[off..off + DINODE_SIZE].copy_from_slice(&dinode_to_bytes(din));
     disk.wsect(bn, &buf);
 }
 
 fn rinode(disk: &mut Disk, sb: &Superblock, inum: u32) -> Dinode {
-    let bn = inum / IPB as u32 + sb.inodestart;
+    let bn = inum / IPB + sb.inodestart;
     let buf = disk.rsect(bn);
-    let off = (inum as usize % IPB) * DINODE_SIZE;
+    let off = (inum as usize % IPB as usize) * DINODE_SIZE;
     dinode_from_bytes(&buf[off..off + DINODE_SIZE])
 }
 
-fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, type_: u16) -> u32 {
+fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, type_: i16) -> u32 {
     let inum = *freeinode;
     *freeinode += 1;
 
     let din = Dinode {
-        type_: type_ as i16,
+        type_,
         nlink: 1,
         ..Default::default()
     };
@@ -182,7 +137,7 @@ fn balloc(disk: &mut Disk, sb: &Superblock, used: u32) {
     println!("balloc: first {} blocks have been allocated", used);
     assert!(used < BPB);
 
-    let mut buf = [0u8; BSIZE];
+    let mut buf = [0u8; BSIZE as usize];
     for i in 0..used as usize {
         buf[i / 8] |= 1u8 << (i % 8);
     }
@@ -197,8 +152,8 @@ fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, dat
     let mut pos = 0usize;
 
     while n > 0 {
-        let fbn = off / BSIZE;
-        assert!(fbn < MAXFILE);
+        let fbn = off / BSIZE as usize;
+        assert!(fbn < MAXFILE as usize);
 
         let x = if fbn < NDIRECT {
             if din.addrs[fbn] == 0 {
@@ -223,9 +178,9 @@ fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, dat
             get_u32(&indirect, idx * 4)
         };
 
-        let n1 = n.min((fbn + 1) * BSIZE - off);
+        let n1 = n.min((fbn + 1) * BSIZE as usize - off);
         let mut buf = disk.rsect(x);
-        let dst = off - fbn * BSIZE;
+        let dst = off - fbn * BSIZE as usize;
         buf[dst..dst + n1].copy_from_slice(&data[pos..pos + n1]);
         disk.wsect(x, &buf);
 
@@ -263,8 +218,8 @@ fn main() {
         process::exit(1);
     }
 
-    assert_eq!(BSIZE % DINODE_SIZE, 0);
-    assert_eq!(BSIZE % DIRENT_SIZE, 0);
+    assert_eq!(BSIZE as usize % DINODE_SIZE, 0);
+    assert_eq!(BSIZE as usize % DIRENT_SIZE, 0);
 
     let file = OpenOptions::new()
         .read(true)
@@ -277,7 +232,7 @@ fn main() {
 
     // 1 fs block = 1 disk sector
     let nbitmap = FSSIZE / BPB + 1;
-    let ninodeblocks = NINODES / IPB as u32 + 1;
+    let ninodeblocks = NINODES / IPB + 1;
     let nlog = LOGBLOCKS + 1; // Header followed by LOGBLOCKS data blocks.
     let nmeta = 2 + nlog + ninodeblocks + nbitmap;
     let nblocks = FSSIZE - nmeta;
@@ -300,12 +255,12 @@ fn main() {
 
     let mut freeblock = nmeta; // the first free block that we can allocate
 
-    let zeroes = [0u8; BSIZE];
+    let zeroes = [0u8; BSIZE as usize];
     for sec in 0..FSSIZE {
         disk.wsect(sec, &zeroes);
     }
 
-    let mut buf = [0u8; BSIZE];
+    let mut buf = [0u8; BSIZE as usize];
     buf[..32].copy_from_slice(&superblock_to_bytes(&sb));
     disk.wsect(1, &buf);
 
@@ -340,7 +295,7 @@ fn main() {
             shortname.as_bytes(),
         );
 
-        let mut buf = [0u8; BSIZE];
+        let mut buf = [0u8; BSIZE as usize];
         loop {
             let cc = f.read(&mut buf).unwrap_or_else(|e| die(arg, e));
             if cc == 0 {
@@ -352,7 +307,7 @@ fn main() {
 
     // Fix size of root inode dir.
     let mut din = rinode(&mut disk, &sb, rootino);
-    let off = (din.size / BSIZE as u32 + 1) * BSIZE as u32;
+    let off = (din.size / BSIZE + 1) * BSIZE;
     din.size = off;
     winode(&mut disk, &sb, rootino, &din);
 
