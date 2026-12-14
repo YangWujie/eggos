@@ -2,10 +2,9 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::ffi::c_char;
 use core::marker::PhantomData;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 use crate::dev::printk::panic;
 use crate::proc::process::{mycpu, Cpu};
@@ -18,25 +17,20 @@ const SSTATUS_SIE: u64 = 1 << 1;
 /// fields are protected as a group) unchanged.
 pub struct SpinLock<T = ()> {
     locked: AtomicU32,
-    name: *const u8,
-    cpu: *mut Cpu,
+    #[allow(dead_code)]
+    name: &'static [u8],
+    cpu: AtomicPtr<Cpu>,
     data: UnsafeCell<T>,
 }
 
-// SAFETY: access to `data` is serialized by the lock; the kernel has one
-// execution context per hart and never shares a lock across threads of a
-// process.
-unsafe impl<T> Sync for SpinLock<T> {}
+// SAFETY: access to `data` is serialized by the lock, and `T: Send` ensures
+// transferring access to `data` across harts is sound.
+unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl SpinLock<()> {
     /// Create a statically initialized lock without protected data.
     pub const fn new(name: &'static [u8]) -> Self {
-        Self {
-            locked: AtomicU32::new(0),
-            name: name.as_ptr(),
-            cpu: ptr::null_mut(),
-            data: UnsafeCell::new(()),
-        }
+        Self::new_with(name, ())
     }
 }
 
@@ -45,8 +39,8 @@ impl<T> SpinLock<T> {
     pub const fn new_with(name: &'static [u8], data: T) -> Self {
         Self {
             locked: AtomicU32::new(0),
-            name: name.as_ptr(),
-            cpu: ptr::null_mut(),
+            name,
+            cpu: AtomicPtr::new(ptr::null_mut()),
             data: UnsafeCell::new(data),
         }
     }
@@ -54,11 +48,44 @@ impl<T> SpinLock<T> {
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SpinGuard<'_, T> {
-        unsafe { acquire(self as *const SpinLock<T> as *mut SpinLock<T>) };
+        unsafe { self.acquire_raw() };
         SpinGuard {
             lock: self,
             _not_send: PhantomData,
         }
+    }
+
+    /// Acquire the lock without creating a guard (for lock transfers across `swtch`).
+    pub(crate) unsafe fn acquire_raw(&self) {
+        unsafe { push_off() };
+
+        if unsafe { self.is_holding() } {
+            unsafe { panic(c"acquire".as_ptr()) };
+        }
+
+        while self.locked.swap(1, Ordering::Acquire) != 0 {
+            core::hint::spin_loop();
+        }
+
+        self.cpu.store(unsafe { mycpu() }, Ordering::Relaxed);
+    }
+
+    /// Release a lock previously acquired with `acquire_raw`.
+    pub(crate) unsafe fn release_raw(&self) {
+        if !unsafe { self.is_holding() } {
+            unsafe { panic(c"release".as_ptr()) };
+        }
+
+        self.cpu.store(ptr::null_mut(), Ordering::Relaxed);
+        self.locked.store(0, Ordering::Release);
+
+        unsafe { pop_off() };
+    }
+
+    /// Check whether this CPU is holding the lock. Interrupts must be off.
+    pub(crate) unsafe fn is_holding(&self) -> bool {
+        self.locked.load(Ordering::Relaxed) != 0
+            && self.cpu.load(Ordering::Relaxed) == unsafe { mycpu() }
     }
 }
 
@@ -84,7 +111,7 @@ impl<T> core::ops::DerefMut for SpinGuard<'_, T> {
 
 impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
-        unsafe { release(self.lock as *const SpinLock<T> as *mut SpinLock<T>) };
+        unsafe { self.lock.release_raw() };
     }
 }
 
@@ -112,47 +139,21 @@ unsafe fn intr_on() {
     unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
 }
 
-pub(crate) unsafe fn initlock<T>(lk: *mut SpinLock<T>, name: *const c_char) {
-    let lk = unsafe { &mut *lk };
-    lk.name = name.cast::<u8>();
-    lk.locked.store(0, Ordering::Relaxed);
-    lk.cpu = ptr::null_mut();
-}
-
 /// Acquire the lock, spinning until it is available.
-pub(crate) unsafe fn acquire<T>(lk: *mut SpinLock<T>) {
-    unsafe { push_off() };
-
-    if unsafe { holding(lk) } {
-        unsafe { panic(c"acquire".as_ptr()) };
-    }
-
-    let lk_ref = unsafe { &*lk };
-    while lk_ref.locked.swap(1, Ordering::Acquire) != 0 {
-        core::hint::spin_loop();
-    }
-
-    unsafe { (*lk).cpu = mycpu() };
+pub(crate) unsafe fn acquire<T>(lk: *const SpinLock<T>) {
+    unsafe { (*lk).acquire_raw() };
 }
 
 /// Release the lock.
-pub(crate) unsafe fn release<T>(lk: *mut SpinLock<T>) {
-    if !unsafe { holding(lk) } {
-        unsafe { panic(c"release".as_ptr()) };
-    }
-
-    unsafe { (*lk).cpu = ptr::null_mut() };
-    unsafe { (*lk).locked.store(0, Ordering::Release) };
-
-    unsafe { pop_off() };
+pub(crate) unsafe fn release<T>(lk: *const SpinLock<T>) {
+    unsafe { (*lk).release_raw() };
 }
 
 /// Check whether this CPU is holding the lock.
 ///
 /// Interrupts must be off.
-pub(crate) unsafe fn holding<T>(lk: *mut SpinLock<T>) -> bool {
-    let lk = unsafe { &*lk };
-    lk.locked.load(Ordering::Relaxed) != 0 && lk.cpu == unsafe { mycpu() }
+pub(crate) unsafe fn holding<T>(lk: *const SpinLock<T>) -> bool {
+    unsafe { (*lk).is_holding() }
 }
 
 /// Disable interrupts, tracking nested calls.

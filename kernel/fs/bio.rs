@@ -5,7 +5,7 @@ use core::ptr;
 
 use crate::dev::printk::panic;
 use crate::dev::virtio_disk::virtio_disk_rw;
-use crate::sync::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
+use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
 const BSIZE: usize = 1024;
@@ -30,7 +30,7 @@ impl Buf {
             disk: 0,
             dev: 0,
             blockno: 0,
-            lock: Sleeplock::new(),
+            lock: Sleeplock::new(b"buffer\0"),
             refcnt: 0,
             prev: ptr::null_mut(),
             next: ptr::null_mut(),
@@ -74,7 +74,6 @@ pub(crate) unsafe extern "C" fn binit() {
         unsafe {
             (*b).next = (*head).next;
             (*b).prev = head;
-            initsleeplock(ptr::addr_of_mut!((*b).lock), c"buffer".as_ptr());
             (*(*head).next).prev = b;
             (*head).next = b;
         }

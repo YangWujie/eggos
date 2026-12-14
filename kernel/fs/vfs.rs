@@ -10,7 +10,7 @@ use crate::fs::file::Stat;
 use crate::fs::log::{initlog, log_write, Txn};
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
-use crate::sync::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
+use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
 include!("../../shared/layout.rs");
@@ -37,7 +37,7 @@ impl Inode {
             dev: 0,
             inum: 0,
             refs: 0,
-            lock: Sleeplock::new(),
+            lock: Sleeplock::new(b"inode\0"),
             valid: 0,
             kind: 0,
             major: 0,
@@ -170,15 +170,7 @@ unsafe fn bfree(dev: u32, b: u32) {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn iinit() {
-    let it = itable();
-    let base = unsafe { ptr::addr_of_mut!((*it).inode).cast::<Inode>() };
-    let mut i = 0usize;
-
-    while i < NINODE {
-        let ip = unsafe { base.add(i) };
-        unsafe { initsleeplock(ptr::addr_of_mut!((*ip).lock), c"inode".as_ptr()) };
-        i += 1;
-    }
+    // ITABLE and each inode's sleeplock are statically initialized.
 }
 
 unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
