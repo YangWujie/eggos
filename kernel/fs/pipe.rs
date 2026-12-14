@@ -98,8 +98,7 @@ pub(crate) unsafe extern "C" fn pipeclose(pi: *mut Pipe, writable: c_int) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
     let mut i = 0 as c_int;
@@ -107,7 +106,7 @@ pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) ->
     while i < n {
         if unsafe { (*pi).readopen == 0 || killed(pr) } {
             drop(guard);
-            return -1;
+            return Err(Errno::Fault);
         }
 
         if unsafe { (*pi).nwrite == (*pi).nread.wrapping_add(PIPESIZE as u32) } {
@@ -132,7 +131,7 @@ pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) ->
             .is_err()
             {
                 if i == 0 {
-                    i = -1;
+                    return Err(Errno::Fault);
                 }
                 break;
             }
@@ -148,18 +147,17 @@ pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) ->
 
     unsafe { wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>()) };
     drop(guard);
-    i
+    Ok(i)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
 
     while n > 0 && unsafe { (*pi).nread == (*pi).nwrite && (*pi).writeopen != 0 } {
         if unsafe { killed(pr) } {
             drop(guard);
-            return -1;
+            return Err(Errno::Fault);
         }
 
         unsafe {
@@ -193,7 +191,7 @@ pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> 
         .is_err()
         {
             if i == 0 {
-                i = -1;
+                return Err(Errno::Fault);
             }
             break;
         }
@@ -204,5 +202,5 @@ pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> 
 
     unsafe { wakeup(ptr::addr_of_mut!((*pi).nwrite).cast::<c_void>()) };
     drop(guard);
-    i
+    Ok(i)
 }

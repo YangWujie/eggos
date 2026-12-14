@@ -28,6 +28,13 @@ const VIRTIO0_IRQ: c_int = 1;
 
 type PageTable = *mut u64;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevIntr {
+    None,
+    Other,
+    Timer,
+}
+
 #[export_name = "tickslock"]
 pub(crate) static TICKS_LOCK: SpinLock = SpinLock::new(b"time\0");
 
@@ -159,7 +166,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     unsafe { (*trapframe).epc = r_sepc() };
 
     let scause = unsafe { r_scause() };
-    let mut which_dev = 0;
+    let mut which_dev = DevIntr::None;
 
     if scause == 8 {
         // System call.
@@ -176,7 +183,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         unsafe { syscall() };
     } else {
         which_dev = unsafe { devintr() };
-        if which_dev == 0 {
+        if which_dev == DevIntr::None {
             if (scause == 15 || scause == 13)
                 && unsafe {
                     vmfault(
@@ -211,7 +218,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         unsafe { kexit(-1) };
     }
 
-    if which_dev == 2 {
+    if which_dev == DevIntr::Timer {
         unsafe { yield_cpu() };
     }
 
@@ -262,7 +269,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
     }
 
     let which_dev = unsafe { devintr() };
-    if which_dev == 0 {
+    if which_dev == DevIntr::None {
         unsafe {
             printk(
                 c"scause=0x%lx sepc=0x%lx stval=0x%lx\n".as_ptr(),
@@ -274,7 +281,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
         }
     }
 
-    if which_dev == 2 && !unsafe { myproc() }.is_null() {
+    if which_dev == DevIntr::Timer && !unsafe { myproc() }.is_null() {
         unsafe { yield_cpu() };
     }
 
@@ -298,8 +305,7 @@ pub(crate) unsafe extern "C" fn clockintr() {
     unsafe { w_stimecmp(r_time() + 1_000_000) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn devintr() -> c_int {
+pub(crate) unsafe fn devintr() -> DevIntr {
     let scause = unsafe { r_scause() };
 
     if scause == 0x8000_0000_0000_0009 {
@@ -319,11 +325,11 @@ pub(crate) unsafe extern "C" fn devintr() -> c_int {
             unsafe { plic_complete(irq) };
         }
 
-        1
+        DevIntr::Other
     } else if scause == 0x8000_0000_0000_0005 {
         unsafe { clockintr() };
-        2
+        DevIntr::Timer
     } else {
-        0
+        DevIntr::None
     }
 }

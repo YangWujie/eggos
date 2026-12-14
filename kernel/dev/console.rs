@@ -7,6 +7,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
+use crate::error::{Errno, KResult};
 use crate::fs::file::{devsw, Devsw};
 use crate::proc::process::{
     either_copyin, either_copyout, killed, myproc, procdump, sleep, sleep_prepare, wakeup,
@@ -62,7 +63,7 @@ pub(crate) unsafe fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn consolewrite(user_src: c_int, src: u64, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
 
@@ -89,11 +90,11 @@ pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int
         i += nn;
     }
 
-    i
+    Ok(i)
 }
 
 /// Handle a user-space read from the console.
-pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> KResult<c_int> {
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();
@@ -101,7 +102,7 @@ pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_
     while remaining > 0 {
         while cons.r == cons.w {
             if unsafe { killed(myproc()) } {
-                return -1;
+                return Err(Errno::Fault);
             }
 
             unsafe { sleep_prepare(r_chan()) };
@@ -137,7 +138,7 @@ pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_
     }
 
     drop(cons);
-    target - remaining
+    Ok(target - remaining)
 }
 
 /// Handle one input character from the UART interrupt path.

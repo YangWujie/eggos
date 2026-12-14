@@ -22,16 +22,16 @@ pub(crate) const FD_PIPE: c_int = 1;
 pub(crate) const FD_INODE: c_int = 2;
 pub(crate) const FD_DEVICE: c_int = 3;
 
-pub type DevFn = unsafe extern "C" fn(c_int, u64, c_int) -> c_int;
+pub(crate) type DevFn = unsafe fn(c_int, u64, c_int) -> KResult<c_int>;
 
 #[derive(Clone, Copy)]
-pub struct Devsw {
-    pub read: Option<DevFn>,
-    pub write: Option<DevFn>,
+pub(crate) struct Devsw {
+    pub(crate) read: Option<DevFn>,
+    pub(crate) write: Option<DevFn>,
 }
 
 #[no_mangle]
-pub static mut devsw: [Devsw; NDEV] = [Devsw {
+pub(crate) static mut devsw: [Devsw; NDEV] = [Devsw {
     read: None,
     write: None,
 }; NDEV];
@@ -174,7 +174,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
         return Err(Errno::BadFd);
     }
 
-    let r = match unsafe { (*f).type_ } {
+    match unsafe { (*f).type_ } {
         FD_PIPE => unsafe { piperead((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };
@@ -184,7 +184,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
             let dev = unsafe { devsw[major as usize] };
             match dev.read {
                 Some(read) => unsafe { read(1, addr, n) },
-                None => return Err(Errno::Inval),
+                None => Err(Errno::Inval),
             }
         }
         FD_INODE => unsafe {
@@ -193,15 +193,9 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
             if r > 0 {
                 (*f).off += r;
             }
-            r as c_int
+            Ok(r as c_int)
         },
         _ => unsafe { panic(c"fileread".as_ptr()) },
-    };
-
-    if r < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(r)
     }
 }
 
@@ -210,7 +204,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
         return Err(Errno::BadFd);
     }
 
-    let r = match unsafe { (*f).type_ } {
+    match unsafe { (*f).type_ } {
         FD_PIPE => unsafe { pipewrite((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };
@@ -220,7 +214,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
             let dev = unsafe { devsw[major as usize] };
             match dev.write {
                 Some(write) => unsafe { write(1, addr, n) },
-                None => return Err(Errno::Inval),
+                None => Err(Errno::Inval),
             }
         }
         FD_INODE => {
@@ -249,17 +243,11 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
             }
 
             if i == n {
-                n
+                Ok(n)
             } else {
-                -1
+                Err(Errno::Fault)
             }
         }
         _ => unsafe { panic(c"filewrite".as_ptr()) },
-    };
-
-    if r < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(r)
     }
 }
