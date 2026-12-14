@@ -18,29 +18,33 @@ struct Logheader {
     block: [c_int; LOGBLOCKS as usize],
 }
 
-struct Log {
-    lock: SpinLock,
+impl Logheader {
+    const fn empty() -> Self {
+        Self {
+            n: 0,
+            block: [0; LOGBLOCKS as usize],
+        }
+    }
+}
+
+struct LogState {
     start: c_int,
     outstanding: c_int,
-    committing: c_int,
-    dev: c_int,
+    committing: bool,
+    dev: u32,
     ncommit: c_int,
     lh: Logheader,
 }
 
-impl Log {
+impl LogState {
     const fn new() -> Self {
         Self {
-            lock: SpinLock::new(b"log\0"),
             start: 0,
             outstanding: 0,
-            committing: 0,
+            committing: false,
             dev: 0,
             ncommit: 0,
-            lh: Logheader {
-                n: 0,
-                block: [0; LOGBLOCKS as usize],
-            },
+            lh: Logheader::empty(),
         }
     }
 }
@@ -48,38 +52,27 @@ impl Log {
 const _: () = assert!(core::mem::size_of::<Superblock>() == 32);
 const _: () = assert!(core::mem::size_of::<Logheader>() < BSIZE as usize);
 
-static mut LOG: Log = Log::new();
-
-#[inline]
-fn log_ptr() -> *mut Log {
-    ptr::addr_of_mut!(LOG)
-}
+static LOG: SpinLock<LogState> = SpinLock::new_with(b"log\0", LogState::new());
+static LOG_CHAN: u8 = 0;
 
 #[inline]
 fn log_chan() -> *mut c_void {
-    log_ptr().cast::<c_void>()
+    ptr::addr_of!(LOG_CHAN) as *mut c_void
 }
 
-unsafe fn install_trans(recovering: c_int) {
-    let log = unsafe { &mut *log_ptr() };
+unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool) {
     let mut tail = 0 as c_int;
 
-    while tail < log.lh.n {
-        if recovering != 0 {
+    while tail < lh.n {
+        let dst_block = unsafe { *lh.block.get_unchecked(tail as usize) };
+        if recovering {
             unsafe {
-                printk(
-                    c"recovering tail %d dst %d\n".as_ptr(),
-                    tail,
-                    *log.lh.block.get_unchecked(tail as usize),
-                );
+                printk(c"recovering tail %d dst %d\n".as_ptr(), tail, dst_block);
             }
         }
 
-        let lbuf = bread(log.dev as u32, (log.start + tail + 1) as u32);
-        let mut dbuf = bread(
-            log.dev as u32,
-            unsafe { *log.lh.block.get_unchecked(tail as usize) } as u32,
-        );
+        let lbuf = bread(dev, (start + tail + 1) as u32);
+        let mut dbuf = bread(dev, dst_block as u32);
 
         unsafe {
             copy_raw(
@@ -88,7 +81,7 @@ unsafe fn install_trans(recovering: c_int) {
                 BSIZE as usize,
             );
             bwrite(dbuf.as_ptr());
-            if recovering == 0 {
+            if !recovering {
                 bunpin(dbuf.as_ptr());
             }
         }
@@ -99,32 +92,32 @@ unsafe fn install_trans(recovering: c_int) {
     }
 }
 
-unsafe fn read_head() {
-    let log = unsafe { &mut *log_ptr() };
-    let buf = bread(log.dev as u32, log.start as u32);
-    let lh = buf.data().as_ptr() as *const Logheader;
+unsafe fn read_head(dev: u32, start: c_int) -> Logheader {
+    let buf = bread(dev, start as u32);
+    let src = buf.data().as_ptr().cast::<Logheader>();
+    let mut out = Logheader::empty();
 
-    log.lh.n = unsafe { (*lh).n };
+    out.n = unsafe { (*src).n };
     let mut i = 0 as c_int;
-    while i < log.lh.n {
+    while i < out.n {
         unsafe {
-            *log.lh.block.get_unchecked_mut(i as usize) = *(*lh).block.get_unchecked(i as usize);
+            *out.block.get_unchecked_mut(i as usize) = *(*src).block.get_unchecked(i as usize);
         }
         i += 1;
     }
+    out
 }
 
-unsafe fn write_head() {
-    let log = unsafe { &mut *log_ptr() };
-    let mut buf = bread(log.dev as u32, log.start as u32);
-    let hb = buf.data_mut().as_mut_ptr() as *mut Logheader;
+unsafe fn write_head(dev: u32, start: c_int, lh: &Logheader) {
+    let mut buf = bread(dev, start as u32);
+    let hb = buf.data_mut().as_mut_ptr().cast::<Logheader>();
 
-    unsafe { (*hb).n = log.lh.n };
+    unsafe { (*hb).n = lh.n };
     let mut i = 0 as c_int;
-    while i < log.lh.n {
+    while i < lh.n {
         unsafe {
-            *(*hb).block.get_unchecked_mut(i as usize) = *log.lh.block.get_unchecked(i as usize)
-        };
+            *(*hb).block.get_unchecked_mut(i as usize) = *lh.block.get_unchecked(i as usize);
+        }
         i += 1;
     }
 
@@ -133,11 +126,11 @@ unsafe fn write_head() {
     }
 }
 
-unsafe fn recover_from_log() {
-    unsafe { read_head() };
-    unsafe { install_trans(1) };
-    unsafe { (*log_ptr()).lh.n = 0 };
-    unsafe { write_head() };
+unsafe fn recover_from_log(dev: u32, start: c_int) {
+    let lh = unsafe { read_head(dev, start) };
+    unsafe { install_trans(dev, start, &lh, true) };
+    let empty = Logheader::empty();
+    unsafe { write_head(dev, start, &empty) };
 }
 
 #[no_mangle]
@@ -146,29 +139,31 @@ pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
         unsafe { panic(c"initlog: too big logheader".as_ptr()) };
     }
 
-    let log = unsafe { &mut *log_ptr() };
-    log.start = unsafe { (*sb).logstart as c_int };
-    log.dev = dev;
+    let start = unsafe { (*sb).logstart as c_int };
+    let dev = dev as u32;
+    {
+        let mut log = LOG.lock();
+        log.start = start;
+        log.dev = dev;
+    }
 
-    unsafe { recover_from_log() };
+    unsafe { recover_from_log(dev, start) };
 }
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn begin_op() {
-    let log = unsafe { &mut *log_ptr() };
-    let mut guard = log.lock.lock();
+    let mut log = LOG.lock();
 
     loop {
-        if log.committing != 0
+        if log.committing
             || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS as c_int > LOGBLOCKS as c_int
         {
             unsafe { sleep_prepare(log_chan()) };
-            drop(guard);
+            drop(log);
             unsafe { sleep() };
-            guard = log.lock.lock();
+            log = LOG.lock();
         } else {
             log.outstanding += 1;
-            drop(guard);
             break;
         }
     }
@@ -176,30 +171,30 @@ pub(crate) unsafe extern "C" fn begin_op() {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn end_op() {
-    let log = unsafe { &mut *log_ptr() };
-    let guard = log.lock.lock();
-    let mut do_commit = false;
+    let commit_snap = {
+        let mut log = LOG.lock();
 
-    log.outstanding -= 1;
-    if log.committing != 0 {
-        unsafe { panic(c"log.committing".as_ptr()) };
-    }
+        log.outstanding -= 1;
+        if log.committing {
+            unsafe { panic(c"log.committing".as_ptr()) };
+        }
 
-    if log.outstanding == 0 {
-        do_commit = true;
-        log.committing = 1;
-    } else {
-        unsafe { wakeup(log_chan()) };
-    }
-    drop(guard);
+        if log.outstanding == 0 {
+            log.committing = true;
+            Some((log.dev, log.start, log.lh))
+        } else {
+            unsafe { wakeup(log_chan()) };
+            None
+        }
+    };
 
-    if do_commit {
-        unsafe { commit() };
-        let guard = log.lock.lock();
-        log.committing = 0;
+    if let Some((dev, start, lh)) = commit_snap {
+        unsafe { commit(dev, start, &lh) };
+        let mut log = LOG.lock();
+        log.lh.n = 0;
+        log.committing = false;
         log.ncommit += 1;
         unsafe { wakeup(log_chan()) };
-        drop(guard);
     }
 }
 
@@ -222,16 +217,13 @@ impl Drop for Txn {
     }
 }
 
-unsafe fn write_log() {
-    let log = unsafe { &mut *log_ptr() };
+unsafe fn write_log(dev: u32, start: c_int, lh: &Logheader) {
     let mut tail = 0 as c_int;
 
-    while tail < log.lh.n {
-        let mut to = bread(log.dev as u32, (log.start + tail + 1) as u32);
-        let from = bread(
-            log.dev as u32,
-            unsafe { *log.lh.block.get_unchecked(tail as usize) } as u32,
-        );
+    while tail < lh.n {
+        let mut to = bread(dev, (start + tail + 1) as u32);
+        let from = bread(dev, unsafe { *lh.block.get_unchecked(tail as usize) }
+            as u32);
 
         unsafe {
             copy_raw(
@@ -246,22 +238,19 @@ unsafe fn write_log() {
     }
 }
 
-unsafe fn commit() {
-    let log = unsafe { &mut *log_ptr() };
-
-    if log.lh.n > 0 {
-        unsafe { write_log() };
-        unsafe { write_head() };
-        unsafe { install_trans(0) };
-        log.lh.n = 0;
-        unsafe { write_head() };
+unsafe fn commit(dev: u32, start: c_int, lh: &Logheader) {
+    if lh.n > 0 {
+        unsafe { write_log(dev, start, lh) };
+        unsafe { write_head(dev, start, lh) };
+        unsafe { install_trans(dev, start, lh, false) };
+        let empty = Logheader::empty();
+        unsafe { write_head(dev, start, &empty) };
     }
 }
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
-    let log = unsafe { &mut *log_ptr() };
-    let guard = log.lock.lock();
+    let mut log = LOG.lock();
 
     if log.lh.n >= LOGBLOCKS as c_int {
         unsafe { panic(c"too big a transaction".as_ptr()) };
@@ -286,27 +275,23 @@ pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
         unsafe { bpin(b) };
         log.lh.n += 1;
     }
-
-    drop(guard);
 }
 
 pub(crate) unsafe fn sys_sync() -> KResult<u64> {
-    let log = unsafe { &mut *log_ptr() };
-    let mut guard = log.lock.lock();
+    let mut log = LOG.lock();
 
-    if log.committing != 0 || log.outstanding > 0 {
+    if log.committing || log.outstanding > 0 {
         let target = log.ncommit + 1;
         loop {
             if log.ncommit >= target {
                 break;
             }
             unsafe { sleep_prepare(log_chan()) };
-            drop(guard);
+            drop(log);
             unsafe { sleep() };
-            guard = log.lock.lock();
+            log = LOG.lock();
         }
     }
 
-    drop(guard);
     Ok(0)
 }
