@@ -31,24 +31,23 @@ pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResul
         *f1 = ptr::null_mut();
     }
 
-    let file0 = unsafe { filealloc() };
-    if file0.is_null() {
+    let Some(file0) = (unsafe { filealloc() }) else {
         return Err(Errno::NoMem);
-    }
+    };
+    let file0 = file0.as_ptr();
     unsafe { *f0 = file0 };
 
-    let file1 = unsafe { filealloc() };
-    if file1.is_null() {
+    let Some(file1) = (unsafe { filealloc() }) else {
         unsafe {
             fileclose(file0);
             *f0 = ptr::null_mut();
         }
         return Err(Errno::NoMem);
-    }
+    };
+    let file1 = file1.as_ptr();
     unsafe { *f1 = file1 };
 
-    let pi = unsafe { kalloc() }.cast::<Pipe>();
-    if pi.is_null() {
+    let Some(pi) = (unsafe { kalloc() }).map(|p| p.cast::<Pipe>()) else {
         unsafe {
             fileclose(file0);
             fileclose(file1);
@@ -56,7 +55,8 @@ pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResul
             *f1 = ptr::null_mut();
         }
         return Err(Errno::NoMem);
-    }
+    };
+    let pi = pi.as_ptr();
 
     unsafe {
         (*pi).readopen = 1;

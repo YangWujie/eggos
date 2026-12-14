@@ -151,7 +151,7 @@ unsafe fn bzero(dev: u32, bno: u32) {
     }
 }
 
-unsafe fn balloc(dev: u32) -> u32 {
+unsafe fn balloc(dev: u32) -> Option<u32> {
     let sbp = sb();
     let mut b = 0u32;
 
@@ -170,7 +170,7 @@ unsafe fn balloc(dev: u32) -> u32 {
                 }
                 drop(bp);
                 unsafe { bzero(dev, b + bi) };
-                return b + bi;
+                return Some(b + bi);
             }
             bi += 1;
         }
@@ -179,7 +179,7 @@ unsafe fn balloc(dev: u32) -> u32 {
     }
 
     unsafe { printk(c"balloc: out of blocks\n".as_ptr()) };
-    0
+    None
 }
 
 unsafe fn bfree(dev: u32, b: u32) {
@@ -211,7 +211,7 @@ pub(crate) unsafe extern "C" fn iinit() {
     }
 }
 
-unsafe fn iget(dev: u32, inum: u32) -> *mut Inode {
+unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
     let it = itable();
     let base = unsafe { ptr::addr_of_mut!((*it).inode).cast::<Inode>() };
     let guard = unsafe { (*it).lock.lock() };
@@ -223,7 +223,7 @@ unsafe fn iget(dev: u32, inum: u32) -> *mut Inode {
         if unsafe { (*ip).ref_ } > 0 && unsafe { (*ip).dev == dev && (*ip).inum == inum } {
             unsafe { (*ip).ref_ += 1 };
             drop(guard);
-            return ip;
+            return NonNull::new(ip);
         }
         if empty.is_null() && unsafe { (*ip).ref_ == 0 } {
             empty = ip;
@@ -242,11 +242,10 @@ unsafe fn iget(dev: u32, inum: u32) -> *mut Inode {
         (*empty).valid = 0;
     }
     drop(guard);
-    empty
+    NonNull::new(empty)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
+pub(crate) unsafe fn ialloc(dev: u32, type_: i16) -> Option<NonNull<Inode>> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -273,7 +272,7 @@ pub(crate) unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
     }
 
     unsafe { printk(c"ialloc: no inodes\n".as_ptr()) };
-    ptr::null_mut()
+    None
 }
 
 #[no_mangle]
@@ -490,7 +489,7 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
             unsafe {
                 printk(c"ireclaim: orphaned inode %d\n".as_ptr(), inum);
             }
-            ip = unsafe { iget(dev as u32, inum) };
+            ip = unsafe { iget(dev as u32, inum) }.map_or(ptr::null_mut(), |ip| ip.as_ptr());
         }
 
         drop(bp);
@@ -507,27 +506,23 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
     }
 }
 
-unsafe fn bmap(ip: *mut Inode, bn: u32) -> u32 {
+unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
     if bn < NDIRECT as u32 {
         let mut addr = unsafe { *(*ip).addrs.get_unchecked(bn as usize) };
         if addr == 0 {
-            addr = unsafe { balloc((*ip).dev) };
-            if addr == 0 {
-                return 0;
-            }
+            let a = (unsafe { balloc((*ip).dev) })?;
+            addr = a;
             unsafe { *(*ip).addrs.get_unchecked_mut(bn as usize) = addr };
         }
-        return addr;
+        return Some(addr);
     }
 
     let bn = bn - NDIRECT as u32;
     if bn < NINDIRECT as u32 {
         let mut addr = unsafe { *(*ip).addrs.get_unchecked(NDIRECT) };
         if addr == 0 {
-            addr = unsafe { balloc((*ip).dev) };
-            if addr == 0 {
-                return 0;
-            }
+            let a = (unsafe { balloc((*ip).dev) })?;
+            addr = a;
             unsafe { *(*ip).addrs.get_unchecked_mut(NDIRECT) = addr };
         }
 
@@ -535,15 +530,14 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> u32 {
         let a = bp.data.as_mut_ptr().cast::<u32>();
         let mut addr = unsafe { *a.add(bn as usize) };
         if addr == 0 {
-            addr = unsafe { balloc((*ip).dev) };
-            if addr != 0 {
-                unsafe {
-                    *a.add(bn as usize) = addr;
-                    log_write(bp.as_ptr());
-                }
+            let new_addr = (unsafe { balloc((*ip).dev) })?;
+            addr = new_addr;
+            unsafe {
+                *a.add(bn as usize) = addr;
+                log_write(bp.as_ptr());
             }
         }
-        return addr;
+        return Some(addr);
     }
 
     unsafe { panic(c"bmap: out of range".as_ptr()) };
@@ -621,10 +615,9 @@ pub(crate) unsafe fn readi(
 
     let mut tot = 0u32;
     while tot < n {
-        let addr = unsafe { bmap(ip, off / BSIZE) };
-        if addr == 0 {
+        let Some(addr) = (unsafe { bmap(ip, off / BSIZE) }) else {
             break;
-        }
+        };
         let mut bp = bread(unsafe { (*ip).dev }, addr);
         let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
         let src = unsafe {
@@ -664,10 +657,9 @@ pub(crate) unsafe fn writei(
 
     let mut tot = 0u32;
     while tot < n {
-        let addr = unsafe { bmap(ip, off / BSIZE) };
-        if addr == 0 {
+        let Some(addr) = (unsafe { bmap(ip, off / BSIZE) }) else {
             break;
-        }
+        };
         let mut bp = bread(unsafe { (*ip).dev }, addr);
         let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
         let dst = unsafe {
@@ -730,7 +722,7 @@ pub(crate) unsafe fn dirlookup(
             if !poff.is_null() {
                 unsafe { *poff = off };
             }
-            return NonNull::new(unsafe { iget((*dp).dev, de.inum as u32) });
+            return unsafe { iget((*dp).dev, de.inum as u32) };
         }
 
         off += core::mem::size_of::<Dirent>() as u32;
@@ -825,7 +817,7 @@ unsafe fn namex(
 ) -> Option<NonNull<Inode>> {
     let mut path = path;
     let mut ip = if unsafe { *path } == b'/' as c_char {
-        unsafe { iget(ROOTDEV, ROOTINO) }
+        unsafe { iget(ROOTDEV, ROOTINO) }?.as_ptr()
     } else {
         unsafe { idup((*myproc()).cwd) }
     };

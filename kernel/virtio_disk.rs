@@ -272,12 +272,18 @@ pub(crate) unsafe extern "C" fn virtio_disk_init() {
         unsafe { panic(c"virtio disk max queue too short".as_ptr()) };
     }
 
-    let desc = unsafe { kalloc() }.cast::<VirtqDesc>();
-    let avail = unsafe { kalloc() }.cast::<VirtqAvail>();
-    let used = unsafe { kalloc() }.cast::<VirtqUsed>();
-    if desc.is_null() || avail.is_null() || used.is_null() {
+    let Some(desc) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqDesc>()) else {
         unsafe { panic(c"virtio disk kalloc".as_ptr()) };
-    }
+    };
+    let Some(avail) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqAvail>()) else {
+        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
+    };
+    let Some(used) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqUsed>()) else {
+        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
+    };
+    let desc = desc.as_ptr();
+    let avail = avail.as_ptr();
+    let used = used.as_ptr();
     unsafe {
         fill_raw(desc.cast::<u8>(), 0, 4096);
         fill_raw(avail.cast::<u8>(), 0, 4096);

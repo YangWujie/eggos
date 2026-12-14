@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 use core::ffi::{c_int, c_void};
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
 use crate::kalloc::{kalloc, kfree};
@@ -83,10 +83,10 @@ unsafe fn w_satp(x: u64) {
 }
 
 unsafe fn kvmmake() -> PageTable {
-    let kpgtbl = unsafe { kalloc() }.cast::<Pte>();
-    if kpgtbl.is_null() {
+    let Some(kpgtbl) = (unsafe { kalloc() }).map(|p| p.cast::<Pte>()) else {
         unsafe { fail(c"kvmmake") };
-    }
+    };
+    let kpgtbl = kpgtbl.as_ptr();
     unsafe { fill_raw(kpgtbl.cast::<u8>(), 0, PGSIZE as usize) };
 
     unsafe {
@@ -147,8 +147,7 @@ pub(crate) unsafe extern "C" fn kvminithart() {
     unsafe { sfence_vma() };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> *mut Pte {
+pub(crate) unsafe fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> Option<NonNull<Pte>> {
     if va >= MAXVA {
         unsafe { fail(c"walk") };
     }
@@ -162,12 +161,10 @@ pub(crate) unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int
             table = pte2pa(unsafe { *pte }) as PageTable;
         } else {
             if alloc == 0 {
-                return ptr::null_mut();
+                return None;
             }
-            let child = unsafe { kalloc() }.cast::<Pte>();
-            if child.is_null() {
-                return ptr::null_mut();
-            }
+            let child = (unsafe { kalloc() }).map(|p| p.cast::<Pte>())?;
+            let child = child.as_ptr();
             unsafe { fill_raw(child.cast::<u8>(), 0, PGSIZE as usize) };
             unsafe { *pte = pa2pte(child as u64) | PTE_V };
             table = child;
@@ -176,7 +173,7 @@ pub(crate) unsafe extern "C" fn walk(pagetable: PageTable, va: u64, alloc: c_int
         level -= 1;
     }
 
-    unsafe { table.add(px(0, va)) }
+    NonNull::new(unsafe { table.add(px(0, va)) })
 }
 
 #[no_mangle]
@@ -185,11 +182,10 @@ pub(crate) unsafe extern "C" fn walkaddr(pagetable: PageTable, va: u64) -> u64 {
         return 0;
     }
 
-    let pte = unsafe { walk(pagetable, va, 0) };
-    if pte.is_null() {
+    let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
         return 0;
-    }
-    let value = unsafe { *pte };
+    };
+    let value = unsafe { *pte.as_ptr() };
     if value & PTE_V == 0 || value & PTE_U == 0 {
         return 0;
     }
@@ -219,10 +215,10 @@ pub(crate) unsafe extern "C" fn mappages(
     let last = va + size - PGSIZE;
 
     loop {
-        let pte = unsafe { walk(pagetable, a, 1) };
-        if pte.is_null() {
+        let Some(pte) = (unsafe { walk(pagetable, a, 1) }) else {
             return -1;
-        }
+        };
+        let pte = pte.as_ptr();
         if unsafe { *pte } & PTE_V != 0 {
             unsafe { fail(c"mappages: remap") };
         }
@@ -240,10 +236,10 @@ pub(crate) unsafe extern "C" fn mappages(
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn uvmcreate() -> PageTable {
-    let pagetable = unsafe { kalloc() }.cast::<Pte>();
-    if pagetable.is_null() {
+    let Some(pagetable) = (unsafe { kalloc() }).map(|p| p.cast::<Pte>()) else {
         return ptr::null_mut();
-    }
+    };
+    let pagetable = pagetable.as_ptr();
     unsafe { fill_raw(pagetable.cast::<u8>(), 0, PGSIZE as usize) };
     pagetable
 }
@@ -262,8 +258,12 @@ pub(crate) unsafe extern "C" fn uvmunmap(
     let mut a = va;
     let limit = va + npages * PGSIZE;
     while a < limit {
-        let pte = unsafe { walk(pagetable, a, 0) };
-        if pte.is_null() || unsafe { *pte } & PTE_V == 0 {
+        let Some(pte) = (unsafe { walk(pagetable, a, 0) }) else {
+            a += PGSIZE;
+            continue;
+        };
+        let pte = pte.as_ptr();
+        if unsafe { *pte } & PTE_V == 0 {
             a += PGSIZE;
             continue;
         }
@@ -293,11 +293,11 @@ pub(crate) unsafe extern "C" fn uvmalloc(
     let mut a = oldsz;
 
     while a < newsz {
-        let mem = unsafe { kalloc() }.cast::<u8>();
-        if mem.is_null() {
+        let Some(mem) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
             unsafe { uvmdealloc(pagetable, a, oldsz) };
             return 0;
-        }
+        };
+        let mem = mem.as_ptr();
 
         unsafe { fill_raw(mem, 0, PGSIZE as usize) };
 
@@ -368,19 +368,23 @@ pub(crate) unsafe extern "C" fn uvmcopy(old: PageTable, new: PageTable, sz: u64)
     let mut i = 0u64;
 
     while i < sz {
-        let pte = unsafe { walk(old, i, 0) };
-        if pte.is_null() || unsafe { *pte } & PTE_V == 0 {
+        let Some(pte) = (unsafe { walk(old, i, 0) }) else {
+            i += PGSIZE;
+            continue;
+        };
+        let pte = pte.as_ptr();
+        if unsafe { *pte } & PTE_V == 0 {
             i += PGSIZE;
             continue;
         }
 
         let pa = pte2pa(unsafe { *pte });
         let flags = pte_flags(unsafe { *pte });
-        let mem = unsafe { kalloc() }.cast::<u8>();
-        if mem.is_null() {
+        let Some(mem) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
             unsafe { uvmunmap(new, 0, i / PGSIZE, 1) };
             return -1;
-        }
+        };
+        let mem = mem.as_ptr();
 
         unsafe { copy_raw(mem, pa as *const u8, PGSIZE as usize) };
 
@@ -398,10 +402,10 @@ pub(crate) unsafe extern "C" fn uvmcopy(old: PageTable, new: PageTable, sz: u64)
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
-    let pte = unsafe { walk(pagetable, va, 0) };
-    if pte.is_null() {
+    let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
         unsafe { fail(c"uvmclear") };
-    }
+    };
+    let pte = pte.as_ptr();
     unsafe { *pte &= !PTE_U };
 }
 
@@ -428,7 +432,10 @@ pub(crate) unsafe fn copyout(
             }
         }
 
-        let pte = unsafe { walk(pagetable, va0, 0) };
+        let Some(pte) = (unsafe { walk(pagetable, va0, 0) }) else {
+            return Err(Errno::Fault);
+        };
+        let pte = pte.as_ptr();
         if unsafe { *pte } & PTE_W == 0 {
             return Err(Errno::Fault);
         }
@@ -548,10 +555,10 @@ pub(crate) unsafe extern "C" fn vmfault(
         return 0;
     }
 
-    let mem = unsafe { kalloc() }.cast::<u8>();
-    if mem.is_null() {
+    let Some(mem) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
         return 0;
-    }
+    };
+    let mem = mem.as_ptr();
 
     unsafe { fill_raw(mem, 0, PGSIZE as usize) };
 
@@ -574,11 +581,10 @@ pub(crate) unsafe extern "C" fn vmfault(
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn ismapped(pagetable: PageTable, va: u64) -> c_int {
-    let pte = unsafe { walk(pagetable, va, 0) };
-    if pte.is_null() {
+    let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
         return 0;
-    }
-    if unsafe { *pte } & PTE_V != 0 {
+    };
+    if unsafe { *pte.as_ptr() } & PTE_V != 0 {
         1
     } else {
         0

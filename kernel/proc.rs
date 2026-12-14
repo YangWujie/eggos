@@ -226,10 +226,10 @@ unsafe fn holding_proc(p: *mut Proc) -> c_int {
 pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
     let mut i = 0usize;
     while i < NPROC {
-        let pa = unsafe { kalloc() }.cast::<u8>();
-        if pa.is_null() {
+        let Some(pa) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
             unsafe { panic(c"kalloc".as_ptr()) };
-        }
+        };
+        let pa = pa.as_ptr();
         let va = kstack(i);
         unsafe {
             kvmmap(
@@ -297,14 +297,14 @@ unsafe fn allocproc() -> *mut Proc {
                 (*p).state = USED;
             }
 
-            let tf = unsafe { kalloc() }.cast::<Trapframe>();
-            if tf.is_null() {
+            let Some(tf) = (unsafe { kalloc() }).map(|p| p.cast::<Trapframe>()) else {
                 unsafe {
                     freeproc(p);
                     unlock_proc(p);
                 }
                 return ptr::null_mut();
-            }
+            };
+            let tf = tf.as_ptr();
             unsafe { (*p).trapframe = tf };
 
             let pt = unsafe { proc_pagetable(p) };

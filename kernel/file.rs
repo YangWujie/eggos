@@ -1,7 +1,7 @@
 //! File descriptor table and file operations.
 
 use core::ffi::{c_char, c_int};
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
 use crate::fs::{iput, readi, stati, writei, Inode, InodeGuard};
@@ -87,7 +87,7 @@ pub(crate) unsafe extern "C" fn fileinit() {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn filealloc() -> *mut File {
+pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
     let _guard = FTABLE_LOCK.lock();
     let base = ptr::addr_of_mut!(FILES).cast::<File>();
     let mut i = 0usize;
@@ -96,12 +96,12 @@ pub(crate) unsafe extern "C" fn filealloc() -> *mut File {
         let f = unsafe { base.add(i) };
         if unsafe { (*f).ref_ } == 0 {
             unsafe { (*f).ref_ = 1 };
-            return f;
+            return NonNull::new(f);
         }
         i += 1;
     }
 
-    ptr::null_mut()
+    None
 }
 
 #[no_mangle]

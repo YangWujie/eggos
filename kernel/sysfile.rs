@@ -349,10 +349,10 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         return ptr::null_mut();
     }
 
-    let ip = unsafe { ialloc((*dp).dev, type_) };
-    if ip.is_null() {
+    let Some(ip) = (unsafe { ialloc((*dp).dev, type_) }) else {
         return ptr::null_mut();
-    }
+    };
+    let ip = ip.as_ptr();
 
     let ip_guard = InodeGuard::lock_put(ip);
     unsafe {
@@ -429,12 +429,12 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
         return Err(Errno::Fault);
     }
 
-    let f = unsafe { filealloc() };
-    if f.is_null() {
+    let Some(f) = (unsafe { filealloc() }) else {
         drop(_ilock);
         unsafe { iput(ip) };
-        return Err(Errno::Fault);
-    }
+        return Err(Errno::NoMem);
+    };
+    let f = f.as_ptr();
 
     let fd = unsafe { fdalloc(f) };
     if fd < 0 {
@@ -576,11 +576,11 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
             break;
         }
 
-        let p = unsafe { kalloc() }.cast::<c_char>();
-        if p.is_null() {
+        let Some(p) = (unsafe { kalloc() }).map(|p| p.cast::<c_char>()) else {
             unsafe { free_argv(&argv) };
-            return Err(Errno::Fault);
-        }
+            return Err(Errno::NoMem);
+        };
+        let p = p.as_ptr();
         unsafe { *argv.get_unchecked_mut(i) = p };
 
         if let Err(e) = unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE) } {

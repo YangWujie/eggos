@@ -3,7 +3,7 @@
 //! Allocates and frees whole 4096-byte physical pages using a free list.
 
 use core::ffi::c_void;
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 use crate::printk::panic;
 use crate::spinlock::SpinLock;
@@ -67,9 +67,8 @@ pub(crate) unsafe extern "C" fn kfree(pa: *mut c_void) {
     }
 }
 
-/// Allocate one 4096-byte physical page, or return null if none are free.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kalloc() -> *mut c_void {
+/// Allocate one 4096-byte physical page.
+pub(crate) unsafe fn kalloc() -> Option<NonNull<c_void>> {
     let r = {
         let _guard = KMEM_LOCK.lock();
         let r = unsafe { FREELIST };
@@ -83,5 +82,5 @@ pub(crate) unsafe extern "C" fn kalloc() -> *mut c_void {
         unsafe { fill_raw(r.cast::<u8>(), 5, PGSIZE) };
     }
 
-    r.cast::<c_void>()
+    NonNull::new(r.cast::<c_void>())
 }
