@@ -4,6 +4,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::bio::{bpin, bread, bunpin, bwrite, Buf};
+use crate::error::KResult;
 use crate::printk::{panic, printk};
 use crate::proc::{sleep, sleep_prepare, wakeup};
 use crate::spinlock::SpinLock;
@@ -312,8 +313,7 @@ pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
     drop(guard);
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_sync() -> u64 {
+pub(crate) unsafe fn sys_sync() -> KResult<u64> {
     let log = unsafe { &mut *log_ptr() };
     let mut guard = log.lock.lock();
 
@@ -331,5 +331,5 @@ pub(crate) unsafe extern "C" fn sys_sync() -> u64 {
     }
 
     drop(guard);
-    0
+    Ok(0)
 }

@@ -3,6 +3,7 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::error::KResult;
 use crate::printk::{panic, printk};
 use crate::proc::myproc;
 use crate::string::c_str_len_raw;
@@ -34,7 +35,7 @@ const SYS_MKDIR: usize = 20;
 const SYS_CLOSE: usize = 21;
 const SYS_SYNC: usize = 22;
 
-type SyscallFn = unsafe extern "C" fn() -> u64;
+type SyscallFn = unsafe fn() -> KResult<u64>;
 
 use crate::log::sys_sync;
 use crate::sysfile::{
@@ -131,15 +132,15 @@ pub(crate) unsafe extern "C" fn argstr(n: c_int, buf: *mut u8, max: c_int) -> c_
     unsafe { fetchstr(addr, buf, max) }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn syscall() {
+pub(crate) unsafe fn syscall() {
     let p = unsafe { myproc() };
     let tf = unsafe { (*p).trapframe };
     let num = unsafe { (*tf).regs[A7_INDEX] } as c_int;
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
         if let Some(f) = SYSCALLS[num as usize] {
-            unsafe { (*tf).regs[A0_INDEX] = f() };
+            let value = unsafe { f() };
+            unsafe { (*tf).regs[A0_INDEX] = value.unwrap_or(u64::MAX) };
             return;
         }
     }

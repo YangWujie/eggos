@@ -3,6 +3,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
+use crate::error::{Errno, KResult};
 use crate::exec::kexec;
 use crate::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
@@ -74,24 +75,22 @@ unsafe fn fdalloc(f: *mut File) -> c_int {
     -1
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_dup() -> u64 {
+pub(crate) unsafe fn sys_dup() -> KResult<u64> {
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
-        return u64::MAX;
+        return Err(Errno::BadFd);
     }
 
     let fd = unsafe { fdalloc(f) };
     if fd < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     unsafe { filedup(f) };
-    fd as u64
+    Ok(fd as u64)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_read() -> u64 {
+pub(crate) unsafe fn sys_read() -> KResult<u64> {
     let mut p = 0u64;
     let mut n = 0 as c_int;
     unsafe {
@@ -101,14 +100,18 @@ pub(crate) unsafe extern "C" fn sys_read() -> u64 {
 
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
-        return u64::MAX;
+        return Err(Errno::BadFd);
     }
 
-    unsafe { fileread(f, p, n) as u64 }
+    let r = unsafe { fileread(f, p, n) };
+    if r < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(r as u64)
+    }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_write() -> u64 {
+pub(crate) unsafe fn sys_write() -> KResult<u64> {
     let mut p = 0u64;
     let mut n = 0 as c_int;
     unsafe {
@@ -118,51 +121,58 @@ pub(crate) unsafe extern "C" fn sys_write() -> u64 {
 
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
-        return u64::MAX;
+        return Err(Errno::BadFd);
     }
 
-    unsafe { filewrite(f, p, n) as u64 }
+    let r = unsafe { filewrite(f, p, n) };
+    if r < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(r as u64)
+    }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_close() -> u64 {
+pub(crate) unsafe fn sys_close() -> KResult<u64> {
     let mut fd = 0 as c_int;
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, &mut fd, &mut f) } < 0 {
-        return u64::MAX;
+        return Err(Errno::BadFd);
     }
 
     unsafe {
         *(*myproc()).ofile.get_unchecked_mut(fd as usize) = ptr::null_mut();
         fileclose(f);
     }
-    0
+    Ok(0)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_fstat() -> u64 {
+pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
     let mut st = 0u64;
     unsafe { argaddr(1, &mut st) };
 
     let mut f: *mut File = ptr::null_mut();
     if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
-        return u64::MAX;
+        return Err(Errno::BadFd);
     }
 
-    unsafe { filestat(f, st) as u64 }
+    let r = unsafe { filestat(f, st) };
+    if r < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(r as u64)
+    }
 }
 
-unsafe fn link_bad(ip: *mut Inode) -> u64 {
+unsafe fn link_bad(ip: *mut Inode) -> KResult<u64> {
     let _guard = InodeGuard::lock_put(ip);
     unsafe {
         (*ip).nlink -= 1;
         iupdate(ip);
     }
-    u64::MAX
+    Err(Errno::Fault)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_link() -> u64 {
+pub(crate) unsafe fn sys_link() -> KResult<u64> {
     let mut old = [0u8; MAXPATH];
     let mut new = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
@@ -170,20 +180,20 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
     if unsafe { argstr(0, old.as_mut_ptr(), MAXPATH as c_int) } < 0
         || unsafe { argstr(1, new.as_mut_ptr(), MAXPATH as c_int) } < 0
     {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _txn = Txn::begin();
     let ip = unsafe { namei(old.as_ptr().cast::<c_char>()) };
     if ip.is_null() {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
         drop(_ilock);
         unsafe { iput(ip) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     unsafe {
@@ -221,7 +231,7 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
         iput(dp);
         iput(ip);
     }
-    0
+    Ok(0)
 }
 
 unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
@@ -248,14 +258,13 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
     1
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
+pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
     let mut de = Dirent::default();
 
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _txn = Txn::begin();
@@ -266,7 +275,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         )
     };
     if dp.is_null() {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _dlock = InodeGuard::lock(dp);
@@ -276,7 +285,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     {
         drop(_dlock);
         unsafe { iput(dp) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let mut off = 0u32;
@@ -284,7 +293,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     if ip.is_null() {
         drop(_dlock);
         unsafe { iput(dp) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _ilock = InodeGuard::lock(ip);
@@ -296,7 +305,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         unsafe { iput(ip) };
         drop(_dlock);
         unsafe { iput(dp) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     if unsafe {
@@ -327,7 +336,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     }
     drop(_ilock);
     unsafe { iput(ip) };
-    0
+    Ok(0)
 }
 
 unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mut Inode {
@@ -400,14 +409,13 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
     unsafe { ip_guard.into_raw() }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_open() -> u64 {
+pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut omode = 0 as c_int;
 
     unsafe { argint(1, &mut omode) };
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _txn = Txn::begin();
@@ -415,17 +423,17 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     let ip = if omode & O_CREATE != 0 {
         let ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_FILE, 0, 0) };
         if ip.is_null() {
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
         ip
     } else {
         let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
         if ip.is_null() {
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
         let ip_guard = InodeGuard::lock_put(ip);
         if unsafe { (*ip).type_ } == T_DIR && omode != O_RDONLY {
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
         unsafe { ip_guard.into_raw() }
     };
@@ -437,14 +445,14 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     {
         drop(_ilock);
         unsafe { iput(ip) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let f = unsafe { filealloc() };
     if f.is_null() {
         drop(_ilock);
         unsafe { iput(ip) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let fd = unsafe { fdalloc(f) };
@@ -452,7 +460,7 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         unsafe { fileclose(f) };
         drop(_ilock);
         unsafe { iput(ip) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     unsafe {
@@ -473,29 +481,27 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     }
 
     drop(_ilock);
-    fd as u64
+    Ok(fd as u64)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_mkdir() -> u64 {
+pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
 
     let _txn = Txn::begin();
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_DIR, 0, 0) };
     if ip.is_null() {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _ip = unsafe { InodeGuard::from_locked_put(ip) };
-    0
+    Ok(0)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
+pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut major = 0 as c_int;
     let mut minor = 0 as c_int;
@@ -507,7 +513,7 @@ pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
     }
 
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let ip = unsafe {
@@ -519,33 +525,32 @@ pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
         )
     };
     if ip.is_null() {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _ip = unsafe { InodeGuard::from_locked_put(ip) };
-    0
+    Ok(0)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
+pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let p = unsafe { myproc() };
 
     let _txn = Txn::begin();
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
     if ip.is_null() {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } != T_DIR {
         drop(_ilock);
         unsafe { iput(ip) };
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     drop(_ilock);
@@ -553,7 +558,7 @@ pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
         iput((*p).cwd);
         (*p).cwd = ip;
     }
-    0
+    Ok(0)
 }
 
 unsafe fn free_argv(argv: &[*mut c_char; MAXARG]) {
@@ -568,28 +573,27 @@ unsafe fn free_argv(argv: &[*mut c_char; MAXARG]) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_exec() -> u64 {
+pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut uargv = 0u64;
     let mut argv: [*mut c_char; MAXARG] = [ptr::null_mut(); MAXARG];
 
     unsafe { argaddr(1, &mut uargv) };
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let mut i = 0usize;
     loop {
         if i >= MAXARG {
             unsafe { free_argv(&argv) };
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
 
         let mut uarg = 0u64;
         if unsafe { fetchaddr(uargv.wrapping_add((i * 8) as u64), &mut uarg) } < 0 {
             unsafe { free_argv(&argv) };
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
 
         if uarg == 0 {
@@ -600,13 +604,13 @@ pub(crate) unsafe extern "C" fn sys_exec() -> u64 {
         let p = unsafe { kalloc() }.cast::<c_char>();
         if p.is_null() {
             unsafe { free_argv(&argv) };
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
         unsafe { *argv.get_unchecked_mut(i) = p };
 
         if unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE) } < 0 {
             unsafe { free_argv(&argv) };
-            return u64::MAX;
+            return Err(Errno::Fault);
         }
 
         i += 1;
@@ -619,11 +623,14 @@ pub(crate) unsafe extern "C" fn sys_exec() -> u64 {
         )
     };
     unsafe { free_argv(&argv) };
-    ret as u64
+    if ret < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(ret as u64)
+    }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
+pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
     let mut fdarray = 0u64;
     let mut rf: *mut File = ptr::null_mut();
     let mut wf: *mut File = ptr::null_mut();
@@ -632,7 +639,7 @@ pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
     unsafe { argaddr(0, &mut fdarray) };
 
     if unsafe { pipealloc(&mut rf, &mut wf) } < 0 {
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let fd0 = unsafe { fdalloc(rf) };
@@ -641,7 +648,7 @@ pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
             fileclose(rf);
             fileclose(wf);
         }
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     let fd1 = unsafe { fdalloc(wf) };
@@ -651,7 +658,7 @@ pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
             fileclose(rf);
             fileclose(wf);
         }
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
     if unsafe {
@@ -679,8 +686,8 @@ pub(crate) unsafe extern "C" fn sys_pipe() -> u64 {
             fileclose(rf);
             fileclose(wf);
         }
-        return u64::MAX;
+        return Err(Errno::Fault);
     }
 
-    0
+    Ok(0)
 }

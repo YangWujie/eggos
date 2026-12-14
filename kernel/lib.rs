@@ -9,6 +9,7 @@
 
 pub mod bio;
 pub mod console;
+pub mod error;
 pub mod exec;
 pub mod file;
 pub mod fs;
