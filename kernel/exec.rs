@@ -108,10 +108,10 @@ pub(crate) unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c
 
         {
             let _txn = Txn::begin();
-            let ip = unsafe { namei(path) };
-            if ip.is_null() {
-                break 'body -1;
-            }
+            let ip = match unsafe { namei(path) } {
+                Some(ip) => ip.as_ptr(),
+                None => break 'body -1,
+            };
             let _ilock = InodeGuard::lock_put(ip);
             if unsafe {
                 readi(

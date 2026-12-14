@@ -410,7 +410,7 @@ pub(crate) unsafe extern "C" fn userinit() {
     unsafe { INITPROC = p };
 
     unsafe {
-        (*p).cwd = namei(c"/".as_ptr());
+        (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), |ip| ip.as_ptr());
         (*p).state = RUNNABLE;
         unlock_proc(p);
     }

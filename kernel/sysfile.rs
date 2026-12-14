@@ -169,10 +169,10 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     }
 
     let _txn = Txn::begin();
-    let ip = unsafe { namei(old.as_ptr().cast::<c_char>()) };
-    if ip.is_null() {
-        return Err(Errno::Fault);
-    }
+    let ip = match unsafe { namei(old.as_ptr().cast::<c_char>()) } {
+        Some(ip) => ip.as_ptr(),
+        None => return Err(Errno::Fault),
+    };
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
@@ -187,15 +187,15 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     }
     drop(_ilock);
 
-    let dp = unsafe {
+    let dp = match unsafe {
         nameiparent(
             new.as_ptr().cast::<c_char>(),
             name.as_mut_ptr().cast::<c_char>(),
         )
+    } {
+        Some(dp) => dp.as_ptr(),
+        None => return unsafe { link_bad(ip) },
     };
-    if dp.is_null() {
-        return unsafe { link_bad(ip) };
-    }
 
     let _dlock = InodeGuard::lock(dp);
     if unsafe { (*dp).nlink } == 0 {
@@ -204,7 +204,7 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
         return unsafe { link_bad(ip) };
     }
     if unsafe { (*dp).dev } != unsafe { (*ip).dev }
-        || unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) } < 0
+        || unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) }.is_err()
     {
         drop(_dlock);
         unsafe { iput(dp) };
@@ -251,15 +251,15 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let _txn = Txn::begin();
-    let dp = unsafe {
+    let dp = match unsafe {
         nameiparent(
             path.as_ptr().cast::<c_char>(),
             name.as_mut_ptr().cast::<c_char>(),
         )
+    } {
+        Some(dp) => dp.as_ptr(),
+        None => return Err(Errno::Fault),
     };
-    if dp.is_null() {
-        return Err(Errno::Fault);
-    }
 
     let _dlock = InodeGuard::lock(dp);
 
@@ -272,12 +272,12 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     }
 
     let mut off = 0u32;
-    let ip = unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), &mut off) };
-    if ip.is_null() {
+    let Some(ip) = (unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), &mut off) }) else {
         drop(_dlock);
         unsafe { iput(dp) };
         return Err(Errno::Fault);
-    }
+    };
+    let ip = ip.as_ptr();
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).nlink } < 1 {
@@ -324,10 +324,10 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
 
 unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mut Inode {
     let mut name = [0u8; DIRSIZ];
-    let dp = unsafe { nameiparent(path, name.as_mut_ptr().cast::<c_char>()) };
-    if dp.is_null() {
-        return ptr::null_mut();
-    }
+    let dp = match unsafe { nameiparent(path, name.as_mut_ptr().cast::<c_char>()) } {
+        Some(dp) => dp.as_ptr(),
+        None => return ptr::null_mut(),
+    };
 
     let dp_guard = InodeGuard::lock_put(dp);
     if unsafe { (*dp).nlink } == 0 {
@@ -337,8 +337,8 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         return ptr::null_mut();
     }
 
-    let ip = unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), ptr::null_mut()) };
-    if !ip.is_null() {
+    if let Some(ip) = unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), ptr::null_mut()) } {
+        let ip = ip.as_ptr();
         drop(dp_guard);
         let ip_guard = InodeGuard::lock_put(ip);
         if type_ == T_FILE
@@ -363,8 +363,8 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
     }
 
     if type_ == T_DIR
-        && (unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) } < 0
-            || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) } < 0)
+        && (unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) }.is_err()
+            || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) }.is_err())
     {
         unsafe {
             (*ip).nlink = 0;
@@ -373,7 +373,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         return ptr::null_mut();
     }
 
-    if unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) } < 0 {
+    if unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) }.is_err() {
         unsafe {
             (*ip).nlink = 0;
             iupdate(ip);
@@ -408,10 +408,10 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
         }
         ip
     } else {
-        let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
-        if ip.is_null() {
-            return Err(Errno::Fault);
-        }
+        let ip = match unsafe { namei(path.as_ptr().cast::<c_char>()) } {
+            Some(ip) => ip.as_ptr(),
+            None => return Err(Errno::Fault),
+        };
         let ip_guard = InodeGuard::lock_put(ip);
         if unsafe { (*ip).type_ } == T_DIR && omode != O_RDONLY {
             return Err(Errno::Fault);
@@ -516,10 +516,10 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     let _txn = Txn::begin();
     unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
-    let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
-    if ip.is_null() {
-        return Err(Errno::Fault);
-    }
+    let ip = match unsafe { namei(path.as_ptr().cast::<c_char>()) } {
+        Some(ip) => ip.as_ptr(),
+        None => return Err(Errno::Fault),
+    };
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } != T_DIR {

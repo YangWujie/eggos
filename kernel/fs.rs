@@ -1,7 +1,7 @@
 //! File system: blocks, inodes, directories, and path lookup.
 
 use core::ffi::{c_char, c_int, c_void};
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 use crate::bio::bread;
 use crate::error::{Errno, KResult};
@@ -701,12 +701,11 @@ pub(crate) unsafe extern "C" fn namecmp(s: *const c_char, t: *const c_char) -> c
     unsafe { strncmp(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn dirlookup(
+pub(crate) unsafe fn dirlookup(
     dp: *mut Inode,
     name: *const c_char,
     poff: *mut u32,
-) -> *mut Inode {
+) -> Option<NonNull<Inode>> {
     if unsafe { (*dp).type_ } != T_DIR {
         unsafe { panic(c"dirlookup not DIR".as_ptr()) };
     }
@@ -731,21 +730,19 @@ pub(crate) unsafe extern "C" fn dirlookup(
             if !poff.is_null() {
                 unsafe { *poff = off };
             }
-            return unsafe { iget((*dp).dev, de.inum as u32) };
+            return NonNull::new(unsafe { iget((*dp).dev, de.inum as u32) });
         }
 
         off += core::mem::size_of::<Dirent>() as u32;
     }
 
-    ptr::null_mut()
+    None
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> c_int {
-    let ip = unsafe { dirlookup(dp, name, ptr::null_mut()) };
-    if !ip.is_null() {
-        unsafe { iput(ip) };
-        return -1;
+pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> KResult<()> {
+    if let Some(ip) = unsafe { dirlookup(dp, name, ptr::null_mut()) } {
+        unsafe { iput(ip.as_ptr()) };
+        return Err(Errno::Fault);
     }
 
     let mut de = Dirent::default();
@@ -784,10 +781,10 @@ pub(crate) unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inu
         )
     } != Ok(core::mem::size_of::<Dirent>() as u32)
     {
-        return -1;
+        return Err(Errno::Fault);
     }
 
-    0
+    Ok(())
 }
 
 unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
@@ -821,7 +818,11 @@ unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
     path
 }
 
-unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> *mut Inode {
+unsafe fn namex(
+    path: *const c_char,
+    nameiparent: c_int,
+    name: *mut c_char,
+) -> Option<NonNull<Inode>> {
     let mut path = path;
     let mut ip = if unsafe { *path } == b'/' as c_char {
         unsafe { iget(ROOTDEV, ROOTINO) }
@@ -839,44 +840,41 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> *
         if unsafe { (*ip).type_ } != T_DIR {
             drop(_ilock);
             unsafe { iput(ip) };
-            return ptr::null_mut();
+            return None;
         }
         if unsafe { (*ip).nlink } == 0 {
             drop(_ilock);
             unsafe { iput(ip) };
-            return ptr::null_mut();
+            return None;
         }
         if nameiparent != 0 && unsafe { *path } == 0 {
             drop(_ilock);
-            return ip;
+            return NonNull::new(ip);
         }
 
-        let next = unsafe { dirlookup(ip, name, ptr::null_mut()) };
-        if next.is_null() {
+        let Some(next) = (unsafe { dirlookup(ip, name, ptr::null_mut()) }) else {
             drop(_ilock);
             unsafe { iput(ip) };
-            return ptr::null_mut();
-        }
+            return None;
+        };
         drop(_ilock);
         unsafe { iput(ip) };
-        ip = next;
+        ip = next.as_ptr();
     }
 
     if nameiparent != 0 {
         unsafe { iput(ip) };
-        return ptr::null_mut();
+        return None;
     }
 
-    ip
+    NonNull::new(ip)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn namei(path: *const c_char) -> *mut Inode {
+pub(crate) unsafe fn namei(path: *const c_char) -> Option<NonNull<Inode>> {
     let mut name = [0u8; DIRSIZ];
     unsafe { namex(path, 0, name.as_mut_ptr().cast::<c_char>()) }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn nameiparent(path: *const c_char, name: *mut c_char) -> *mut Inode {
+pub(crate) unsafe fn nameiparent(path: *const c_char, name: *mut c_char) -> Option<NonNull<Inode>> {
     unsafe { namex(path, 1, name) }
 }
