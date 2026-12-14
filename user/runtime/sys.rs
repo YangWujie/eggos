@@ -7,36 +7,14 @@
 //! take raw pointers are named `*_raw` and are `unsafe`; variants taking
 //! `&str` (or pre-encoded `&[u8]`) are safe.
 
-use crate::ulib::Stat;
+use crate::abi::{
+    Stat, SBRK_EAGER, SBRK_LAZY, SYS_CHDIR, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT, SYS_FORK,
+    SYS_FSTAT, SYS_GETPID, SYS_KILL, SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE, SYS_PIPE,
+    SYS_READ, SYS_SBRK, SYS_SYNC, SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
+};
 use crate::{String, Vec};
 use core::arch::asm;
 use core::ptr;
-
-pub(crate) const SYS_FORK: usize = 1;
-pub(crate) const SYS_EXIT: usize = 2;
-pub(crate) const SYS_WAIT: usize = 3;
-pub(crate) const SYS_PIPE: usize = 4;
-pub(crate) const SYS_READ: usize = 5;
-pub(crate) const SYS_KILL: usize = 6;
-pub(crate) const SYS_EXEC: usize = 7;
-pub(crate) const SYS_FSTAT: usize = 8;
-pub(crate) const SYS_CHDIR: usize = 9;
-pub(crate) const SYS_DUP: usize = 10;
-pub(crate) const SYS_GETPID: usize = 11;
-pub(crate) const SYS_SBRK: usize = 12;
-pub(crate) const SYS_PAUSE: usize = 13;
-pub(crate) const SYS_UPTIME: usize = 14;
-pub(crate) const SYS_OPEN: usize = 15;
-pub(crate) const SYS_WRITE: usize = 16;
-pub(crate) const SYS_MKNOD: usize = 17;
-pub(crate) const SYS_UNLINK: usize = 18;
-pub(crate) const SYS_LINK: usize = 19;
-pub(crate) const SYS_MKDIR: usize = 20;
-pub(crate) const SYS_CLOSE: usize = 21;
-pub(crate) const SYS_SYNC: usize = 22;
-
-pub(crate) const SBRK_EAGER: i32 = 1;
-pub(crate) const SBRK_LAZY: i32 = 2;
 
 #[inline(always)]
 pub(crate) unsafe fn syscall(num: usize, a0: usize, a1: usize, a2: usize) -> isize {

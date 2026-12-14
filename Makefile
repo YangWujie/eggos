@@ -108,10 +108,10 @@ RUST_SRCS = \
 RUSTLIB = $U/runtime/libxv6user.rlib
 RUSTSTATIC = $U/runtime/libxv6user.a
 
-$(RUSTLIB): $(RUST_SRCS)
+$(RUSTLIB): $(RUST_SRCS) shared/abi.rs shared/layout.rs
 	$(RUSTC) $(RUSTFLAGS) --crate-type=rlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
 
-$(RUSTSTATIC): $(RUST_SRCS)
+$(RUSTSTATIC): $(RUST_SRCS) shared/abi.rs shared/layout.rs
 	$(RUSTC) $(RUSTFLAGS) --crate-type=staticlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
 
 RUSTPROGS=\

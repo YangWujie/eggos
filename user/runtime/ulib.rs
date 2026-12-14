@@ -3,16 +3,6 @@
 use crate::sys;
 use crate::{String, Vec};
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct Stat {
-    pub dev: i32,
-    pub ino: u32,
-    pub kind: i16,
-    pub nlink: i16,
-    pub size: u64,
-}
-
 /// xv6's atoi: leading decimal digits only, no sign.
 pub fn atoi_str(s: &str) -> i32 {
     let mut n: i32 = 0;
