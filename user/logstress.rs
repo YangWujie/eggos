@@ -35,7 +35,7 @@ fn main(args: &[String]) -> i32 {
 
     for _ in 1..args.len() {
         let mut st: i32 = 0;
-        sys::wait(&mut st);
+        sys::wait(Some(&mut st));
         if st != 0 {
             sys::exit(st);
         }

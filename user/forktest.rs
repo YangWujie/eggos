@@ -1,6 +1,5 @@
 #![no_std]
 
-use core::ptr;
 use xv6user::sys;
 use xv6user::String;
 
@@ -34,14 +33,14 @@ fn main(_args: &[String]) -> i32 {
     }
 
     while n > 0 {
-        if sys::wait(ptr::null_mut()) < 0 {
+        if sys::wait(None) < 0 {
             pr("wait stopped early\n");
             sys::exit(1);
         }
         n -= 1;
     }
 
-    if sys::wait(ptr::null_mut()) != -1 {
+    if sys::wait(None) != -1 {
         pr("wait got too many\n");
         sys::exit(1);
     }

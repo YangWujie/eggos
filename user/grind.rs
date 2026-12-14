@@ -2,7 +2,6 @@
 
 //! Run random system calls in parallel forever (port of grind.c).
 
-use core::ptr;
 use xv6user::sys;
 use xv6user::{eprintln, println, vec, Stat, String, O_CREATE, O_RDWR};
 
@@ -85,7 +84,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
                 println!("grind: fork failed");
                 sys::exit(1);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 14 {
             let pid = sys::fork();
             if pid == 0 {
@@ -96,7 +95,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
                 println!("grind: fork failed");
                 sys::exit(1);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 15 {
             sys::sbrk(6011);
         } else if what == 16 {
@@ -118,7 +117,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
                 sys::exit(1);
             }
             sys::kill(pid);
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 18 {
             let pid = sys::fork();
             if pid == 0 {
@@ -128,10 +127,10 @@ fn go(which_child: i32, mut seed: u64) -> ! {
                 println!("grind: fork failed");
                 sys::exit(1);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 19 {
             let mut fds = [0i32; 2];
-            if sys::pipe(fds.as_mut_ptr()) < 0 {
+            if sys::pipe(&mut fds) < 0 {
                 println!("grind: pipe failed");
                 sys::exit(1);
             }
@@ -153,7 +152,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
             }
             sys::close(fds[0]);
             sys::close(fds[1]);
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 20 {
             let pid = sys::fork();
             if pid == 0 {
@@ -168,7 +167,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
                 println!("grind: fork failed");
                 sys::exit(1);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         } else if what == 21 {
             sys::unlink("c");
             // Should always succeed: there must be free i-nodes, fds, blocks.
@@ -200,11 +199,11 @@ fn go(which_child: i32, mut seed: u64) -> ! {
             // echo hi | cat
             let mut aa = [0i32; 2];
             let mut bb = [0i32; 2];
-            if sys::pipe(aa.as_mut_ptr()) < 0 {
+            if sys::pipe(&mut aa) < 0 {
                 eprintln!("grind: pipe failed");
                 sys::exit(1);
             }
-            if sys::pipe(bb.as_mut_ptr()) < 0 {
+            if sys::pipe(&mut bb) < 0 {
                 eprintln!("grind: pipe failed");
                 sys::exit(1);
             }
@@ -263,8 +262,8 @@ fn go(which_child: i32, mut seed: u64) -> ! {
 
             let mut st1: i32 = 0;
             let mut st2: i32 = 0;
-            sys::wait(&mut st1);
-            sys::wait(&mut st2);
+            sys::wait(Some(&mut st1));
+            sys::wait(Some(&mut st2));
             if st1 != 0 || st2 != 0 || &got[..3] != b"hi\n" {
                 let text = core::str::from_utf8(&got[..3]).unwrap_or("");
                 println!("grind: exec pipeline failed {} {} \"{}\"", st1, st2, text);
@@ -297,13 +296,13 @@ fn iter(seed: u64) -> ! {
     }
 
     let mut st1: i32 = -1;
-    sys::wait(&mut st1);
+    sys::wait(Some(&mut st1));
     if st1 != 0 {
         sys::kill(pid1);
         sys::kill(pid2);
     }
     let mut st2: i32 = -1;
-    sys::wait(&mut st2);
+    sys::wait(Some(&mut st2));
 
     sys::exit(0);
 }
@@ -316,7 +315,7 @@ fn main(_args: &[String]) -> i32 {
             iter(seed);
         }
         if pid > 0 {
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         }
         sys::pause(20);
         seed += 1;

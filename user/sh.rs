@@ -380,13 +380,13 @@ fn runcmd(cmd: &Cmd, buf: &[u8]) -> ! {
             if fork1() == 0 {
                 runcmd(left, buf);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
             runcmd(right, buf)
         }
 
         Cmd::Pipe { left, right } => {
             let mut p = [0i32; 2];
-            if sys::pipe(p.as_mut_ptr()) < 0 {
+            if sys::pipe(&mut p) < 0 {
                 panic("pipe");
             }
             if fork1() == 0 {
@@ -405,8 +405,8 @@ fn runcmd(cmd: &Cmd, buf: &[u8]) -> ! {
             }
             sys::close(p[0]);
             sys::close(p[1]);
-            sys::wait(ptr::null_mut());
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
+            sys::wait(None);
             sys::exit(0);
         }
 
@@ -431,7 +431,7 @@ fn getcmd(buf: &mut [u8]) -> bool {
     let mut i = 0usize;
     while i + 1 < buf.len() {
         let mut c: u8 = 0;
-        let cc = sys::sys_read(0, &mut c, 1);
+        let cc = sys::read(0, core::slice::from_mut(&mut c));
         if cc < 1 {
             break;
         }
@@ -486,7 +486,7 @@ fn main(_args: &[String]) -> i32 {
                 let cmd = parse_command(&mut buf);
                 runcmd(&cmd, &buf);
             }
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         }
     }
     0

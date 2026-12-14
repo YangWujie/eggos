@@ -68,7 +68,7 @@ fn copyin(s: &str) {
             println!("open(copyin1) failed");
             sys::exit(1);
         }
-        let n = sys::sys_write(fd, addr as *const u8, 8192);
+        let n = unsafe { sys::sys_write(fd, addr as *const u8, 8192) };
         if n >= 0 {
             println!("write(fd, 0x{:x}, 8192) returned {}, not -1", addr, n);
             sys::exit(1);
@@ -76,18 +76,18 @@ fn copyin(s: &str) {
         sys::close(fd);
         sys::unlink("copyin1");
 
-        let n = sys::sys_write(1, addr as *const u8, 8192);
+        let n = unsafe { sys::sys_write(1, addr as *const u8, 8192) };
         if n > 0 {
             println!("write(1, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
             sys::exit(1);
         }
 
         let mut fds = [0i32; 2];
-        if sys::pipe(fds.as_mut_ptr()) < 0 {
+        if sys::pipe(&mut fds) < 0 {
             println!("pipe() failed");
             sys::exit(1);
         }
-        let n = sys::sys_write(fds[1], addr as *const u8, 8192);
+        let n = unsafe { sys::sys_write(fds[1], addr as *const u8, 8192) };
         if n > 0 {
             println!(
                 "write(pipe, 0x{:x}, 8192) returned {}, not -1 or 0",
@@ -119,7 +119,7 @@ fn copyout(s: &str) {
             println!("open(README) failed");
             sys::exit(1);
         }
-        let n = sys::sys_read(fd, addr as *mut u8, 8192);
+        let n = unsafe { sys::sys_read(fd, addr as *mut u8, 8192) };
         if n > 0 {
             println!("read(fd, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
             sys::exit(1);
@@ -127,7 +127,7 @@ fn copyout(s: &str) {
         sys::close(fd);
 
         let mut fds = [0i32; 2];
-        if sys::pipe(fds.as_mut_ptr()) < 0 {
+        if sys::pipe(&mut fds) < 0 {
             println!("pipe() failed");
             sys::exit(1);
         }
@@ -136,7 +136,7 @@ fn copyout(s: &str) {
             println!("pipe write failed");
             sys::exit(1);
         }
-        let n = sys::sys_read(fds[0], addr as *mut u8, 8192);
+        let n = unsafe { sys::sys_read(fds[0], addr as *mut u8, 8192) };
         if n > 0 {
             println!("read(pipe, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
             sys::exit(1);
@@ -220,7 +220,7 @@ fn copyinstr2(s: &str) {
     }
 
     let mut st: i32 = 0;
-    sys::wait(&mut st);
+    sys::wait(Some(&mut st));
     if st != 747 {
         println!("exec(echo, BIG) succeeded, should have failed");
         sys::exit(1);
@@ -313,7 +313,7 @@ fn rwsbrk(s: &str) {
         sys::exit(1);
     }
     let p = (a as usize + PGSIZE) as *const u8;
-    let n = sys::sys_write(fd, p, 1024);
+    let n = unsafe { sys::sys_write(fd, p, 1024) };
     if n >= 0 {
         println!("write(fd, 0x{:x}, 1024) returned {}, not -1", p as usize, n);
         sys::exit(1);
@@ -327,7 +327,7 @@ fn rwsbrk(s: &str) {
         sys::exit(1);
     }
     let p = (a as usize + PGSIZE) as *mut u8;
-    let n = sys::sys_read(fd, p, 10);
+    let n = unsafe { sys::sys_read(fd, p, 10) };
     if n >= 0 {
         println!("read(fd, 0x{:x}, 10) returned {}, not -1", p as usize, n);
         sys::exit(1);
@@ -459,7 +459,7 @@ fn truncate3(s: &str) {
     }
 
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     sys::unlink("truncfile");
     sys::exit(xstatus);
 }
@@ -507,7 +507,7 @@ fn exitiputtest(s: &str) {
         sys::exit(0);
     }
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     sys::exit(xstatus);
 }
 
@@ -546,7 +546,7 @@ fn openiputtest(s: &str) {
         sys::exit(1);
     }
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     sys::exit(xstatus);
 }
 
@@ -617,7 +617,7 @@ fn writebig(s: &str) {
         unsafe {
             *(buf() as *mut i32) = i as i32;
         }
-        if sys::sys_write(fd, buf() as *const u8, BSIZE) != BSIZE as i32 {
+        if unsafe { sys::sys_write(fd, buf() as *const u8, BSIZE) } != BSIZE as i32 {
             println!("{}: error: write big file failed i={}", s, i);
             sys::exit(1);
         }
@@ -633,7 +633,7 @@ fn writebig(s: &str) {
 
     let mut n: i32 = 0;
     loop {
-        let i = sys::sys_read(fd, buf(), BSIZE);
+        let i = unsafe { sys::sys_read(fd, buf(), BSIZE) };
         if i == 0 {
             if n != MAXFILE as i32 {
                 print!("{}: read only {} blocks from big", s, n);
@@ -735,7 +735,7 @@ fn exectest(s: &str) {
         // won't get to here
     }
     let mut xstatus: i32 = 0;
-    if sys::wait(&mut xstatus) != pid {
+    if sys::wait(Some(&mut xstatus)) != pid {
         println!("{}: wait failed!", s);
     }
     if xstatus != 0 {
@@ -766,19 +766,19 @@ fn pipezeroread(s: &str) {
     let mut fds = [0i32; 2];
     let mut c = b'z';
 
-    if sys::pipe(fds.as_mut_ptr()) < 0 {
+    if sys::pipe(&mut fds) < 0 {
         println!("{}: pipe failed", s);
         sys::exit(1);
     }
     // Keep the write end open so an empty pipe is not at EOF.
-    if sys::sys_read(fds[0], &mut c, 0) != 0 || c != b'z' {
+    if unsafe { sys::sys_read(fds[0], &mut c, 0) } != 0 || c != b'z' {
         println!("{}: zero-length read on empty pipe failed", s);
         sys::exit(1);
     }
     if sys::write(fds[1], b"x") != 1
-        || sys::sys_read(fds[0], &mut c, 0) != 0
+        || unsafe { sys::sys_read(fds[0], &mut c, 0) } != 0
         || c != b'z'
-        || sys::sys_read(fds[0], &mut c, 1) != 1
+        || unsafe { sys::sys_read(fds[0], &mut c, 1) } != 1
         || c != b'x'
     {
         println!("{}: zero-length read consumed data", s);
@@ -801,7 +801,7 @@ fn pipezero(s: &str) {
     let timer = sys::fork();
     if timer < 0 {
         sys::kill(reader);
-        sys::wait(ptr::null_mut());
+        sys::wait(None);
         println!("{}: fork failed", s);
         sys::exit(1);
     }
@@ -812,15 +812,15 @@ fn pipezero(s: &str) {
 
     // Reap both children, even if the reader blocks indefinitely.
     let mut status: i32 = 0;
-    let pid = sys::wait(&mut status);
+    let pid = sys::wait(Some(&mut status));
     if pid == timer {
         sys::kill(reader);
-        sys::wait(ptr::null_mut());
+        sys::wait(None);
         println!("{}: zero-length read timed out", s);
         sys::exit(1);
     }
     sys::kill(timer);
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
     if pid != reader || status != 0 {
         sys::exit(1);
     }
@@ -836,7 +836,7 @@ fn pipe1(s: &str) {
     let mut seq: i32;
     let mut xstatus: i32 = 0;
 
-    if sys::pipe(fds.as_mut_ptr()) != 0 {
+    if sys::pipe(&mut fds) != 0 {
         println!("{}: pipe() failed", s);
         sys::exit(1);
     }
@@ -854,7 +854,7 @@ fn pipe1(s: &str) {
                 seq += 1;
                 i += 1;
             }
-            if sys::sys_write(fds[1], buf() as *const u8, SZ as usize) != SZ {
+            if unsafe { sys::sys_write(fds[1], buf() as *const u8, SZ as usize) } != SZ {
                 println!("{}: pipe1 oops 1", s);
                 sys::exit(1);
             }
@@ -866,7 +866,7 @@ fn pipe1(s: &str) {
         let mut total: i32 = 0;
         let mut cc: i32 = 1;
         loop {
-            let n = sys::sys_read(fds[0], buf(), cc as usize);
+            let n = unsafe { sys::sys_read(fds[0], buf(), cc as usize) };
             if n <= 0 {
                 break;
             }
@@ -891,7 +891,7 @@ fn pipe1(s: &str) {
             sys::exit(1);
         }
         sys::close(fds[0]);
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         sys::exit(xstatus);
     } else {
         println!("{}: fork() failed", s);
@@ -916,7 +916,7 @@ fn killstatus(s: &str) {
         }
         sys::pause(1);
         sys::kill(pid1);
-        sys::wait(&mut xst);
+        sys::wait(Some(&mut xst));
         if xst != -1 {
             println!("{}: status should be -1", s);
             sys::exit(1);
@@ -939,7 +939,7 @@ fn killzero(s: &str) {
     if pid == 0 {
         sys::exit(7);
     }
-    if sys::wait(&mut xst) != pid {
+    if sys::wait(Some(&mut xst)) != pid {
         println!("{}: wait wrong pid", s);
         sys::exit(1);
     }
@@ -972,7 +972,7 @@ fn preempt(s: &str) {
         loop {}
     }
 
-    sys::pipe(pfds.as_mut_ptr());
+    sys::pipe(&mut pfds);
     let pid3 = sys::fork();
     if pid3 < 0 {
         println!("{}: fork failed", s);
@@ -988,7 +988,7 @@ fn preempt(s: &str) {
     }
 
     sys::close(pfds[1]);
-    if sys::sys_read(pfds[0], buf(), BUFSZ) != 1 {
+    if unsafe { sys::sys_read(pfds[0], buf(), BUFSZ) } != 1 {
         print!("{}: preempt read error", s);
         return;
     }
@@ -998,9 +998,9 @@ fn preempt(s: &str) {
     sys::kill(pid2);
     sys::kill(pid3);
     print!("wait... ");
-    sys::wait(ptr::null_mut());
-    sys::wait(ptr::null_mut());
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
+    sys::wait(None);
+    sys::wait(None);
 }
 
 // try to find any races between exit and wait
@@ -1013,7 +1013,7 @@ fn exitwait(s: &str) {
         }
         if pid != 0 {
             let mut xstate: i32 = 0;
-            if sys::wait(&mut xstate) != pid {
+            if sys::wait(Some(&mut xstate)) != pid {
                 println!("{}: wait wrong pid", s);
                 sys::exit(1);
             }
@@ -1039,7 +1039,7 @@ fn reparent(s: &str) {
             sys::exit(1);
         }
         if pid != 0 {
-            if sys::wait(ptr::null_mut()) != pid {
+            if sys::wait(None) != pid {
                 println!("{}: wait wrong pid", s);
                 sys::exit(1);
             }
@@ -1074,8 +1074,8 @@ fn twochildren(s: &str) {
             if pid2 == 0 {
                 sys::exit(0);
             } else {
-                sys::wait(ptr::null_mut());
-                sys::wait(ptr::null_mut());
+                sys::wait(None);
+                sys::wait(None);
             }
         }
     }
@@ -1100,7 +1100,7 @@ fn forkfork(s: &str) {
                 if pid1 == 0 {
                     sys::exit(0);
                 }
-                sys::wait(ptr::null_mut());
+                sys::wait(None);
             }
             sys::exit(0);
         }
@@ -1108,7 +1108,7 @@ fn forkfork(s: &str) {
 
     let mut xstatus: i32 = 0;
     for _ in 0..N {
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != 0 {
             print!("{}: fork in child failed", s);
             sys::exit(1);
@@ -1138,7 +1138,7 @@ fn forkforkfork(s: &str) {
 
     sys::pause(20); // two seconds
     sys::close(sys::open("stopforking", O_CREATE | O_RDWR));
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
     sys::pause(10); // one second
 }
 
@@ -1160,7 +1160,7 @@ fn reparent2(s: &str) {
             sys::fork();
             sys::exit(0);
         }
-        sys::wait(ptr::null_mut());
+        sys::wait(None);
     }
 
     sys::exit(0);
@@ -1194,7 +1194,7 @@ fn mem(s: &str) {
         sys::exit(0);
     } else {
         let mut xstatus: i32 = 0;
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus == -1 {
             // probably page fault, so might be lazy lab,
             // so OK.
@@ -1221,7 +1221,7 @@ fn sharedfd(s: &str) {
     let pid = sys::fork();
     memset(b.as_mut_ptr(), if pid == 0 { b'c' } else { b'p' }, b.len());
     for _ in 0..N {
-        if sys::sys_write(fd, b.as_ptr(), b.len()) != SZ as i32 {
+        if unsafe { sys::sys_write(fd, b.as_ptr(), b.len()) } != SZ as i32 {
             println!("{}: write sharedfd failed", s);
             sys::exit(1);
         }
@@ -1230,7 +1230,7 @@ fn sharedfd(s: &str) {
         sys::exit(0);
     } else {
         let mut xstatus: i32 = 0;
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != 0 {
             sys::exit(xstatus);
         }
@@ -1245,7 +1245,7 @@ fn sharedfd(s: &str) {
     let mut nc: i32 = 0;
     let mut np: i32 = 0;
     loop {
-        let n = sys::sys_read(fd, b.as_mut_ptr(), b.len());
+        let n = unsafe { sys::sys_read(fd, b.as_mut_ptr(), b.len()) };
         if n <= 0 {
             break;
         }
@@ -1295,7 +1295,7 @@ fn fourfiles(s: &str) {
 
             memset(buf(), b'0' + (pi as u8), SZ);
             for _ in 0..N {
-                let n = sys::sys_write(fd, buf(), SZ);
+                let n = unsafe { sys::sys_write(fd, buf(), SZ) };
                 if n != SZ as i32 {
                     println!("write failed {}", n);
                     sys::exit(1);
@@ -1307,7 +1307,7 @@ fn fourfiles(s: &str) {
 
     let mut xstatus: i32 = 0;
     for _ in 0..NCHILD {
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != 0 {
             sys::exit(xstatus);
         }
@@ -1318,7 +1318,7 @@ fn fourfiles(s: &str) {
         let fd = sys::open(fname, 0);
         let mut total: i32 = 0;
         loop {
-            let n = sys::sys_read(fd, buf(), BUFSZ);
+            let n = unsafe { sys::sys_read(fd, buf(), BUFSZ) };
             if n <= 0 {
                 break;
             }
@@ -1377,7 +1377,7 @@ fn createdelete(s: &str) {
 
     let mut xstatus: i32 = 0;
     for _ in 0..NCHILD {
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != 0 {
             sys::exit(1);
         }
@@ -1426,7 +1426,7 @@ fn unlinkread(s: &str) {
         println!("{}: create unlinkread failed", s);
         sys::exit(1);
     }
-    sys::sys_write(fd, b"hello".as_ptr(), SZ);
+    unsafe { sys::sys_write(fd, b"hello".as_ptr(), SZ) };
     sys::close(fd);
 
     fd = sys::open("unlinkread", O_RDWR);
@@ -1440,10 +1440,10 @@ fn unlinkread(s: &str) {
     }
 
     let fd1 = sys::open("unlinkread", O_CREATE | O_RDWR);
-    sys::sys_write(fd1, b"yyy".as_ptr(), 3);
+    unsafe { sys::sys_write(fd1, b"yyy".as_ptr(), 3) };
     sys::close(fd1);
 
-    if sys::sys_read(fd, buf(), BUFSZ) != SZ as i32 {
+    if unsafe { sys::sys_read(fd, buf(), BUFSZ) } != SZ as i32 {
         print!("{}: unlinkread read failed", s);
         sys::exit(1);
     }
@@ -1451,7 +1451,7 @@ fn unlinkread(s: &str) {
         println!("{}: unlinkread wrong data", s);
         sys::exit(1);
     }
-    if sys::sys_write(fd, buf(), 10) != 10 {
+    if unsafe { sys::sys_write(fd, buf(), 10) } != 10 {
         println!("{}: unlinkread write failed", s);
         sys::exit(1);
     }
@@ -1470,7 +1470,7 @@ fn linktest(s: &str) {
         println!("{}: create lf1 failed", s);
         sys::exit(1);
     }
-    if sys::sys_write(fd, b"hello".as_ptr(), SZ) != SZ as i32 {
+    if unsafe { sys::sys_write(fd, b"hello".as_ptr(), SZ) } != SZ as i32 {
         println!("{}: write lf1 failed", s);
         sys::exit(1);
     }
@@ -1492,7 +1492,7 @@ fn linktest(s: &str) {
         println!("{}: open lf2 failed", s);
         sys::exit(1);
     }
-    if sys::sys_read(fd, buf(), BUFSZ) != SZ as i32 {
+    if unsafe { sys::sys_read(fd, buf(), BUFSZ) } != SZ as i32 {
         println!("{}: read lf2 failed", s);
         sys::exit(1);
     }
@@ -1555,7 +1555,7 @@ fn concreate(s: &str) {
             sys::exit(0);
         } else {
             let mut xstatus: i32 = 0;
-            sys::wait(&mut xstatus);
+            sys::wait(Some(&mut xstatus));
             if xstatus != 0 {
                 sys::exit(1);
             }
@@ -1566,11 +1566,13 @@ fn concreate(s: &str) {
     let fd = sys::open(".", 0);
     let mut n: i32 = 0;
     loop {
-        let r = sys::sys_read(
-            fd,
-            &mut de as *mut De as *mut u8,
-            core::mem::size_of::<De>(),
-        );
+        let r = unsafe {
+            sys::sys_read(
+                fd,
+                &mut de as *mut De as *mut u8,
+                core::mem::size_of::<De>(),
+            )
+        };
         if r <= 0 {
             break;
         }
@@ -1627,7 +1629,7 @@ fn concreate(s: &str) {
         if pid == 0 {
             sys::exit(0);
         } else {
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         }
     }
 }
@@ -1655,7 +1657,7 @@ fn linkunlink(s: &str) {
     }
 
     if pid != 0 {
-        sys::wait(ptr::null_mut());
+        sys::wait(None);
     } else {
         sys::exit(0);
     }
@@ -1673,7 +1675,7 @@ fn subdir(s: &str) {
         println!("{}: create dd/ff failed", s);
         sys::exit(1);
     }
-    sys::sys_write(fd, b"ff".as_ptr(), 2);
+    unsafe { sys::sys_write(fd, b"ff".as_ptr(), 2) };
     sys::close(fd);
 
     if sys::unlink("dd") >= 0 {
@@ -1691,7 +1693,7 @@ fn subdir(s: &str) {
         println!("{}: create dd/dd/ff failed", s);
         sys::exit(1);
     }
-    sys::sys_write(fd, b"FF".as_ptr(), 2);
+    unsafe { sys::sys_write(fd, b"FF".as_ptr(), 2) };
     sys::close(fd);
 
     fd = sys::open("dd/dd/../ff", 0);
@@ -1699,7 +1701,7 @@ fn subdir(s: &str) {
         println!("{}: open dd/dd/../ff failed", s);
         sys::exit(1);
     }
-    let cc = sys::sys_read(fd, buf(), BUFSZ);
+    let cc = unsafe { sys::sys_read(fd, buf(), BUFSZ) };
     if cc != 2 || unsafe { *buf() } != b'f' {
         println!("{}: dd/dd/../ff wrong content", s);
         sys::exit(1);
@@ -1742,7 +1744,7 @@ fn subdir(s: &str) {
         println!("{}: open dd/dd/ffff failed", s);
         sys::exit(1);
     }
-    if sys::sys_read(fd, buf(), BUFSZ) != 2 {
+    if unsafe { sys::sys_read(fd, buf(), BUFSZ) } != 2 {
         println!("{}: read dd/dd/ffff wrong len", s);
         sys::exit(1);
     }
@@ -1847,7 +1849,7 @@ fn bigwrite(s: &str) {
             sys::exit(1);
         }
         for _ in 0..2 {
-            let cc = sys::sys_write(fd, buf(), sz as usize);
+            let cc = unsafe { sys::sys_write(fd, buf(), sz as usize) };
             if cc != sz {
                 println!("{}: write({}) ret {}", s, sz, cc);
                 sys::exit(1);
@@ -1871,7 +1873,7 @@ fn bigfile(s: &str) {
     }
     for i in 0..N {
         memset(buf(), i as u8, SZ);
-        if sys::sys_write(fd, buf(), SZ) != SZ as i32 {
+        if unsafe { sys::sys_write(fd, buf(), SZ) } != SZ as i32 {
             println!("{}: write bigfile failed", s);
             sys::exit(1);
         }
@@ -1886,7 +1888,7 @@ fn bigfile(s: &str) {
     let mut total: i32 = 0;
     let mut i: i32 = 0;
     loop {
-        let cc = sys::sys_read(fd, buf(), SZ / 2);
+        let cc = unsafe { sys::sys_read(fd, buf(), SZ / 2) };
         if cc < 0 {
             println!("{}: read bigfile failed", s);
             sys::exit(1);
@@ -2041,7 +2043,7 @@ fn dirfile(s: &str) {
         sys::exit(1);
     }
     fd = sys::open(".", 0);
-    if sys::sys_write(fd, b"x".as_ptr(), 1) > 0 {
+    if unsafe { sys::sys_write(fd, b"x".as_ptr(), 1) } > 0 {
         println!("{}: write . succeeded!", s);
         sys::exit(1);
     }
@@ -2114,14 +2116,14 @@ fn forktest(s: &str) {
     }
 
     while n > 0 {
-        if sys::wait(ptr::null_mut()) < 0 {
+        if sys::wait(None) < 0 {
             println!("{}: wait stopped early", s);
             sys::exit(1);
         }
         n -= 1;
     }
 
-    if sys::wait(ptr::null_mut()) != -1 {
+    if sys::wait(None) != -1 {
         println!("{}: wait got too many", s);
         sys::exit(1);
     }
@@ -2159,7 +2161,7 @@ fn sbrkbasic(s: &str) {
         sys::exit(1);
     }
 
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     if xstatus == 1 {
         println!("{}: too much memory allocated!", s);
         sys::exit(1);
@@ -2195,7 +2197,7 @@ fn sbrkbasic(s: &str) {
     if pid == 0 {
         sys::exit(0);
     }
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     sys::exit(xstatus);
 }
 
@@ -2283,7 +2285,7 @@ fn kernmem(s: &str) {
             sys::exit(1);
         }
         let mut xstatus: i32 = 0;
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != -1 {
             // did kernel kill child?
             sys::exit(1);
@@ -2310,7 +2312,7 @@ fn MAXVAplus(s: &str) {
             sys::exit(1);
         }
         let mut xstatus: i32 = 0;
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus != -1 {
             // did kernel kill child?
             sys::exit(1);
@@ -2329,7 +2331,7 @@ fn sbrkfail(s: &str) {
     let mut failed = 0;
     let mut xstatus: i32 = 0;
 
-    if sys::pipe(fds.as_mut_ptr()) != 0 {
+    if sys::pipe(&mut fds) != 0 {
         println!("{}: pipe() failed", s);
         sys::exit(1);
     }
@@ -2340,9 +2342,9 @@ fn sbrkfail(s: &str) {
             let want = BIG.wrapping_sub(sys::sbrk(0) as usize);
             let r = sys::sbrk(want as i32);
             if sbrk_error(r) {
-                sys::sys_write(fds[1], b"0".as_ptr(), 1);
+                unsafe { sys::sys_write(fds[1], b"0".as_ptr(), 1) };
             } else {
-                sys::sys_write(fds[1], b"1".as_ptr(), 1);
+                unsafe { sys::sys_write(fds[1], b"1".as_ptr(), 1) };
             }
             // sit around until killed
             loop {
@@ -2350,7 +2352,7 @@ fn sbrkfail(s: &str) {
             }
         }
         if pids[i] != -1 {
-            sys::sys_read(fds[0], &mut scratch, 1);
+            unsafe { sys::sys_read(fds[0], &mut scratch, 1) };
             if scratch == b'0' {
                 failed = 1;
             }
@@ -2368,7 +2370,7 @@ fn sbrkfail(s: &str) {
             continue;
         }
         sys::kill(pids[i]);
-        sys::wait(ptr::null_mut());
+        sys::wait(None);
     }
     if sbrk_error(c) {
         println!("{}: failed sbrk leaked memory", s);
@@ -2390,7 +2392,7 @@ fn sbrkfail(s: &str) {
         println!("{}: allocate a lot of memory succeeded {}", s, 10 * BIG);
         sys::exit(1);
     }
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     if xstatus != 0 {
         sys::exit(1);
     }
@@ -2405,7 +2407,7 @@ fn sbrkarg(s: &str) {
         println!("{}: open sbrk failed", s);
         sys::exit(1);
     }
-    let n = sys::sys_write(fd, a, PGSIZE);
+    let n = unsafe { sys::sys_write(fd, a, PGSIZE) };
     if n < 0 {
         println!("{}: write sbrk failed", s);
         sys::exit(1);
@@ -2414,7 +2416,7 @@ fn sbrkarg(s: &str) {
 
     // test writes to allocated memory
     let a = sys::sbrk(PGSIZE as i32);
-    if sys::pipe(a as *mut i32) != 0 {
+    if unsafe { sys::pipe_raw(a as *mut i32) } != 0 {
         println!("{}: pipe() failed", s);
         sys::exit(1);
     }
@@ -2475,7 +2477,7 @@ fn bigargtest(s: &str) {
     }
 
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     if xstatus != 0 {
         sys::exit(xstatus);
     }
@@ -2514,7 +2516,7 @@ fn fsfull() {
         }
         let mut total: i32 = 0;
         loop {
-            let cc = sys::sys_write(fd, buf(), BSIZE);
+            let cc = unsafe { sys::sys_write(fd, buf(), BSIZE) };
             if cc < BSIZE as i32 {
                 break;
             }
@@ -2551,7 +2553,7 @@ fn argptest(s: &str) {
         sys::exit(1);
     }
     let p = sys::sbrk(0);
-    sys::sys_read(fd, unsafe { p.sub(1) }, -1i32 as usize);
+    unsafe { sys::sys_read(fd, p.sub(1), -1i32 as usize) };
     sys::close(fd);
 }
 
@@ -2576,7 +2578,7 @@ fn stacktest(s: &str) {
         sys::exit(1);
     }
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     if xstatus == -1 {
         // kernel killed child?
         sys::exit(0);
@@ -2611,7 +2613,7 @@ fn nowrite(s: &str) {
             sys::exit(1);
         }
         let mut xstatus: i32 = 0;
-        sys::wait(&mut xstatus);
+        sys::wait(Some(&mut xstatus));
         if xstatus == 0 {
             // kernel did not kill child!
             sys::exit(1);
@@ -2627,7 +2629,7 @@ fn pgbug(_s: &str) {
     let argv = [ptr::null::<u8>()];
     let big = 0xeaeb0b5b00002f5e as usize;
     unsafe { sys::exec_raw(big as *const u8, argv.as_ptr()) };
-    sys::pipe(big as *mut i32);
+    unsafe { sys::pipe_raw(big as *mut i32) };
 
     sys::exit(0);
 }
@@ -2650,7 +2652,7 @@ fn sbrkbugs(_s: &str) {
         // user page fault here.
         sys::exit(0);
     }
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
 
     let pid = sys::fork();
     if pid < 0 {
@@ -2665,7 +2667,7 @@ fn sbrkbugs(_s: &str) {
         sys::sbrk(-(sz - 3500));
         sys::exit(0);
     }
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
 
     let pid = sys::fork();
     if pid < 0 {
@@ -2684,7 +2686,7 @@ fn sbrkbugs(_s: &str) {
 
         sys::exit(0);
     }
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
 
     sys::exit(0);
 }
@@ -2707,13 +2709,13 @@ fn sbrklast(_s: &str) {
         *p.add(1) = 0;
     }
     let fd = unsafe { sys::open_raw(p, O_RDWR | O_CREATE) };
-    sys::sys_write(fd, p, 1);
+    unsafe { sys::sys_write(fd, p, 1) };
     sys::close(fd);
     let fd = unsafe { sys::open_raw(p, O_RDWR) };
     unsafe {
         *p = 0;
     }
-    sys::sys_read(fd, p, 1);
+    unsafe { sys::sys_read(fd, p, 1) };
     if unsafe { *p } != b'x' {
         sys::exit(1);
     }
@@ -2807,7 +2809,7 @@ fn lazy_unmap(_s: &str) {
             sys::exit(0);
         } else {
             let mut status: i32 = 0;
-            sys::wait(&mut status);
+            sys::wait(Some(&mut status));
             if status == 0 {
                 println!("memory not unmapped");
                 sys::exit(1);
@@ -2851,7 +2853,7 @@ fn lazy_copy(_s: &str) {
             println!("cannot open README");
             sys::exit(1);
         }
-        if sys::sys_read(fd, b as *mut u8, 512) >= 0 {
+        if unsafe { sys::sys_read(fd, b as *mut u8, 512) } >= 0 {
             println!("read succeeded");
             sys::exit(1);
         }
@@ -2861,7 +2863,7 @@ fn lazy_copy(_s: &str) {
             println!("cannot open junk");
             sys::exit(1);
         }
-        if sys::sys_write(fd, b as *const u8, 512) >= 0 {
+        if unsafe { sys::sys_write(fd, b as *const u8, 512) } >= 0 {
             println!("write succeeded");
             sys::exit(1);
         }
@@ -2979,7 +2981,7 @@ fn partial_write(s: &str) {
         sys::exit(1);
     }
 
-    let mut cc = sys::sys_write(fd, b"A".as_ptr(), 1);
+    let mut cc = unsafe { sys::sys_write(fd, b"A".as_ptr(), 1) };
     if cc != 1 {
         println!("{}: could not write A", s);
         sys::exit(1);
@@ -3005,7 +3007,7 @@ fn partial_write(s: &str) {
         *p.sub(1) = b'X';
     }
 
-    cc = sys::sys_write(fd, unsafe { p.sub(1) }, 2);
+    cc = unsafe { sys::sys_write(fd, p.sub(1), 2) };
     if cc != -1 {
         println!("{}: write succeeded, should have failed", s);
         sys::exit(1);
@@ -3020,7 +3022,7 @@ fn partial_write(s: &str) {
     }
 
     let mut b: u8 = 0;
-    cc = sys::sys_read(fd, &mut b, 1);
+    cc = unsafe { sys::sys_read(fd, &mut b, 1) };
     if cc != 1 {
         println!("{}: cannot read testfile", s);
         sys::exit(1);
@@ -3037,7 +3039,7 @@ fn partial_write(s: &str) {
     let mut big = vec![0u8; 1024];
     for _ in 0..64 {
         memset(big.as_mut_ptr(), 0, 1024);
-        cc = sys::sys_write(fd, big.as_ptr(), 1024);
+        cc = unsafe { sys::sys_write(fd, big.as_ptr(), 1024) };
         if cc != 1024 {
             println!("{}: could not write to bigfile", s);
             sys::exit(-1);
@@ -3053,7 +3055,7 @@ fn partial_write(s: &str) {
         sys::exit(1);
     }
 
-    cc = sys::sys_read(fd, &mut b, 1);
+    cc = unsafe { sys::sys_read(fd, &mut b, 1) };
     if cc != 1 {
         println!("{}: cannot read testfile", s);
         sys::exit(1);
@@ -3178,7 +3180,7 @@ fn manywrites(s: &str) {
 
     for _ in 0..nchildren {
         let mut st: i32 = 0;
-        sys::wait(&mut st);
+        sys::wait(Some(&mut st));
         if st != 0 {
             sys::exit(st);
         }
@@ -3201,7 +3203,7 @@ fn badwrite(_s: &str) {
             println!("open junk failed");
             sys::exit(1);
         }
-        sys::sys_write(fd, 0xffffffffffusize as *const u8, 1);
+        unsafe { sys::sys_write(fd, 0xffffffffffusize as *const u8, 1) };
         sys::close(fd);
         sys::unlink("junk");
     }
@@ -3254,7 +3256,7 @@ fn execout(_s: &str) {
             unsafe { sys::exec_raw(path.as_ptr(), argv.as_ptr()) };
             sys::exit(0);
         } else {
-            sys::wait(ptr::null_mut());
+            sys::wait(None);
         }
     }
 
@@ -3748,7 +3750,7 @@ fn run(f: TestFn, s: &'static str) -> bool {
         sys::exit(0);
     }
     let mut xstatus: i32 = 0;
-    sys::wait(&mut xstatus);
+    sys::wait(Some(&mut xstatus));
     if xstatus != 0 {
         println!("FAILED");
     } else {

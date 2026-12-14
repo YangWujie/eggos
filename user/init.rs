@@ -1,6 +1,5 @@
 #![no_std]
 
-use core::ptr;
 use xv6user::sys;
 use xv6user::{println, String, CONSOLE, O_RDWR};
 
@@ -27,7 +26,7 @@ fn main(_args: &[String]) -> i32 {
 
         loop {
             // Returns when the shell exits, or when a parentless process exits.
-            let wpid = sys::wait(ptr::null_mut());
+            let wpid = sys::wait(None);
             if wpid == pid {
                 break;
             } else if wpid < 0 {

@@ -63,28 +63,62 @@ pub fn exit(code: i32) -> ! {
     unreachable!()
 }
 
-pub fn wait(status: *mut i32) -> i32 {
+/// Raw `wait(2)`: `status` must be null or a valid writable pointer.
+///
+/// # Safety
+///
+/// If `status` is non-null, it must be valid for writes of `i32`.
+pub unsafe fn wait_raw(status: *mut i32) -> i32 {
     unsafe { syscall(SYS_WAIT, status as usize, 0, 0) as i32 }
 }
 
-pub fn pipe(fds: *mut i32) -> i32 {
+pub fn wait(status: Option<&mut i32>) -> i32 {
+    let p = match status {
+        Some(s) => s as *mut i32,
+        None => ptr::null_mut(),
+    };
+    unsafe { wait_raw(p) }
+}
+
+/// Raw `pipe(2)`: `fds` must point to two writable `i32`s.
+///
+/// # Safety
+///
+/// `fds` must be valid for writes of `[i32; 2]`.
+pub unsafe fn pipe_raw(fds: *mut i32) -> i32 {
     unsafe { syscall(SYS_PIPE, fds as usize, 0, 0) as i32 }
 }
 
-pub fn sys_read(fd: i32, buf: *mut u8, n: usize) -> i32 {
+pub fn pipe(fds: &mut [i32; 2]) -> i32 {
+    unsafe { pipe_raw(fds.as_mut_ptr()) }
+}
+
+/// Raw `read(2)`.
+///
+/// # Safety
+///
+/// `buf` must be valid for writes of `n` bytes (unless intentionally testing
+/// kernel fault handling with an invalid address).
+pub unsafe fn sys_read(fd: i32, buf: *mut u8, n: usize) -> i32 {
     unsafe { syscall(SYS_READ, fd as usize, buf as usize, n) as i32 }
 }
 
-pub fn sys_write(fd: i32, buf: *const u8, n: usize) -> i32 {
+/// Raw `write(2)`.
+///
+/// # Safety
+///
+/// `buf` must be valid for reads of `n` bytes (unless intentionally testing
+/// kernel fault handling with an invalid address).
+pub unsafe fn sys_write(fd: i32, buf: *const u8, n: usize) -> i32 {
     unsafe { syscall(SYS_WRITE, fd as usize, buf as usize, n) as i32 }
 }
 
 pub fn read(fd: i32, buf: &mut [u8]) -> i32 {
-    sys_read(fd, buf.as_mut_ptr(), buf.len())
+    unsafe { sys_read(fd, buf.as_mut_ptr(), buf.len()) }
 }
 
 pub fn write(fd: i32, buf: &[u8]) -> i32 {
-    sys_write(fd, buf.as_ptr(), buf.len())
+    unsafe { sys_write(fd, buf.as_ptr(), buf.len()) }
 }
 
 pub fn kill(pid: i32) -> i32 {
@@ -219,8 +253,11 @@ pub fn open(path: &str, flags: i32) -> i32 {
     unsafe { open_raw(cstr(path).as_ptr(), flags) }
 }
 
-/// `path` must already be NUL-terminated.
+/// Open a NUL-terminated byte slice path. Returns `-1` if `path` contains no NUL.
 pub fn open_bytes(path: &[u8], flags: i32) -> i32 {
+    if !path.contains(&0) {
+        return -1;
+    }
     unsafe { open_raw(path.as_ptr(), flags) }
 }
 

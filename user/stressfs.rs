@@ -1,6 +1,5 @@
 #![no_std]
 
-use core::ptr;
 use xv6user::sys;
 use xv6user::{println, String, O_CREATE, O_RDONLY, O_RDWR};
 
@@ -34,7 +33,7 @@ fn main(_args: &[String]) -> i32 {
     }
     sys::close(fd);
 
-    sys::wait(ptr::null_mut());
+    sys::wait(None);
     0
 }
 
