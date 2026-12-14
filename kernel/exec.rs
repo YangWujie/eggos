@@ -79,10 +79,10 @@ pub(crate) unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {
 unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz: u32) -> c_int {
     let mut i = 0u32;
     while i < sz {
-        let pa = unsafe { walkaddr(pagetable, va + i as u64) };
-        if pa == 0 {
-            unsafe { panic(c"loadseg: address should exist".as_ptr()) };
-        }
+        let pa = match unsafe { walkaddr(pagetable, va + i as u64) } {
+            Some(pa) => pa,
+            None => unsafe { panic(c"loadseg: address should exist".as_ptr()) },
+        };
 
         let n = if sz - i < PGSIZE as u32 {
             sz - i
@@ -132,10 +132,10 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
             }
 
             let p = unsafe { myproc() };
-            pagetable = unsafe { proc_pagetable(p) };
-            if pagetable.is_null() {
-                break 'body -1;
-            }
+            pagetable = match unsafe { proc_pagetable(p) } {
+                Some(pt) => pt.as_ptr(),
+                None => break 'body -1,
+            };
 
             let mut off = elf.phoff as u32;
             let mut i = 0u16;
@@ -168,11 +168,12 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
                         break 'body -1;
                     }
 
-                    let sz1 =
-                        unsafe { uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int)) };
-                    if sz1 == 0 {
-                        break 'body -1;
-                    }
+                    let sz1 = match unsafe {
+                        uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int))
+                    } {
+                        Ok(sz) => sz,
+                        Err(_) => break 'body -1,
+                    };
                     sz = sz1;
 
                     if unsafe { loadseg(pagetable, ph.vaddr, ip, ph.off as u32, ph.filesz as u32) }
@@ -191,10 +192,12 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
         let oldsz = unsafe { (*p).sz };
 
         sz = pg_round_up(sz);
-        let sz1 = unsafe { uvmalloc(pagetable, sz, sz + (USERSTACK + 1) * PGSIZE, PTE_W as c_int) };
-        if sz1 == 0 {
-            break 'body -1;
-        }
+        let sz1 =
+            match unsafe { uvmalloc(pagetable, sz, sz + (USERSTACK + 1) * PGSIZE, PTE_W as c_int) }
+            {
+                Ok(sz) => sz,
+                Err(_) => break 'body -1,
+            };
         sz = sz1;
         unsafe { uvmclear(pagetable, sz - (USERSTACK + 1) * PGSIZE) };
 

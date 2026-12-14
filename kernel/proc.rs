@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 use core::ffi::{c_char, c_int, c_void};
-use core::ptr;
+use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Errno, KResult};
@@ -307,14 +307,14 @@ unsafe fn allocproc() -> *mut Proc {
             let tf = tf.as_ptr();
             unsafe { (*p).trapframe = tf };
 
-            let pt = unsafe { proc_pagetable(p) };
-            if pt.is_null() {
+            let Some(pt) = (unsafe { proc_pagetable(p) }) else {
                 unsafe {
                     freeproc(p);
                     unlock_proc(p);
                 }
                 return ptr::null_mut();
-            }
+            };
+            let pt = pt.as_ptr();
             unsafe { (*p).pagetable = pt };
 
             unsafe {
@@ -354,12 +354,9 @@ unsafe fn freeproc(p: *mut Proc) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
-    let pagetable = unsafe { uvmcreate() };
-    if pagetable.is_null() {
-        return ptr::null_mut();
-    }
+pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
+    let pagetable = (unsafe { uvmcreate() })?;
+    let pagetable = pagetable.as_ptr();
 
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     if unsafe {
@@ -370,10 +367,11 @@ pub(crate) unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
             trampoline_addr,
             ((1u64 << 1) | (1u64 << 3)) as c_int,
         )
-    } < 0
+    }
+    .is_err()
     {
         unsafe { uvmfree(pagetable, 0) };
-        return ptr::null_mut();
+        return None;
     }
 
     if unsafe {
@@ -384,16 +382,17 @@ pub(crate) unsafe extern "C" fn proc_pagetable(p: *mut Proc) -> *mut u64 {
             (*p).trapframe as u64,
             ((1u64 << 1) | (1u64 << 2)) as c_int,
         )
-    } < 0
+    }
+    .is_err()
     {
         unsafe {
             uvmunmap(pagetable, TRAMPOLINE, 1, 0);
             uvmfree(pagetable, 0);
         }
-        return ptr::null_mut();
+        return None;
     }
 
-    pagetable
+    NonNull::new(pagetable)
 }
 
 #[no_mangle]
@@ -425,10 +424,7 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
         if sz + n as u64 > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, (1u64 << 2) as c_int) };
-        if sz == 0 {
-            return Err(Errno::NoMem);
-        }
+        sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, (1u64 << 2) as c_int)? };
     } else if n < 0 {
         sz = unsafe { uvmdealloc((*p).pagetable, sz, sz.wrapping_add(n as i64 as u64)) };
     }
@@ -444,7 +440,7 @@ pub(crate) unsafe fn kfork() -> KResult<c_int> {
         return Err(Errno::NoMem);
     }
 
-    if unsafe { uvmcopy((*p).pagetable, (*np).pagetable, (*p).sz) } < 0 {
+    if unsafe { uvmcopy((*p).pagetable, (*np).pagetable, (*p).sz) }.is_err() {
         unsafe {
             freeproc(np);
             unlock_proc(np);

@@ -185,7 +185,8 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
                         r_stval(),
                         if scause == 13 { 1 } else { 0 },
                     )
-                } != 0
+                }
+                .is_some()
             {
                 // Lazily allocated page.
             } else {
