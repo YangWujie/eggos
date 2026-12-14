@@ -60,8 +60,8 @@ const _: () = assert!(core::mem::size_of::<Elfhdr>() == 64);
 const _: () = assert!(core::mem::size_of::<Proghdr>() == 56);
 
 #[inline]
-fn pg_round_up(x: u64) -> u64 {
-    (x + PGSIZE - 1) & !(PGSIZE - 1)
+fn pg_round_up_checked(x: u64) -> Option<u64> {
+    x.checked_add(PGSIZE - 1).map(|v| v & !(PGSIZE - 1))
 }
 
 #[no_mangle]
@@ -136,7 +136,9 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                 None => break 'body -1,
             };
 
-            let mut off = elf.phoff as u32;
+            let Ok(mut off) = u32::try_from(elf.phoff) else {
+                break 'body -1;
+            };
             let mut i = 0u16;
             while i < elf.phnum {
                 let mut ph = Proghdr::default();
@@ -167,6 +169,13 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                         break 'body -1;
                     }
 
+                    let Ok(ph_off) = u32::try_from(ph.off) else {
+                        break 'body -1;
+                    };
+                    let Ok(ph_filesz) = u32::try_from(ph.filesz) else {
+                        break 'body -1;
+                    };
+
                     let sz1 = match unsafe {
                         uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int))
                     } {
@@ -175,14 +184,15 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                     };
                     sz = sz1;
 
-                    if unsafe { loadseg(pagetable, ph.vaddr, ip, ph.off as u32, ph.filesz as u32) }
-                        < 0
-                    {
+                    if unsafe { loadseg(pagetable, ph.vaddr, ip, ph_off, ph_filesz) } < 0 {
                         break 'body -1;
                     }
                 }
 
-                off = off.wrapping_add(core::mem::size_of::<Proghdr>() as u32);
+                let Some(next_off) = off.checked_add(core::mem::size_of::<Proghdr>() as u32) else {
+                    break 'body -1;
+                };
+                off = next_off;
                 i += 1;
             }
         }
@@ -190,19 +200,23 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
         let p = unsafe { myproc() };
         let oldsz = unsafe { (*p).sz };
 
-        sz = pg_round_up(sz);
-        let sz1 =
-            match unsafe { uvmalloc(pagetable, sz, sz + (USERSTACK + 1) * PGSIZE, PTE_W as c_int) }
-            {
-                Ok(sz) => sz,
-                Err(_) => break 'body -1,
-            };
+        let Some(rounded_sz) = pg_round_up_checked(sz) else {
+            break 'body -1;
+        };
+        sz = rounded_sz;
+        let Some(stack_end) = sz.checked_add((USERSTACK + 1) * PGSIZE) else {
+            break 'body -1;
+        };
+        let sz1 = match unsafe { uvmalloc(pagetable, sz, stack_end, PTE_W as c_int) } {
+            Ok(sz) => sz,
+            Err(_) => break 'body -1,
+        };
         sz = sz1;
         unsafe { uvmclear(pagetable, sz - (USERSTACK + 1) * PGSIZE) };
 
         let mut sp = sz;
         let stackbase = sp - USERSTACK * PGSIZE;
-        let mut ustack = [0u64; MAXARG];
+        let mut ustack = [0u64; MAXARG + 1];
         let mut argc = 0usize;
 
         loop {
@@ -215,8 +229,10 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             }
 
             let len = unsafe { c_str_len_raw(arg) } as u64;
-            sp -= len + 1;
-            sp -= sp % 16;
+            let Some(next_sp) = len.checked_add(1).and_then(|n| sp.checked_sub(n)) else {
+                break 'body -1;
+            };
+            sp = next_sp - (next_sp % 16);
             if sp < stackbase {
                 break 'body -1;
             }
@@ -224,13 +240,21 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                 break 'body -1;
             }
 
-            unsafe { *ustack.get_unchecked_mut(argc) = sp };
+            let Some(slot) = ustack.get_mut(argc) else {
+                break 'body -1;
+            };
+            *slot = sp;
             argc += 1;
         }
 
-        unsafe { *ustack.get_unchecked_mut(argc) = 0 };
-        sp -= (argc as u64 + 1) * 8;
-        sp -= sp % 16;
+        let Some(term) = ustack.get_mut(argc) else {
+            break 'body -1;
+        };
+        *term = 0;
+        let Some(next_sp) = sp.checked_sub((argc as u64 + 1) * 8) else {
+            break 'body -1;
+        };
+        sp = next_sp - (next_sp % 16);
         if sp < stackbase {
             break 'body -1;
         }
