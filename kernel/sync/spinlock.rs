@@ -1,9 +1,7 @@
 //! Mutual exclusion spin locks.
-//!
-//! The C-visible layout and functions are preserved so the remaining C kernel
-//! code can keep using `struct spinlock`, `acquire`, `release`, and friends.
 
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::ffi::c_char;
 use core::marker::PhantomData;
 use core::ptr;
@@ -14,34 +12,49 @@ use crate::proc::process::{mycpu, Cpu};
 
 const SSTATUS_SIE: u64 = 1 << 1;
 
-/// Matches the xv6 `struct spinlock` layout.
-#[allow(dead_code)]
-pub struct SpinLock {
+/// A spin lock, optionally protecting a value.
+///
+/// The default `T = ()` keeps the existing embedded locks (for structs whose
+/// fields are protected as a group) unchanged.
+pub struct SpinLock<T = ()> {
     locked: AtomicU32,
     name: *const u8,
     cpu: *mut Cpu,
+    data: UnsafeCell<T>,
 }
 
-const _: () = assert!(core::mem::align_of::<SpinLock>() == 8);
+// SAFETY: access to `data` is serialized by the lock; the kernel has one
+// execution context per hart and never shares a lock across threads of a
+// process.
+unsafe impl<T> Sync for SpinLock<T> {}
 
-// SAFETY: `SpinLock` is only mutated through its atomic field or while held;
-// the raw pointers are immutable metadata after initialization.
-unsafe impl Sync for SpinLock {}
-
-impl SpinLock {
-    /// Create a statically initialized lock.
+impl SpinLock<()> {
+    /// Create a statically initialized lock without protected data.
     pub const fn new(name: &'static [u8]) -> Self {
         Self {
             locked: AtomicU32::new(0),
             name: name.as_ptr(),
             cpu: ptr::null_mut(),
+            data: UnsafeCell::new(()),
+        }
+    }
+}
+
+impl<T> SpinLock<T> {
+    /// Create a statically initialized lock protecting `data`.
+    pub const fn new_with(name: &'static [u8], data: T) -> Self {
+        Self {
+            locked: AtomicU32::new(0),
+            name: name.as_ptr(),
+            cpu: ptr::null_mut(),
+            data: UnsafeCell::new(data),
         }
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
-    pub fn lock(&self) -> SpinGuard<'_> {
-        unsafe { acquire(self as *const SpinLock as *mut SpinLock) };
+    pub fn lock(&self) -> SpinGuard<'_, T> {
+        unsafe { acquire(self as *const SpinLock<T> as *mut SpinLock<T>) };
         SpinGuard {
             lock: self,
             _not_send: PhantomData,
@@ -49,15 +62,29 @@ impl SpinLock {
     }
 }
 
-/// Releases its `SpinLock` when dropped.
-pub struct SpinGuard<'a> {
-    lock: &'a SpinLock,
+/// Releases its `SpinLock` when dropped and dereferences to the protected data.
+pub struct SpinGuard<'a, T = ()> {
+    lock: &'a SpinLock<T>,
     _not_send: PhantomData<*mut ()>,
 }
 
-impl Drop for SpinGuard<'_> {
+impl<T> core::ops::Deref for SpinGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        unsafe { &*self.lock.data.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for SpinGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.lock.data.get() }
+    }
+}
+
+impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
-        unsafe { release(self.lock as *const SpinLock as *mut SpinLock) };
+        unsafe { release(self.lock as *const SpinLock<T> as *mut SpinLock<T>) };
     }
 }
 
@@ -85,8 +112,7 @@ unsafe fn intr_on() {
     unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char) {
+pub(crate) unsafe fn initlock<T>(lk: *mut SpinLock<T>, name: *const c_char) {
     let lk = unsafe { &mut *lk };
     lk.name = name.cast::<u8>();
     lk.locked.store(0, Ordering::Relaxed);
@@ -94,8 +120,7 @@ pub(crate) unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char)
 }
 
 /// Acquire the lock, spinning until it is available.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn acquire(lk: *mut SpinLock) {
+pub(crate) unsafe fn acquire<T>(lk: *mut SpinLock<T>) {
     unsafe { push_off() };
 
     if unsafe { holding(lk) } {
@@ -111,8 +136,7 @@ pub(crate) unsafe extern "C" fn acquire(lk: *mut SpinLock) {
 }
 
 /// Release the lock.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn release(lk: *mut SpinLock) {
+pub(crate) unsafe fn release<T>(lk: *mut SpinLock<T>) {
     if !unsafe { holding(lk) } {
         unsafe { panic(c"release".as_ptr()) };
     }
@@ -126,14 +150,13 @@ pub(crate) unsafe extern "C" fn release(lk: *mut SpinLock) {
 /// Check whether this CPU is holding the lock.
 ///
 /// Interrupts must be off.
-pub(crate) unsafe fn holding(lk: *mut SpinLock) -> bool {
+pub(crate) unsafe fn holding<T>(lk: *mut SpinLock<T>) -> bool {
     let lk = unsafe { &*lk };
     lk.locked.load(Ordering::Relaxed) != 0 && lk.cpu == unsafe { mycpu() }
 }
 
 /// Disable interrupts, tracking nested calls.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn push_off() {
+pub(crate) unsafe fn push_off() {
     let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
     let cpu = unsafe { &mut *mycpu() };
 
@@ -144,8 +167,7 @@ pub(crate) unsafe extern "C" fn push_off() {
 }
 
 /// Re-enable interrupts when the outermost `push_off` is undone.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn pop_off() {
+pub(crate) unsafe fn pop_off() {
     let cpu = unsafe { &mut *mycpu() };
 
     if unsafe { intr_get() } {

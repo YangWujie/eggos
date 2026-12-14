@@ -75,18 +75,17 @@ pub struct Stat {
 
 const _: () = assert!(core::mem::size_of::<Stat>() == 24);
 
-static FTABLE_LOCK: SpinLock = SpinLock::new(b"ftable\0");
-static mut FILES: [File; NFILE] = [File::new(); NFILE];
+static FILES: SpinLock<[File; NFILE]> = SpinLock::new_with(b"ftable\0", [File::new(); NFILE]);
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn fileinit() {
-    // FTABLE_LOCK is statically initialized.
+pub(crate) unsafe fn fileinit() {
+    // FILES is statically initialized.
 }
 
 #[no_mangle]
 pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
-    let _guard = FTABLE_LOCK.lock();
-    let base = ptr::addr_of_mut!(FILES).cast::<File>();
+    let mut files = FILES.lock();
+    let base = files.as_mut_ptr();
     let mut i = 0usize;
 
     while i < NFILE {
@@ -102,8 +101,8 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
-    let _guard = FTABLE_LOCK.lock();
+pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
+    let _guard = FILES.lock();
     if unsafe { (*f).ref_ } < 1 {
         unsafe { panic(c"filedup".as_ptr()) };
     }
@@ -112,8 +111,8 @@ pub(crate) unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn fileclose(f: *mut File) {
-    let guard = FTABLE_LOCK.lock();
+pub(crate) unsafe fn fileclose(f: *mut File) {
+    let guard = FILES.lock();
 
     if unsafe { (*f).ref_ } < 1 {
         unsafe { panic(c"fileclose".as_ptr()) };
