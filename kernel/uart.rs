@@ -4,7 +4,9 @@ use core::ffi::{c_int, c_void};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use crate::console::consoleintr;
 use crate::printk::{is_panicked, is_panicking};
+use crate::proc::{sleep, sleep_prepare, wakeup};
 use crate::spinlock::{pop_off, push_off, SpinLock};
 
 const UART0: usize = 0x1000_0000;
@@ -29,13 +31,6 @@ const LSR_TX_IDLE: u8 = 1 << 5;
 static TX_LOCK: SpinLock = SpinLock::new(b"uart\0");
 static TX_BUSY: AtomicI32 = AtomicI32::new(0);
 static TX_CHAN: u8 = 0;
-
-extern "C" {
-    fn sleep_prepare(chan: *mut c_void);
-    fn sleep();
-    fn wakeup(chan: *mut c_void);
-    fn consoleintr(c: c_int);
-}
 
 #[inline]
 fn tx_chan() -> *mut c_void {

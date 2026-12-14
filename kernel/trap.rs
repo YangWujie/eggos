@@ -1,12 +1,16 @@
 //! Trap handling: user/kernel traps, timer ticks, and device interrupts.
 
 use core::arch::asm;
-use core::ffi::{c_char, c_int, c_ulong, c_void};
+use core::ffi::{c_int, c_ulong, c_void};
 use core::ptr;
 
+use crate::plic::{plic_claim, plic_complete};
 use crate::printk::{panic, printk};
+use crate::proc::{cpuid, kexit, killed, myproc, setkilled, wakeup, yield_cpu};
 use crate::spinlock::SpinLock;
+use crate::syscall::syscall;
 use crate::uart::uartintr;
+use crate::virtio_disk::virtio_disk_intr;
 use crate::vm::vmfault;
 
 const PGSIZE: u64 = 4096;
@@ -22,43 +26,7 @@ const SATP_SV39: u64 = 8 << 60;
 const UART0_IRQ: c_int = 10;
 const VIRTIO0_IRQ: c_int = 1;
 
-const NOFILE: usize = 16;
-
 type PageTable = *mut u64;
-
-#[repr(C)]
-#[allow(dead_code)]
-struct Trapframe {
-    kernel_satp: u64,
-    kernel_sp: u64,
-    kernel_trap: u64,
-    epc: u64,
-    kernel_hartid: u64,
-    regs: [u64; 31],
-}
-
-#[repr(C)]
-#[allow(dead_code)]
-struct Proc {
-    lock: SpinLock,
-    state: c_int,
-    chan: *mut c_void,
-    killed: c_int,
-    xstate: c_int,
-    pid: c_int,
-    parent: *mut Proc,
-    kstack: u64,
-    sz: u64,
-    pagetable: PageTable,
-    trapframe: *mut Trapframe,
-    context: [u64; 14],
-    ofile: [*mut c_void; NOFILE],
-    cwd: *mut c_void,
-    name: [u8; 16],
-}
-
-const _: () = assert!(core::mem::size_of::<Trapframe>() == 288);
-const _: () = assert!(core::mem::size_of::<Proc>() == 360);
 
 #[export_name = "tickslock"]
 pub(crate) static TICKS_LOCK: SpinLock = SpinLock::new(b"time\0");
@@ -71,23 +39,6 @@ extern "C" {
     static uservec: u8;
 
     fn kernelvec();
-
-    fn myproc() -> *mut c_void;
-    fn cpuid() -> c_int;
-    fn killed(p: *mut c_void) -> c_int;
-    fn setkilled(p: *mut c_void);
-    fn kexit(status: c_int) -> !;
-    fn syscall();
-    fn wakeup(chan: *mut c_void);
-    fn plic_claim() -> c_int;
-    fn plic_complete(irq: c_int);
-    fn virtio_disk_intr();
-}
-
-// `yield` is a Rust keyword; give the C symbol a usable Rust name.
-extern "C" {
-    #[link_name = "yield"]
-    fn yield_c();
 }
 
 #[inline(always)]
@@ -197,12 +148,12 @@ pub unsafe extern "C" fn trapinithart() {
 #[no_mangle]
 pub unsafe extern "C" fn usertrap() -> u64 {
     if unsafe { r_sstatus() } & SSTATUS_SPP != 0 {
-        unsafe { panic(b"usertrap: not from user mode\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"usertrap: not from user mode".as_ptr()) };
     }
 
     unsafe { w_stvec(kernelvec_addr()) };
 
-    let p = unsafe { myproc() }.cast::<Proc>();
+    let p = unsafe { myproc() };
     let trapframe = unsafe { (*p).trapframe };
 
     unsafe { (*trapframe).epc = r_sepc() };
@@ -212,7 +163,7 @@ pub unsafe extern "C" fn usertrap() -> u64 {
 
     if scause == 8 {
         // System call.
-        if unsafe { killed(p.cast::<c_void>()) } != 0 {
+        if unsafe { killed(p) } != 0 {
             unsafe { kexit(-1) };
         }
 
@@ -242,25 +193,25 @@ pub unsafe extern "C" fn usertrap() -> u64 {
     } else {
         unsafe {
             printk(
-                b"usertrap(): unexpected scause 0x%lx pid=%d\n\0".as_ptr(),
+                c"usertrap(): unexpected scause 0x%lx pid=%d\n".as_ptr(),
                 scause as c_ulong,
                 (*p).pid,
             );
             printk(
-                b"            sepc=0x%lx stval=0x%lx\n\0".as_ptr(),
+                c"            sepc=0x%lx stval=0x%lx\n".as_ptr(),
                 r_sepc() as c_ulong,
                 r_stval() as c_ulong,
             );
         }
-        unsafe { setkilled(p.cast::<c_void>()) };
+        unsafe { setkilled(p) };
     }
 
-    if unsafe { killed(p.cast::<c_void>()) } != 0 {
+    if unsafe { killed(p) } != 0 {
         unsafe { kexit(-1) };
     }
 
     if which_dev == 2 {
-        unsafe { yield_c() };
+        unsafe { yield_cpu() };
     }
 
     unsafe { prepare_return() };
@@ -270,7 +221,7 @@ pub unsafe extern "C" fn usertrap() -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn prepare_return() {
-    let p = unsafe { myproc() }.cast::<Proc>();
+    let p = unsafe { myproc() };
     let trapframe = unsafe { (*p).trapframe };
 
     unsafe { intr_off() };
@@ -304,27 +255,27 @@ pub unsafe extern "C" fn kerneltrap() {
     let scause = unsafe { r_scause() };
 
     if sstatus & SSTATUS_SPP == 0 {
-        unsafe { panic(b"kerneltrap: not from supervisor mode\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"kerneltrap: not from supervisor mode".as_ptr()) };
     }
     if unsafe { intr_get() } {
-        unsafe { panic(b"kerneltrap: interrupts enabled\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"kerneltrap: interrupts enabled".as_ptr()) };
     }
 
     which_dev = unsafe { devintr() };
     if which_dev == 0 {
         unsafe {
             printk(
-                b"scause=0x%lx sepc=0x%lx stval=0x%lx\n\0".as_ptr(),
+                c"scause=0x%lx sepc=0x%lx stval=0x%lx\n".as_ptr(),
                 scause as c_ulong,
                 r_sepc() as c_ulong,
                 r_stval() as c_ulong,
             );
-            panic(b"kerneltrap\0".as_ptr() as *const c_char);
+            panic(c"kerneltrap".as_ptr());
         }
     }
 
     if which_dev == 2 && !unsafe { myproc() }.is_null() {
-        unsafe { yield_c() };
+        unsafe { yield_cpu() };
     }
 
     unsafe {
@@ -360,7 +311,7 @@ pub unsafe extern "C" fn devintr() -> c_int {
             unsafe { virtio_disk_intr() };
         } else if irq != 0 {
             unsafe {
-                printk(b"unexpected interrupt irq=%d\n\0".as_ptr(), irq);
+                printk(c"unexpected interrupt irq=%d\n".as_ptr(), irq);
             }
         }
 

@@ -1,11 +1,12 @@
 //! Buffer cache.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::ptr;
 
 use crate::printk::panic;
 use crate::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
 use crate::spinlock::SpinLock;
+use crate::virtio_disk::virtio_disk_rw;
 
 const BSIZE: usize = 1024;
 const NBUF: usize = 30;
@@ -59,10 +60,6 @@ const _: () = assert!(core::mem::size_of::<Buf>() == 1112);
 
 static mut BCACHE: Bcache = Bcache::new();
 
-extern "C" {
-    fn virtio_disk_rw(b: *mut Buf, write: c_int);
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn binit() {
     let bc = ptr::addr_of_mut!(BCACHE);
@@ -80,7 +77,7 @@ pub unsafe extern "C" fn binit() {
         unsafe {
             (*b).next = (*head).next;
             (*b).prev = head;
-            initsleeplock(ptr::addr_of_mut!((*b).lock), b"buffer\0".as_ptr());
+            initsleeplock(ptr::addr_of_mut!((*b).lock), c"buffer".as_ptr());
             (*(*head).next).prev = b;
             (*head).next = b;
         }
@@ -121,7 +118,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
     }
 
     drop(guard);
-    unsafe { panic(b"bget: no buffers\0".as_ptr() as *const c_char) };
+    unsafe { panic(c"bget: no buffers".as_ptr()) };
 }
 
 #[no_mangle]
@@ -137,7 +134,7 @@ pub unsafe extern "C" fn bread(dev: u32, blockno: u32) -> *mut Buf {
 #[no_mangle]
 pub unsafe extern "C" fn bwrite(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
-        unsafe { panic(b"bwrite\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"bwrite".as_ptr()) };
     }
     unsafe { virtio_disk_rw(b, 1) };
 }
@@ -145,7 +142,7 @@ pub unsafe extern "C" fn bwrite(b: *mut Buf) {
 #[no_mangle]
 pub unsafe extern "C" fn brelse(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
-        unsafe { panic(b"brelse\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"brelse".as_ptr()) };
     }
 
     unsafe { releasesleep(ptr::addr_of_mut!((*b).lock)) };

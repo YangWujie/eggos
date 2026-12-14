@@ -136,7 +136,7 @@ pub unsafe extern "C" fn fsinit(dev: c_int) {
     unsafe { readsb(dev as u32, sbp) };
 
     if unsafe { (*sbp).magic } != FSMAGIC {
-        unsafe { panic(b"invalid file system\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"invalid file system".as_ptr()) };
     }
 
     unsafe { initlog(dev, sbp) };
@@ -180,7 +180,7 @@ unsafe fn balloc(dev: u32) -> u32 {
         b += BPB;
     }
 
-    unsafe { printk(b"balloc: out of blocks\n\0".as_ptr()) };
+    unsafe { printk(c"balloc: out of blocks\n".as_ptr()) };
     0
 }
 
@@ -191,7 +191,7 @@ unsafe fn bfree(dev: u32, b: u32) {
     let idx = (bi / 8) as usize;
 
     if unsafe { (*bp).data[idx] } & m == 0 {
-        unsafe { panic(b"freeing free block\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"freeing free block".as_ptr()) };
     }
 
     unsafe {
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn iinit() {
 
     while i < NINODE {
         let ip = unsafe { base.add(i) };
-        unsafe { initsleeplock(ptr::addr_of_mut!((*ip).lock), b"inode\0".as_ptr()) };
+        unsafe { initsleeplock(ptr::addr_of_mut!((*ip).lock), c"inode".as_ptr()) };
         i += 1;
     }
 }
@@ -235,7 +235,7 @@ unsafe fn iget(dev: u32, inum: u32) -> *mut Inode {
     }
 
     if empty.is_null() {
-        unsafe { panic(b"iget: no inodes\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"iget: no inodes".as_ptr()) };
     }
 
     unsafe {
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn ialloc(dev: u32, type_: i16) -> *mut Inode {
         inum += 1;
     }
 
-    unsafe { printk(b"ialloc: no inodes\n\0".as_ptr()) };
+    unsafe { printk(c"ialloc: no inodes\n".as_ptr()) };
     ptr::null_mut()
 }
 
@@ -319,7 +319,7 @@ pub unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
 #[no_mangle]
 pub unsafe extern "C" fn ilock(ip: *mut Inode) {
     if ip.is_null() || unsafe { (*ip).ref_ } < 1 {
-        unsafe { panic(b"ilock\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"ilock".as_ptr()) };
     }
 
     unsafe { acquiresleep(ptr::addr_of_mut!((*ip).lock)) };
@@ -350,7 +350,7 @@ pub unsafe extern "C" fn ilock(ip: *mut Inode) {
         }
 
         if unsafe { (*ip).type_ } == 0 {
-            unsafe { panic(b"ilock: no type\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"ilock: no type".as_ptr()) };
         }
     }
 }
@@ -361,7 +361,7 @@ pub unsafe extern "C" fn iunlock(ip: *mut Inode) {
         || unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) } == 0
         || unsafe { (*ip).ref_ } < 1
     {
-        unsafe { panic(b"iunlock\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"iunlock".as_ptr()) };
     }
 
     unsafe { releasesleep(ptr::addr_of_mut!((*ip).lock)) };
@@ -439,7 +439,7 @@ pub unsafe extern "C" fn ireclaim(dev: c_int) {
         let mut ip: *mut Inode = ptr::null_mut();
         if unsafe { (*dip).type_ } != 0 && unsafe { (*dip).nlink } == 0 {
             unsafe {
-                printk(b"ireclaim: orphaned inode %d\n\0".as_ptr(), inum);
+                printk(c"ireclaim: orphaned inode %d\n".as_ptr(), inum);
             }
             ip = unsafe { iget(dev as u32, inum) };
         }
@@ -500,7 +500,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> u32 {
         return addr;
     }
 
-    unsafe { panic(b"bmap: out of range\0".as_ptr() as *const c_char) };
+    unsafe { panic(c"bmap: out of range".as_ptr()) };
 }
 
 #[no_mangle]
@@ -674,7 +674,7 @@ pub unsafe extern "C" fn dirlookup(
     poff: *mut u32,
 ) -> *mut Inode {
     if unsafe { (*dp).type_ } != T_DIR {
-        unsafe { panic(b"dirlookup not DIR\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"dirlookup not DIR".as_ptr()) };
     }
 
     let mut off = 0u32;
@@ -690,7 +690,7 @@ pub unsafe extern "C" fn dirlookup(
             )
         } != core::mem::size_of::<Dirent>() as c_int
         {
-            unsafe { panic(b"dirlookup read\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"dirlookup read".as_ptr()) };
         }
 
         if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) } == 0 {
@@ -727,7 +727,7 @@ pub unsafe extern "C" fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32)
             )
         } != core::mem::size_of::<Dirent>() as c_int
         {
-            unsafe { panic(b"dirlink read\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"dirlink read".as_ptr()) };
         }
         if de.inum == 0 {
             break;
@@ -792,7 +792,7 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> *
     let mut ip = if unsafe { *path } == b'/' as c_char {
         unsafe { iget(ROOTDEV, ROOTINO) }
     } else {
-        unsafe { idup((*myproc()).cwd.cast::<Inode>()) }
+        unsafe { idup((*myproc()).cwd) }
     };
 
     loop {

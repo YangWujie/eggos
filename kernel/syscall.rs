@@ -36,30 +36,14 @@ const SYS_SYNC: usize = 22;
 
 type SyscallFn = unsafe extern "C" fn() -> u64;
 
-extern "C" {
-    fn sys_fork() -> u64;
-    fn sys_exit() -> u64;
-    fn sys_wait() -> u64;
-    fn sys_pipe() -> u64;
-    fn sys_read() -> u64;
-    fn sys_kill() -> u64;
-    fn sys_exec() -> u64;
-    fn sys_fstat() -> u64;
-    fn sys_chdir() -> u64;
-    fn sys_dup() -> u64;
-    fn sys_getpid() -> u64;
-    fn sys_sbrk() -> u64;
-    fn sys_pause() -> u64;
-    fn sys_uptime() -> u64;
-    fn sys_open() -> u64;
-    fn sys_write() -> u64;
-    fn sys_mknod() -> u64;
-    fn sys_unlink() -> u64;
-    fn sys_link() -> u64;
-    fn sys_mkdir() -> u64;
-    fn sys_close() -> u64;
-    fn sys_sync() -> u64;
-}
+use crate::log::sys_sync;
+use crate::sysfile::{
+    sys_chdir, sys_close, sys_dup, sys_exec, sys_fstat, sys_link, sys_mkdir, sys_mknod, sys_open,
+    sys_pipe, sys_read, sys_unlink, sys_write,
+};
+use crate::sysproc::{
+    sys_exit, sys_fork, sys_getpid, sys_kill, sys_pause, sys_sbrk, sys_uptime, sys_wait,
+};
 
 static SYSCALLS: [Option<SyscallFn>; 23] = {
     let mut table: [Option<SyscallFn>; 23] = [None; 23];
@@ -126,7 +110,7 @@ unsafe fn argraw(n: c_int) -> u64 {
         3 => unsafe { (*tf).regs[A0_INDEX + 3] },
         4 => unsafe { (*tf).regs[A0_INDEX + 4] },
         5 => unsafe { (*tf).regs[A0_INDEX + 5] },
-        _ => unsafe { panic(b"argraw\0".as_ptr() as *const c_char) },
+        _ => unsafe { panic(c"argraw".as_ptr()) },
     }
 }
 
@@ -162,7 +146,7 @@ pub unsafe extern "C" fn syscall() {
 
     unsafe {
         printk(
-            b"%d %s: unknown sys call %d\n\0".as_ptr(),
+            c"%d %s: unknown sys call %d\n".as_ptr(),
             (*p).pid,
             (*p).name.as_ptr() as *const c_char,
             num,

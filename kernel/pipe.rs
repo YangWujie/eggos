@@ -3,7 +3,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::file::{File, FD_PIPE};
+use crate::file::{filealloc, fileclose, File, FD_PIPE};
 use crate::kalloc::{kalloc, kfree};
 use crate::proc::{killed, myproc, sleep, sleep_prepare, wakeup};
 use crate::spinlock::{initlock, SpinLock};
@@ -23,11 +23,6 @@ pub struct Pipe {
 
 const _: () = assert!(core::mem::size_of::<File>() == 40);
 
-extern "C" {
-    fn filealloc() -> *mut c_void;
-    fn fileclose(f: *mut c_void);
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_int {
     unsafe {
@@ -35,16 +30,16 @@ pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_
         *f1 = ptr::null_mut();
     }
 
-    let file0 = unsafe { filealloc() }.cast::<File>();
+    let file0 = unsafe { filealloc() };
     if file0.is_null() {
         return -1;
     }
     unsafe { *f0 = file0 };
 
-    let file1 = unsafe { filealloc() }.cast::<File>();
+    let file1 = unsafe { filealloc() };
     if file1.is_null() {
         unsafe {
-            fileclose(file0.cast::<c_void>());
+            fileclose(file0);
             *f0 = ptr::null_mut();
         }
         return -1;
@@ -54,8 +49,8 @@ pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_
     let pi = unsafe { kalloc() }.cast::<Pipe>();
     if pi.is_null() {
         unsafe {
-            fileclose(file0.cast::<c_void>());
-            fileclose(file1.cast::<c_void>());
+            fileclose(file0);
+            fileclose(file1);
             *f0 = ptr::null_mut();
             *f1 = ptr::null_mut();
         }
@@ -67,7 +62,7 @@ pub unsafe extern "C" fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> c_
         (*pi).writeopen = 1;
         (*pi).nwrite = 0;
         (*pi).nread = 0;
-        initlock(ptr::addr_of_mut!((*pi).lock), b"pipe\0".as_ptr());
+        initlock(ptr::addr_of_mut!((*pi).lock), c"pipe".as_ptr());
 
         (*file0).type_ = FD_PIPE;
         (*file0).readable = 1;

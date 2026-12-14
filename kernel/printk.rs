@@ -3,6 +3,7 @@
 use core::ffi::{c_char, c_int, c_uint, c_ulong, c_ulonglong};
 use core::ptr;
 
+use crate::console::consputc;
 use crate::spinlock::SpinLock;
 
 static DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -16,10 +17,6 @@ pub static mut panicking: i32 = 0;
 pub static mut panicked: i32 = 0;
 
 static PR_LOCK: SpinLock = SpinLock::new(b"pr\0");
-
-extern "C" {
-    fn consputc(c: c_int);
-}
 
 #[inline]
 pub(crate) unsafe fn is_panicking() -> bool {
@@ -90,7 +87,8 @@ unsafe fn printptr(x: u64) {
 
 /// Print formatted output to the console.
 #[no_mangle]
-pub unsafe extern "C" fn printk(fmt: *const u8, mut ap: ...) -> i32 {
+pub unsafe extern "C" fn printk(fmt: *const c_char, mut ap: ...) -> i32 {
+    let fmt = fmt.cast::<u8>();
     let _guard = if unsafe { is_panicking() } {
         None
     } else {
@@ -182,7 +180,7 @@ pub unsafe extern "C" fn printk(fmt: *const u8, mut ap: ...) -> i32 {
             b's' => unsafe {
                 let mut s = ap.next_arg::<*const c_char>();
                 if s.is_null() {
-                    s = b"(null)\0".as_ptr() as *const c_char;
+                    s = c"(null)".as_ptr();
                 }
                 while *s != 0 {
                     consputc(*s as c_int);
@@ -207,8 +205,8 @@ pub unsafe extern "C" fn printk(fmt: *const u8, mut ap: ...) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn panic(s: *const c_char) -> ! {
     unsafe { set_panicking(1) };
-    unsafe { printk(b"panic: \0".as_ptr()) };
-    unsafe { printk(b"%s\n\0".as_ptr(), s) };
+    unsafe { printk(c"panic: ".as_ptr()) };
+    unsafe { printk(c"%s\n".as_ptr(), s) };
     unsafe { set_panicked(1) };
 
     loop {

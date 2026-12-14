@@ -1,6 +1,6 @@
 //! Sleeping locks.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
 use crate::proc::{myproc, sleep, sleep_prepare, wakeup};
@@ -29,10 +29,10 @@ impl Sleeplock {
 const _: () = assert!(core::mem::size_of::<Sleeplock>() == 48);
 
 #[no_mangle]
-pub unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const u8) {
+pub unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const c_char) {
     unsafe {
-        initlock(ptr::addr_of_mut!((*lk).lk), b"sleep lock\0".as_ptr());
-        (*lk).name = name;
+        initlock(ptr::addr_of_mut!((*lk).lk), c"sleep lock".as_ptr());
+        (*lk).name = name.cast::<u8>();
         (*lk).locked = 0;
         (*lk).pid = 0;
     }

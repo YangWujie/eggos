@@ -1,6 +1,6 @@
 //! Simple write-ahead logging for filesystem transactions.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::bio::{bpin, bread, brelse, bunpin, bwrite, Buf};
@@ -98,7 +98,7 @@ unsafe fn install_trans(recovering: c_int) {
         if recovering != 0 {
             unsafe {
                 printk(
-                    b"recovering tail %d dst %d\n\0".as_ptr(),
+                    c"recovering tail %d dst %d\n".as_ptr(),
                     tail,
                     *log.lh.block.get_unchecked(tail as usize),
                 );
@@ -135,8 +135,9 @@ unsafe fn read_head() {
     log.lh.n = unsafe { (*lh).n };
     let mut i = 0 as c_int;
     while i < log.lh.n {
-        *log.lh.block.get_unchecked_mut(i as usize) =
-            unsafe { *(*lh).block.get_unchecked(i as usize) };
+        unsafe {
+            *log.lh.block.get_unchecked_mut(i as usize) = *(*lh).block.get_unchecked(i as usize);
+        }
         i += 1;
     }
 
@@ -173,7 +174,7 @@ unsafe fn recover_from_log() {
 #[no_mangle]
 pub unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
     if core::mem::size_of::<Logheader>() >= BSIZE {
-        unsafe { panic(b"initlog: too big logheader\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"initlog: too big logheader".as_ptr()) };
     }
 
     let log = unsafe { &mut *log_ptr() };
@@ -215,7 +216,7 @@ pub unsafe extern "C" fn end_op() {
 
     log.outstanding -= 1;
     if log.committing != 0 {
-        unsafe { panic(b"log.committing\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"log.committing".as_ptr()) };
     }
 
     if log.outstanding == 0 {
@@ -278,22 +279,24 @@ pub unsafe extern "C" fn log_write(b: *mut Buf) {
     let guard = log.lock.lock();
 
     if log.lh.n >= LOGBLOCKS as c_int {
-        unsafe { panic(b"too big a transaction\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"too big a transaction".as_ptr()) };
     }
     if log.outstanding < 1 {
-        unsafe { panic(b"log_write outside of trans\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"log_write outside of trans".as_ptr()) };
     }
 
     let blockno = unsafe { (*b).blockno };
     let mut i = 0 as c_int;
     while i < log.lh.n {
-        if *log.lh.block.get_unchecked(i as usize) == blockno as c_int {
+        if unsafe { *log.lh.block.get_unchecked(i as usize) } == blockno as c_int {
             break;
         }
         i += 1;
     }
 
-    *log.lh.block.get_unchecked_mut(i as usize) = blockno as c_int;
+    unsafe {
+        *log.lh.block.get_unchecked_mut(i as usize) = blockno as c_int;
+    }
     if i == log.lh.n {
         unsafe { bpin(b) };
         log.lh.n += 1;
@@ -309,7 +312,10 @@ pub unsafe extern "C" fn sys_sync() -> u64 {
 
     if log.committing != 0 || log.outstanding > 0 {
         let target = log.ncommit + 1;
-        while log.ncommit < target {
+        loop {
+            if log.ncommit >= target {
+                break;
+            }
             unsafe { sleep_prepare(log_chan()) };
             drop(guard);
             unsafe { sleep() };

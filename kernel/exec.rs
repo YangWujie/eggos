@@ -1,8 +1,10 @@
 //! ELF executable loading and `exec`.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::fs::{ilock, iunlockput, namei, readi, Inode};
+use crate::log::{begin_op, end_op};
 use crate::printk::panic;
 use crate::proc::{myproc, proc_freepagetable, proc_pagetable};
 use crate::string::{c_str_len_raw, copy_cstr_raw};
@@ -56,15 +58,6 @@ struct Proghdr {
 const _: () = assert!(core::mem::size_of::<Elfhdr>() == 64);
 const _: () = assert!(core::mem::size_of::<Proghdr>() == 56);
 
-extern "C" {
-    fn begin_op();
-    fn end_op();
-    fn namei(path: *const c_char) -> *mut c_void;
-    fn ilock(ip: *mut c_void);
-    fn iunlockput(ip: *mut c_void);
-    fn readi(ip: *mut c_void, user_dst: c_int, dst: u64, off: u32, n: u32) -> c_int;
-}
-
 #[inline]
 fn pg_round_up(x: u64) -> u64 {
     (x + PGSIZE - 1) & !(PGSIZE - 1)
@@ -82,12 +75,12 @@ pub unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {
     perm as c_int
 }
 
-unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut c_void, offset: u32, sz: u32) -> c_int {
+unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz: u32) -> c_int {
     let mut i = 0u32;
     while i < sz {
         let pa = unsafe { walkaddr(pagetable, va + i as u64) };
         if pa == 0 {
-            unsafe { panic(b"loadseg: address should exist\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"loadseg: address should exist".as_ptr()) };
         }
 
         let n = if sz - i < PGSIZE as u32 {
@@ -107,7 +100,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut c_void, offset: u32, sz
 
 #[no_mangle]
 pub unsafe extern "C" fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int {
-    let mut ip: *mut c_void;
+    let mut ip: *mut Inode;
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
 

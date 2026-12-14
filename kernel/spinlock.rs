@@ -4,24 +4,15 @@
 //! code can keep using `struct spinlock`, `acquire`, `release`, and friends.
 
 use core::arch::asm;
+use core::ffi::c_char;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-const SSTATUS_SIE: u64 = 1 << 1;
+use crate::printk::panic;
+use crate::proc::{mycpu, Cpu};
 
-/// Matches the xv6 `struct cpu` layout.
-///
-/// The context array is only present to preserve the C layout; this module
-/// only reads `noff` and `intena`.
-#[repr(C)]
-#[allow(dead_code)]
-struct Cpu {
-    proc: *mut u8,
-    context: [u64; 14],
-    noff: i32,
-    intena: i32,
-}
+const SSTATUS_SIE: u64 = 1 << 1;
 
 /// Matches the xv6 `struct spinlock` layout.
 #[repr(C)]
@@ -34,7 +25,6 @@ pub struct SpinLock {
 
 const _: () = assert!(core::mem::size_of::<SpinLock>() == 24);
 const _: () = assert!(core::mem::align_of::<SpinLock>() == 8);
-const _: () = assert!(core::mem::size_of::<Cpu>() == 128);
 
 // SAFETY: `SpinLock` is only mutated through its atomic field or while held;
 // the raw pointers are immutable metadata after initialization.
@@ -73,13 +63,6 @@ impl Drop for SpinGuard<'_> {
     }
 }
 
-extern "C" {
-    fn mycpu() -> *mut Cpu;
-
-    #[link_name = "panic"]
-    fn c_panic(msg: *const u8) -> !;
-}
-
 #[inline(always)]
 unsafe fn rc_sstatus(mask: u64) -> u64 {
     let old: u64;
@@ -105,9 +88,9 @@ unsafe fn intr_on() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const u8) {
+pub unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char) {
     let lk = unsafe { &mut *lk };
-    lk.name = name;
+    lk.name = name.cast::<u8>();
     lk.locked.store(0, Ordering::Relaxed);
     lk.cpu = ptr::null_mut();
 }
@@ -118,7 +101,7 @@ pub unsafe extern "C" fn acquire(lk: *mut SpinLock) {
     unsafe { push_off() };
 
     if unsafe { holding(lk) } != 0 {
-        unsafe { c_panic(b"acquire\0".as_ptr()) };
+        unsafe { panic(c"acquire".as_ptr()) };
     }
 
     let lk_ref = unsafe { &*lk };
@@ -133,7 +116,7 @@ pub unsafe extern "C" fn acquire(lk: *mut SpinLock) {
 #[no_mangle]
 pub unsafe extern "C" fn release(lk: *mut SpinLock) {
     if unsafe { holding(lk) } == 0 {
-        unsafe { c_panic(b"release\0".as_ptr()) };
+        unsafe { panic(c"release".as_ptr()) };
     }
 
     unsafe { (*lk).cpu = ptr::null_mut() };
@@ -169,10 +152,10 @@ pub unsafe extern "C" fn pop_off() {
     let cpu = unsafe { &mut *mycpu() };
 
     if unsafe { intr_get() } {
-        unsafe { c_panic(b"pop_off - interruptible\0".as_ptr()) };
+        unsafe { panic(c"pop_off - interruptible".as_ptr()) };
     }
     if cpu.noff < 1 {
-        unsafe { c_panic(b"pop_off\0".as_ptr()) };
+        unsafe { panic(c"pop_off".as_ptr()) };
     }
 
     cpu.noff -= 1;

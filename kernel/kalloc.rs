@@ -2,7 +2,7 @@
 //!
 //! Allocates and frees whole 4096-byte physical pages using a free list.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
 use crate::printk::panic;
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn kfree(pa: *mut c_void) {
     let addr = pa as usize;
 
     if addr % PGSIZE != 0 || addr < end_addr() || addr >= PHYSTOP {
-        unsafe { panic(b"kfree\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"kfree".as_ptr()) };
     }
 
     // Fill with junk to catch dangling references.

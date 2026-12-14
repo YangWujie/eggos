@@ -1,8 +1,10 @@
 //! File descriptor table and file operations.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::fs::{ilock, iput, iunlock, readi, stati, writei, Inode};
+use crate::log::{begin_op, end_op};
 use crate::pipe::{pipeclose, piperead, pipewrite, Pipe};
 use crate::printk::panic;
 use crate::proc::myproc;
@@ -42,7 +44,7 @@ pub struct File {
     pub(crate) readable: c_char,
     pub(crate) writable: c_char,
     pub(crate) pipe: *mut Pipe,
-    pub(crate) ip: *mut c_void,
+    pub(crate) ip: *mut Inode,
     pub(crate) off: u32,
     pub(crate) major: i16,
 }
@@ -78,17 +80,6 @@ const _: () = assert!(core::mem::size_of::<Stat>() == 24);
 static FTABLE_LOCK: SpinLock = SpinLock::new(b"ftable\0");
 static mut FILES: [File; NFILE] = [File::new(); NFILE];
 
-extern "C" {
-    fn ilock(ip: *mut c_void);
-    fn iunlock(ip: *mut c_void);
-    fn stati(ip: *mut c_void, st: *mut Stat);
-    fn readi(ip: *mut c_void, user_dst: c_int, dst: u64, off: u32, n: u32) -> c_int;
-    fn writei(ip: *mut c_void, user_src: c_int, src: u64, off: u32, n: u32) -> c_int;
-    fn begin_op();
-    fn end_op();
-    fn iput(ip: *mut c_void);
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn fileinit() {
     // FTABLE_LOCK is statically initialized.
@@ -116,7 +107,7 @@ pub unsafe extern "C" fn filealloc() -> *mut File {
 pub unsafe extern "C" fn filedup(f: *mut File) -> *mut File {
     let _guard = FTABLE_LOCK.lock();
     if unsafe { (*f).ref_ } < 1 {
-        unsafe { panic(b"filedup\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"filedup".as_ptr()) };
     }
     unsafe { (*f).ref_ += 1 };
     f
@@ -127,7 +118,7 @@ pub unsafe extern "C" fn fileclose(f: *mut File) {
     let guard = FTABLE_LOCK.lock();
 
     if unsafe { (*f).ref_ } < 1 {
-        unsafe { panic(b"fileclose\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"fileclose".as_ptr()) };
     }
 
     unsafe { (*f).ref_ -= 1 };
@@ -212,7 +203,7 @@ pub unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c_int {
             iunlock((*f).ip);
             r
         },
-        _ => unsafe { panic(b"fileread\0".as_ptr() as *const c_char) },
+        _ => unsafe { panic(c"fileread".as_ptr()) },
     }
 }
 
@@ -271,6 +262,6 @@ pub unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> c_int {
                 -1
             }
         }
-        _ => unsafe { panic(b"filewrite\0".as_ptr() as *const c_char) },
+        _ => unsafe { panic(c"filewrite".as_ptr()) },
     }
 }

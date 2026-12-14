@@ -6,6 +6,10 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::file::{devsw, Devsw};
+use crate::proc::{
+    either_copyin, either_copyout, killed, myproc, procdump, sleep, sleep_prepare, wakeup,
+};
 use crate::spinlock::SpinLock;
 use crate::uart::{uartinit, uartputc_sync, uartwrite};
 
@@ -17,7 +21,6 @@ const CTRL_H: c_int = b'H' as c_int - b'@' as c_int;
 const CTRL_P: c_int = b'P' as c_int - b'@' as c_int;
 const CTRL_U: c_int = b'U' as c_int - b'@' as c_int;
 
-const NDEV: usize = 10;
 const CONSOLE: usize = 1;
 
 struct Console {
@@ -35,25 +38,6 @@ static mut CONS: Console = Console {
     w: 0,
     e: 0,
 };
-
-#[repr(C)]
-struct Devsw {
-    read: Option<unsafe extern "C" fn(c_int, u64, c_int) -> c_int>,
-    write: Option<unsafe extern "C" fn(c_int, u64, c_int) -> c_int>,
-}
-
-extern "C" {
-    static mut devsw: [Devsw; NDEV];
-
-    fn either_copyin(dst: *mut c_void, user_src: c_int, src: u64, len: u64) -> c_int;
-    fn either_copyout(user_dst: c_int, dst: u64, src: *mut c_void, len: u64) -> c_int;
-    fn killed(p: *mut c_void) -> c_int;
-    fn myproc() -> *mut c_void;
-    fn sleep_prepare(chan: *mut c_void);
-    fn sleep();
-    fn wakeup(chan: *mut c_void);
-    fn procdump();
-}
 
 #[inline]
 fn cons() -> *mut Console {

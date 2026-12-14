@@ -1,7 +1,7 @@
 //! Driver for qemu's virtio MMIO disk device.
 
 use core::arch::asm;
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::bio::Buf;
@@ -170,10 +170,10 @@ unsafe fn alloc_desc() -> c_int {
 unsafe fn free_desc(i: usize) {
     let d = disk();
     if i >= NUM {
-        unsafe { panic(b"free_desc 1\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"free_desc 1".as_ptr()) };
     }
     if unsafe { *(*d).free.get_unchecked(i) } != 0 {
-        unsafe { panic(b"free_desc 2\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"free_desc 2".as_ptr()) };
     }
 
     let desc = unsafe { (*d).desc.add(i) };
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn virtio_disk_init() {
         || unsafe { read_reg(VIRTIO_MMIO_DEVICE_ID) } != 2
         || unsafe { read_reg(VIRTIO_MMIO_VENDOR_ID) } != 0x554d_4551
     {
-        unsafe { panic(b"could not find virtio disk\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"could not find virtio disk".as_ptr()) };
     }
 
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
@@ -256,27 +256,27 @@ pub unsafe extern "C" fn virtio_disk_init() {
 
     status = unsafe { read_reg(VIRTIO_MMIO_STATUS) };
     if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 {
-        unsafe { panic(b"virtio disk FEATURES_OK unset\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"virtio disk FEATURES_OK unset".as_ptr()) };
     }
 
     unsafe { write_reg(VIRTIO_MMIO_QUEUE_SEL, 0) };
     if unsafe { read_reg(VIRTIO_MMIO_QUEUE_READY) } != 0 {
-        unsafe { panic(b"virtio disk should not be ready\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"virtio disk should not be ready".as_ptr()) };
     }
 
     let max = unsafe { read_reg(VIRTIO_MMIO_QUEUE_NUM_MAX) };
     if max == 0 {
-        unsafe { panic(b"virtio disk has no queue 0\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"virtio disk has no queue 0".as_ptr()) };
     }
     if max < NUM as u32 {
-        unsafe { panic(b"virtio disk max queue too short\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"virtio disk max queue too short".as_ptr()) };
     }
 
     let desc = unsafe { kalloc() }.cast::<VirtqDesc>();
     let avail = unsafe { kalloc() }.cast::<VirtqAvail>();
     let used = unsafe { kalloc() }.cast::<VirtqUsed>();
     if desc.is_null() || avail.is_null() || used.is_null() {
-        unsafe { panic(b"virtio disk kalloc\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
     }
     unsafe {
         fill_raw(desc.cast::<u8>(), 0, 4096);
@@ -367,7 +367,10 @@ pub unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         io_fence();
         write_reg(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
-        while (*b).disk == 1 {
+        loop {
+            if ptr::read_volatile(ptr::addr_of!((*b).disk)) != 1 {
+                break;
+            }
             sleep_prepare(b.cast::<c_void>());
             drop(guard);
             sleep();
@@ -398,7 +401,7 @@ pub unsafe extern "C" fn virtio_disk_intr() {
             let info = (*d).info.get_unchecked(id);
 
             if (*info).status != 0 {
-                panic(b"virtio_disk_intr status\0".as_ptr() as *const c_char);
+                panic(c"virtio_disk_intr status".as_ptr());
             }
 
             let b = (*info).b;

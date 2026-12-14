@@ -2,6 +2,8 @@
 
 use core::arch::asm;
 
+use crate::kernel_main::main;
+
 const NCPU: usize = 8;
 
 const MSTATUS_MPP_MASK: u64 = 3 << 11;
@@ -21,10 +23,6 @@ struct Stack([u8; 4096 * NCPU]);
 
 #[export_name = "stack0"]
 static mut STACK0: Stack = Stack([0; 4096 * NCPU]);
-
-extern "C" {
-    fn main();
-}
 
 #[inline(always)]
 unsafe fn r_mhartid() -> u64 {

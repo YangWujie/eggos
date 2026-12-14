@@ -45,7 +45,7 @@ unsafe fn argfd(n: c_int, pfd: *mut c_int, pf: *mut *mut File) -> c_int {
         return -1;
     }
 
-    let f = unsafe { *(*myproc()).ofile.get_unchecked(fd as usize) }.cast::<File>();
+    let f = unsafe { *(*myproc()).ofile.get_unchecked(fd as usize) };
     if f.is_null() {
         return -1;
     }
@@ -65,7 +65,7 @@ unsafe fn fdalloc(f: *mut File) -> c_int {
 
     while fd < NOFILE {
         if unsafe { *(*p).ofile.get_unchecked(fd) }.is_null() {
-            unsafe { *(*p).ofile.get_unchecked_mut(fd) = f.cast::<c_void>() };
+            unsafe { *(*p).ofile.get_unchecked_mut(fd) = f };
             return fd as c_int;
         }
         fd += 1;
@@ -183,7 +183,7 @@ pub unsafe extern "C" fn sys_link() -> u64 {
     }
 
     unsafe { ilock(ip) };
-    if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } >= NLINK_MAX {
+    if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
         unsafe {
             iunlockput(ip);
             end_op();
@@ -241,7 +241,7 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
             )
         } != core::mem::size_of::<Dirent>() as c_int
         {
-            unsafe { panic(b"isdirempty: readi\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"isdirempty: readi".as_ptr()) };
         }
         if de.inum != 0 {
             return 0;
@@ -275,18 +275,8 @@ pub unsafe extern "C" fn sys_unlink() -> u64 {
 
     unsafe { ilock(dp) };
 
-    if unsafe {
-        namecmp(
-            name.as_ptr().cast::<c_char>(),
-            b".\0".as_ptr().cast::<c_char>(),
-        )
-    } == 0
-        || unsafe {
-            namecmp(
-                name.as_ptr().cast::<c_char>(),
-                b"..\0".as_ptr().cast::<c_char>(),
-            )
-        } == 0
+    if unsafe { namecmp(name.as_ptr().cast::<c_char>(), c".".as_ptr()) } == 0
+        || unsafe { namecmp(name.as_ptr().cast::<c_char>(), c"..".as_ptr()) } == 0
     {
         unsafe {
             iunlockput(dp);
@@ -307,7 +297,7 @@ pub unsafe extern "C" fn sys_unlink() -> u64 {
 
     unsafe { ilock(ip) };
     if unsafe { (*ip).nlink } < 1 {
-        unsafe { panic(b"unlink: nlink < 1\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"unlink: nlink < 1".as_ptr()) };
     }
     if unsafe { (*ip).type_ } == T_DIR && unsafe { isdirempty_inode(ip) } == 0 {
         unsafe {
@@ -328,7 +318,7 @@ pub unsafe extern "C" fn sys_unlink() -> u64 {
         )
     } != core::mem::size_of::<Dirent>() as c_int
     {
-        unsafe { panic(b"unlink: writei\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"unlink: writei".as_ptr()) };
     }
 
     if unsafe { (*ip).type_ } == T_DIR {
@@ -370,7 +360,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         unsafe { iunlockput(dp) };
         return ptr::null_mut();
     }
-    if type_ == T_DIR && unsafe { (*dp).nlink } >= NLINK_MAX {
+    if type_ == T_DIR && unsafe { (*dp).nlink } == NLINK_MAX {
         unsafe { iunlockput(dp) };
         return ptr::null_mut();
     }
@@ -403,8 +393,8 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
     }
 
     if type_ == T_DIR {
-        if unsafe { dirlink(ip, b".\0".as_ptr().cast::<c_char>(), (*ip).inum) } < 0
-            || unsafe { dirlink(ip, b"..\0".as_ptr().cast::<c_char>(), (*dp).inum) } < 0
+        if unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) } < 0
+            || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) } < 0
         {
             return unsafe { create_fail(ip, dp) };
         }
@@ -498,7 +488,7 @@ pub unsafe extern "C" fn sys_open() -> u64 {
             (*f).type_ = FD_INODE;
             (*f).off = 0;
         }
-        (*f).ip = ip.cast::<c_void>();
+        (*f).ip = ip;
         (*f).readable = (omode & O_WRONLY == 0) as c_char;
         (*f).writable = (omode & O_WRONLY != 0 || omode & O_RDWR != 0) as c_char;
 
@@ -601,9 +591,9 @@ pub unsafe extern "C" fn sys_chdir() -> u64 {
 
     unsafe {
         iunlock(ip);
-        iput((*p).cwd.cast::<Inode>());
+        iput((*p).cwd);
         end_op();
-        (*p).cwd = ip.cast::<c_void>();
+        (*p).cwd = ip;
     }
     0
 }

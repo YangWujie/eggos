@@ -22,9 +22,9 @@ pub unsafe extern "C" fn main() -> ! {
         unsafe {
             consoleinit();
             printkinit();
-            printk(b"\n\0".as_ptr());
-            printk(b"xv6 kernel is booting\n\0".as_ptr());
-            printk(b"\n\0".as_ptr());
+            printk(c"\n".as_ptr());
+            printk(c"xv6 kernel is booting\n".as_ptr());
+            printk(c"\n".as_ptr());
 
             kinit();
             kvminit();
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn main() -> ! {
         }
 
         unsafe {
-            printk(b"hart %d starting\n\0".as_ptr(), cpuid());
+            printk(c"hart %d starting\n".as_ptr(), cpuid());
             kvminithart();
             trapinithart();
             plicinithart();

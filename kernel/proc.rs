@@ -5,7 +5,11 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::exec::kexec;
+use crate::file::{fileclose, filedup, File};
+use crate::fs::{fsinit, idup, iput, namei, Inode};
 use crate::kalloc::{kalloc, kfree};
+use crate::log::{begin_op, end_op};
 use crate::printk::{panic, printk};
 use crate::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 use crate::string::{copy_cstr_raw, copy_raw};
@@ -100,8 +104,8 @@ pub struct Proc {
     pub(crate) pagetable: *mut u64,
     pub(crate) trapframe: *mut Trapframe,
     pub(crate) context: Context,
-    pub(crate) ofile: [*mut c_void; NOFILE],
-    pub(crate) cwd: *mut c_void,
+    pub(crate) ofile: [*mut File; NOFILE],
+    pub(crate) cwd: *mut Inode,
     pub(crate) name: [u8; 16],
 }
 
@@ -132,8 +136,8 @@ impl Proc {
 pub struct Cpu {
     proc: *mut Proc,
     context: Context,
-    noff: c_int,
-    intena: c_int,
+    pub(crate) noff: c_int,
+    pub(crate) intena: c_int,
 }
 
 impl Cpu {
@@ -163,16 +167,6 @@ static FIRST_FORKRET: AtomicBool = AtomicBool::new(true);
 
 extern "C" {
     fn swtch(old: *mut Context, new: *const Context);
-
-    fn namei(path: *const c_char) -> *mut c_void;
-    fn filedup(f: *mut c_void) -> *mut c_void;
-    fn fileclose(f: *mut c_void);
-    fn idup(ip: *mut c_void) -> *mut c_void;
-    fn iput(ip: *mut c_void);
-    fn begin_op();
-    fn end_op();
-    fn fsinit(dev: c_int);
-    fn kexec(path: *const c_char, argv: *const *const c_char) -> c_int;
 
     static trampoline: u8;
     static userret: u8;
@@ -233,7 +227,7 @@ pub unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
     while i < NPROC {
         let pa = unsafe { kalloc() }.cast::<u8>();
         if pa.is_null() {
-            unsafe { panic(b"kalloc\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"kalloc".as_ptr()) };
         }
         let va = kstack(i);
         unsafe {
@@ -416,7 +410,7 @@ pub unsafe extern "C" fn userinit() {
     unsafe { INITPROC = p };
 
     unsafe {
-        (*p).cwd = namei(b"/\0".as_ptr() as *const c_char);
+        (*p).cwd = namei(c"/".as_ptr());
         (*p).state = RUNNABLE;
         unlock_proc(p);
     }
@@ -520,7 +514,7 @@ pub unsafe extern "C" fn kexit(status: c_int) -> ! {
     let p = unsafe { myproc() };
 
     if p == unsafe { INITPROC } {
-        unsafe { panic(b"init exiting\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"init exiting".as_ptr()) };
     }
 
     let mut fd = 0usize;
@@ -553,7 +547,7 @@ pub unsafe extern "C" fn kexit(status: c_int) -> ! {
     drop(wait_guard);
 
     unsafe { sched() };
-    unsafe { panic(b"zombie exit\0".as_ptr() as *const c_char) };
+    unsafe { panic(c"zombie exit".as_ptr()) };
 }
 
 #[no_mangle]
@@ -661,16 +655,16 @@ pub unsafe extern "C" fn sched() {
     let p = unsafe { myproc() };
 
     if unsafe { holding_proc(p) } == 0 {
-        unsafe { panic(b"sched p->lock\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"sched p->lock".as_ptr()) };
     }
     if unsafe { (*mycpu()).noff } != 1 {
-        unsafe { panic(b"sched locks\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"sched locks".as_ptr()) };
     }
     if unsafe { (*p).state } == RUNNING {
-        unsafe { panic(b"sched RUNNING\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"sched RUNNING".as_ptr()) };
     }
     if unsafe { intr_get() } {
-        unsafe { panic(b"sched interruptible\0".as_ptr() as *const c_char) };
+        unsafe { panic(c"sched interruptible".as_ptr()) };
     }
 
     let intena = unsafe { (*mycpu()).intena };
@@ -704,12 +698,12 @@ pub unsafe extern "C" fn forkret() {
     if FIRST_FORKRET.swap(false, Ordering::Relaxed) {
         unsafe { fsinit(ROOTDEV) };
 
-        let init = b"/init\0";
-        let argv = [init.as_ptr() as *const c_char, ptr::null()];
-        let argc = unsafe { kexec(init.as_ptr() as *const c_char, argv.as_ptr()) };
+        let init = c"/init";
+        let argv = [init.as_ptr(), ptr::null()];
+        let argc = unsafe { kexec(init.as_ptr(), argv.as_ptr()) };
         unsafe { (*(*p).trapframe).regs[A0_INDEX] = argc as u64 };
         if argc == -1 {
-            unsafe { panic(b"exec\0".as_ptr() as *const c_char) };
+            unsafe { panic(c"exec".as_ptr()) };
         }
     }
 
@@ -730,7 +724,7 @@ pub unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
     unsafe {
         lock_proc(p);
         if chan.is_null() {
-            panic(b"sleep_prepare: zero chan\0".as_ptr() as *const c_char);
+            panic(c"sleep_prepare: zero chan".as_ptr());
         }
         (*p).chan = chan;
         unlock_proc(p);
@@ -862,7 +856,7 @@ pub unsafe extern "C" fn procdump() {
         b"zombie\0",
     ];
 
-    unsafe { printk(b"\n\0".as_ptr()) };
+    unsafe { printk(c"\n".as_ptr()) };
 
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
@@ -878,17 +872,17 @@ pub unsafe extern "C" fn procdump() {
         let s = if state >= 0 && (state as usize) < STATES.len() {
             STATES[state as usize].as_ptr() as *const c_char
         } else {
-            b"???\0".as_ptr() as *const c_char
+            c"???".as_ptr()
         };
 
         unsafe {
             printk(
-                b"%d %s %s\0".as_ptr(),
+                c"%d %s %s".as_ptr(),
                 (*p).pid,
                 s,
                 (*p).name.as_ptr() as *const c_char,
             );
-            printk(b"\n\0".as_ptr());
+            printk(c"\n".as_ptr());
         }
 
         i += 1;
