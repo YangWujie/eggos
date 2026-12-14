@@ -233,11 +233,11 @@ fn copyinstr3(s: &str) {
     let _ = s;
     sys::sbrk(8192);
     let mut top = sys::sbrk(0) as usize;
-    if (top % PGSIZE) != 0 {
+    if !top.is_multiple_of(PGSIZE) {
         sys::sbrk((PGSIZE - (top % PGSIZE)) as i32);
     }
     top = sys::sbrk(0) as usize;
-    if top % PGSIZE != 0 {
+    if !top.is_multiple_of(PGSIZE) {
         println!("oops");
         sys::exit(1);
     }
@@ -882,7 +882,7 @@ fn pipe1(s: &str) {
                 i += 1;
             }
             total += n;
-            cc = cc * 2;
+            cc *= 2;
             if cc > BUFSZ as i32 {
                 cc = BUFSZ as i32;
             }
@@ -961,7 +961,9 @@ fn preempt(s: &str) {
         sys::exit(1);
     }
     if pid1 == 0 {
-        loop {}
+        loop {
+            core::hint::spin_loop();
+        }
     }
 
     let pid2 = sys::fork();
@@ -970,7 +972,9 @@ fn preempt(s: &str) {
         sys::exit(1);
     }
     if pid2 == 0 {
-        loop {}
+        loop {
+            core::hint::spin_loop();
+        }
     }
 
     sys::pipe(&mut pfds);
@@ -985,7 +989,9 @@ fn preempt(s: &str) {
             print!("{}: preempt write error", s);
         }
         sys::close(pfds[1]);
-        loop {}
+        loop {
+            core::hint::spin_loop();
+        }
     }
 
     sys::close(pfds[1]);
@@ -1173,10 +1179,7 @@ fn mem(s: &str) {
     if pid == 0 {
         // Store the linked list of blocks inside the allocated blocks themselves.
         let mut m1: Option<NonNull<u8>> = None;
-        loop {
-            let Some(m2) = (unsafe { malloc_raw(10001) }) else {
-                break;
-            };
+        while let Some(m2) = unsafe { malloc_raw(10001) } {
             unsafe {
                 *(m2.as_ptr() as *mut Option<NonNull<u8>>) = m1;
             }
@@ -1250,11 +1253,11 @@ fn sharedfd(s: &str) {
         if n <= 0 {
             break;
         }
-        for i in 0..b.len() {
-            if b[i] == b'c' {
+        for &byte in &b {
+            if byte == b'c' {
                 nc += 1;
             }
-            if b[i] == b'p' {
+            if byte == b'p' {
                 np += 1;
             }
         }
@@ -1277,8 +1280,7 @@ fn fourfiles(s: &str) {
     const SZ: usize = 500;
     let names = ["f0", "f1", "f2", "f3"];
 
-    for pi in 0..NCHILD {
-        let fname = names[pi];
+    for (pi, &fname) in names.iter().enumerate() {
         sys::unlink(fname);
 
         let pid = sys::fork();
@@ -1314,8 +1316,7 @@ fn fourfiles(s: &str) {
         }
     }
 
-    for i in 0..NCHILD {
-        let fname = names[i];
+    for (i, &fname) in names.iter().enumerate() {
         let fd = sys::open(fname, 0);
         let mut total: i32 = 0;
         loop {
@@ -1397,7 +1398,7 @@ fn createdelete(s: &str) {
                     sys::cstr_to_string(name.as_ptr())
                 });
                 sys::exit(1);
-            } else if (i >= 1 && i < N / 2) && fd >= 0 {
+            } else if (1..N / 2).contains(&i) && fd >= 0 {
                 println!("{}: oops createdelete {} did exist", s, unsafe {
                     sys::cstr_to_string(name.as_ptr())
                 });
@@ -1538,9 +1539,7 @@ fn concreate(s: &str) {
         file[1] = b'0' + (i as u8);
         unsafe { sys::unlink_raw(file.as_ptr()) };
         let pid = sys::fork();
-        if pid != 0 && (i % 3) == 1 {
-            unsafe { sys::link_raw(cstr("C0").as_ptr(), file.as_ptr()) };
-        } else if pid == 0 && (i % 5) == 1 {
+        if (pid != 0 && (i % 3) == 1) || (pid == 0 && (i % 5) == 1) {
             unsafe { sys::link_raw(cstr("C0").as_ptr(), file.as_ptr()) };
         } else {
             let fd = unsafe { sys::open_raw(file.as_ptr(), O_CREATE | O_RDWR) };
@@ -1648,7 +1647,7 @@ fn linkunlink(s: &str) {
     let mut x: u32 = if pid != 0 { 1 } else { 97 };
     for _ in 0..100 {
         x = x.wrapping_mul(1103515245).wrapping_add(12345);
-        if (x % 3) == 0 {
+        if x.is_multiple_of(3) {
             sys::close(sys::open("x", O_RDWR | O_CREATE));
         } else if (x % 3) == 1 {
             sys::link("cat", "x");
@@ -2336,9 +2335,9 @@ fn sbrkfail(s: &str) {
         println!("{}: pipe() failed", s);
         sys::exit(1);
     }
-    for i in 0..pids.len() {
-        pids[i] = sys::fork();
-        if pids[i] == 0 {
+    for pid in &mut pids {
+        *pid = sys::fork();
+        if *pid == 0 {
             // allocate a lot of memory
             let want = BIG.wrapping_sub(sys::sbrk(0) as usize);
             let r = sys::sbrk(want as i32);
@@ -2352,7 +2351,7 @@ fn sbrkfail(s: &str) {
                 sys::pause(1000);
             }
         }
-        if pids[i] != -1 {
+        if *pid != -1 {
             unsafe { sys::sys_read(fds[0], &mut scratch, 1) };
             if scratch == b'0' {
                 failed = 1;
@@ -2366,11 +2365,11 @@ fn sbrkfail(s: &str) {
     // if those failed allocations freed up the pages they did allocate,
     // we'll be able to allocate here
     let c = sys::sbrk(PGSIZE as i32);
-    for i in 0..pids.len() {
-        if pids[i] == -1 {
+    for &pid in &pids {
+        if pid == -1 {
             continue;
         }
-        sys::kill(pids[i]);
+        sys::kill(pid);
         sys::wait(None);
     }
     if sbrk_error(c) {
@@ -2628,7 +2627,7 @@ fn nowrite(s: &str) {
 // call arguments) resulted in a kernel page faults.
 fn pgbug(_s: &str) {
     let argv = [ptr::null::<u8>()];
-    let big = 0xeaeb0b5b00002f5e as usize;
+    let big = 0xeaeb0b5b00002f5e_usize;
     unsafe { sys::exec_raw(big as *const u8, argv.as_ptr()) };
     unsafe { sys::pipe_raw(big as *mut i32) };
 
@@ -2697,7 +2696,7 @@ fn sbrkbugs(_s: &str) {
 // still copyin() from addresses in the last page?
 fn sbrklast(_s: &str) {
     let mut top = sys::sbrk(0) as usize;
-    if (top % PGSIZE) != 0 {
+    if !top.is_multiple_of(PGSIZE) {
         sys::sbrk((PGSIZE - (top % PGSIZE)) as i32);
     }
     sys::sbrk(PGSIZE as i32);
@@ -2726,7 +2725,7 @@ fn sbrklast(_s: &str) {
 // negative arguments?
 fn sbrk8000(_s: &str) {
     sys::sbrk(0x80000004u32 as i32);
-    let top = sys::sbrk(0) as *mut u8;
+    let top = sys::sbrk(0);
     unsafe {
         let v = ptr::read_volatile(top.sub(1));
         ptr::write_volatile(top.sub(1), v.wrapping_add(1));
@@ -2879,7 +2878,7 @@ fn lazy_copyinstr(s: &str) {
     sys::sbrk((PGSIZE - (p as usize % PGSIZE)) as i32);
 
     p = sys::sbrk(0);
-    if p as usize % PGSIZE != 0 {
+    if !(p as usize).is_multiple_of(PGSIZE) {
         println!("{}: sbrk did not align", s);
         sys::exit(1);
     }
@@ -2999,7 +2998,7 @@ fn partial_write(s: &str) {
     sys::sbrk((PGSIZE - (p as usize % PGSIZE)) as i32);
 
     p = sys::sbrk(0);
-    if p as usize % PGSIZE != 0 {
+    if !(p as usize).is_multiple_of(PGSIZE) {
         println!("{}: sbrk did not align", s);
         sys::exit(1);
     }
@@ -3402,7 +3401,7 @@ fn linkoverflow(s: &str) {
                 println!("{}: stat(/lof) failed", s);
                 sys::exit(1);
             }
-            if st.nlink >= 32767 {
+            if st.nlink == i16::MAX {
                 // overflow check succeeded.
                 break;
             }

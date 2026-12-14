@@ -35,7 +35,7 @@ fn go(which_child: i32, mut seed: u64) -> ! {
 
     loop {
         iters += 1;
-        if iters % 500 == 0 {
+        if iters.is_multiple_of(500) {
             sys::write(1, if which_child != 0 { b"B" } else { b"A" });
         }
 

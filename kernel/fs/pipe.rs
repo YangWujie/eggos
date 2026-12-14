@@ -141,7 +141,10 @@ pub(crate) unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_i
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
 
-    while n > 0 && unsafe { (*pi).nread == (*pi).nwrite && (*pi).writeopen } {
+    loop {
+        if n <= 0 || unsafe { (*pi).nread != (*pi).nwrite || !(*pi).writeopen } {
+            break;
+        }
         if unsafe { killed(pr) } {
             drop(guard);
             return Err(Errno::Fault);

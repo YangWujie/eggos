@@ -83,7 +83,7 @@ macro_rules! eprintln {
 macro_rules! entry {
     ($main:path) => {
         #[no_mangle]
-        pub extern "C" fn start(argc: usize, argv: *const *const u8) -> ! {
+        pub unsafe extern "C" fn start(argc: usize, argv: *const *const u8) -> ! {
             let args = unsafe { $crate::args(argc, argv) };
             let status = $main(&args);
             $crate::sys::exit(status)
