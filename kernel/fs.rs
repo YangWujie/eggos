@@ -3,13 +3,12 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
-use crate::bio::{
-    acquiresleep, bread, brelse, holdingsleep, initsleeplock, releasesleep, Sleeplock,
-};
+use crate::bio::{bread, brelse};
 use crate::file::Stat;
 use crate::log::{begin_op, end_op, initlog, log_write, Superblock};
 use crate::printk::{panic, printk};
 use crate::proc::{either_copyin, either_copyout, myproc};
+use crate::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
 use crate::spinlock::SpinLock;
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
 

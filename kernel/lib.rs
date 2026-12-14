@@ -19,6 +19,7 @@ pub mod pipe;
 pub mod plic;
 pub mod printk;
 pub mod proc;
+pub mod sleeplock;
 pub mod spinlock;
 pub mod start;
 pub mod string;

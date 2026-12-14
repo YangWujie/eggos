@@ -6,7 +6,6 @@ OBJS = \
   $K/kernel_rust.o \
   $K/swtch.o \
   $K/trampoline.o \
-  $K/sleeplock.o \
   $K/kernelvec.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-

@@ -4,29 +4,11 @@ use core::ffi::{c_char, c_int};
 use core::ptr;
 
 use crate::printk::panic;
+use crate::sleeplock::{acquiresleep, holdingsleep, initsleeplock, releasesleep, Sleeplock};
 use crate::spinlock::SpinLock;
 
 const BSIZE: usize = 1024;
 const NBUF: usize = 30;
-
-#[repr(C)]
-pub struct Sleeplock {
-    locked: u32,
-    lk: SpinLock,
-    name: *const u8,
-    pid: c_int,
-}
-
-impl Sleeplock {
-    pub(crate) const fn new() -> Self {
-        Self {
-            locked: 0,
-            lk: SpinLock::new(b"sleep lock\0"),
-            name: ptr::null(),
-            pid: 0,
-        }
-    }
-}
 
 #[repr(C)]
 pub struct Buf {
@@ -73,16 +55,11 @@ impl Bcache {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<Sleeplock>() == 48);
 const _: () = assert!(core::mem::size_of::<Buf>() == 1112);
 
 static mut BCACHE: Bcache = Bcache::new();
 
 extern "C" {
-    pub(crate) fn initsleeplock(lk: *mut Sleeplock, name: *const u8);
-    pub(crate) fn acquiresleep(lk: *mut Sleeplock);
-    pub(crate) fn releasesleep(lk: *mut Sleeplock);
-    pub(crate) fn holdingsleep(lk: *mut Sleeplock) -> c_int;
     fn virtio_disk_rw(b: *mut Buf, write: c_int);
 }
 
