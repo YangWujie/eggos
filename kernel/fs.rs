@@ -824,26 +824,30 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> *
             break;
         }
 
-        unsafe { ilock(ip) };
+        let _ilock = InodeGuard::lock(ip);
         if unsafe { (*ip).type_ } != T_DIR {
-            unsafe { iunlockput(ip) };
+            drop(_ilock);
+            unsafe { iput(ip) };
             return ptr::null_mut();
         }
         if unsafe { (*ip).nlink } == 0 {
-            unsafe { iunlockput(ip) };
+            drop(_ilock);
+            unsafe { iput(ip) };
             return ptr::null_mut();
         }
         if nameiparent != 0 && unsafe { *path } == 0 {
-            unsafe { iunlock(ip) };
+            drop(_ilock);
             return ip;
         }
 
         let next = unsafe { dirlookup(ip, name, ptr::null_mut()) };
         if next.is_null() {
-            unsafe { iunlockput(ip) };
+            drop(_ilock);
+            unsafe { iput(ip) };
             return ptr::null_mut();
         }
-        unsafe { iunlockput(ip) };
+        drop(_ilock);
+        unsafe { iput(ip) };
         ip = next;
     }
 

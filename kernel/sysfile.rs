@@ -8,7 +8,7 @@ use crate::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
 };
 use crate::fs::{
-    dirlink, dirlookup, ialloc, ilock, iput, itrunc, iunlock, iunlockput, iupdate, namecmp, namei,
+    dirlink, dirlookup, ialloc, ilock, iput, itrunc, iunlockput, iupdate, namecmp, namei,
     nameiparent, readi, writei, Dirent, Inode, InodeGuard,
 };
 use crate::kalloc::{kalloc, kfree};
@@ -179,19 +179,18 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { ilock(ip) };
+    let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
-        unsafe {
-            iunlockput(ip);
-        }
+        drop(_ilock);
+        unsafe { iput(ip) };
         return u64::MAX;
     }
 
     unsafe {
         (*ip).nlink += 1;
         iupdate(ip);
-        iunlock(ip);
     }
+    drop(_ilock);
 
     let dp = unsafe {
         nameiparent(
@@ -203,20 +202,23 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
         return unsafe { link_bad(ip) };
     }
 
-    unsafe { ilock(dp) };
+    let _dlock = InodeGuard::lock(dp);
     if unsafe { (*dp).nlink } == 0 {
-        unsafe { iunlockput(dp) };
+        drop(_dlock);
+        unsafe { iput(dp) };
         return unsafe { link_bad(ip) };
     }
     if unsafe { (*dp).dev } != unsafe { (*ip).dev }
         || unsafe { dirlink(dp, name.as_ptr().cast::<c_char>(), (*ip).inum) } < 0
     {
-        unsafe { iunlockput(dp) };
+        drop(_dlock);
+        unsafe { iput(dp) };
         return unsafe { link_bad(ip) };
     }
 
+    drop(_dlock);
     unsafe {
-        iunlockput(dp);
+        iput(dp);
         iput(ip);
     }
     0
@@ -267,35 +269,33 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { ilock(dp) };
+    let _dlock = InodeGuard::lock(dp);
 
     if unsafe { namecmp(name.as_ptr().cast::<c_char>(), c".".as_ptr()) } == 0
         || unsafe { namecmp(name.as_ptr().cast::<c_char>(), c"..".as_ptr()) } == 0
     {
-        unsafe {
-            iunlockput(dp);
-        }
+        drop(_dlock);
+        unsafe { iput(dp) };
         return u64::MAX;
     }
 
     let mut off = 0u32;
     let ip = unsafe { dirlookup(dp, name.as_ptr().cast::<c_char>(), &mut off) };
     if ip.is_null() {
-        unsafe {
-            iunlockput(dp);
-        }
+        drop(_dlock);
+        unsafe { iput(dp) };
         return u64::MAX;
     }
 
-    unsafe { ilock(ip) };
+    let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).nlink } < 1 {
         unsafe { panic(c"unlink: nlink < 1".as_ptr()) };
     }
     if unsafe { (*ip).type_ } == T_DIR && unsafe { isdirempty_inode(ip) } == 0 {
-        unsafe {
-            iunlockput(ip);
-            iunlockput(dp);
-        }
+        drop(_ilock);
+        unsafe { iput(ip) };
+        drop(_dlock);
+        unsafe { iput(dp) };
         return u64::MAX;
     }
 
@@ -318,13 +318,15 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
             iupdate(dp);
         }
     }
-    unsafe { iunlockput(dp) };
+    drop(_dlock);
+    unsafe { iput(dp) };
 
     unsafe {
         (*ip).nlink -= 1;
         iupdate(ip);
-        iunlockput(ip);
     }
+    drop(_ilock);
+    unsafe { iput(ip) };
     0
 }
 
