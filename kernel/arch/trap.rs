@@ -80,15 +80,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         which_dev = unsafe { devintr() };
         if which_dev == DevIntr::None {
             if (scause == 15 || scause == 13)
-                && unsafe {
-                    vmfault(
-                        (*p).pagetable,
-                        (*p).sz,
-                        r_stval(),
-                        if scause == 13 { 1 } else { 0 },
-                    )
-                }
-                .is_some()
+                && unsafe { vmfault((*p).pagetable, (*p).sz, r_stval(), scause == 13) }.is_some()
             {
                 // Lazily allocated page.
             } else {

@@ -375,7 +375,7 @@ pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
     .is_err()
     {
         unsafe {
-            uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+            uvmunmap(pagetable, TRAMPOLINE, 1, false);
             uvmfree(pagetable, 0);
         }
         return None;
@@ -386,8 +386,8 @@ pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
 
 pub(crate) unsafe fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
     unsafe {
-        uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-        uvmunmap(pagetable, TRAPFRAME, 1, 0);
+        uvmunmap(pagetable, TRAMPOLINE, 1, false);
+        uvmunmap(pagetable, TRAPFRAME, 1, false);
         uvmfree(pagetable, sz);
     }
 }
@@ -784,13 +784,13 @@ pub(crate) unsafe fn killed(p: *mut Proc) -> bool {
 }
 
 pub(crate) unsafe fn either_copyout(
-    user_dst: c_int,
+    user_dst: bool,
     dst: u64,
     src: *mut c_void,
     len: u64,
 ) -> KResult<()> {
     let p = unsafe { myproc() };
-    if user_dst != 0 {
+    if user_dst {
         unsafe { copyout((*p).pagetable, (*p).sz, dst, src.cast::<u8>(), len) }
     } else {
         unsafe { copy_raw(dst as *mut u8, src.cast::<u8>(), len as usize) };
@@ -800,12 +800,12 @@ pub(crate) unsafe fn either_copyout(
 
 pub(crate) unsafe fn either_copyin(
     dst: *mut c_void,
-    user_src: c_int,
+    user_src: bool,
     src: u64,
     len: u64,
 ) -> KResult<()> {
     let p = unsafe { myproc() };
-    if user_src != 0 {
+    if user_src {
         unsafe { copyin((*p).pagetable, (*p).sz, dst.cast::<u8>(), src, len) }
     } else {
         unsafe { copy_raw(dst.cast::<u8>(), src as *const u8, len as usize) };

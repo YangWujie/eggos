@@ -60,7 +60,7 @@ pub(crate) unsafe fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-pub(crate) unsafe fn consolewrite(user_src: c_int, src: u64, n: c_int) -> KResult<c_int> {
+pub(crate) unsafe fn consolewrite(user_src: bool, src: u64, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
 
@@ -91,7 +91,7 @@ pub(crate) unsafe fn consolewrite(user_src: c_int, src: u64, n: c_int) -> KResul
 }
 
 /// Handle a user-space read from the console.
-pub(crate) unsafe fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> KResult<c_int> {
+pub(crate) unsafe fn consoleread(user_dst: bool, mut dst: u64, n: c_int) -> KResult<c_int> {
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();

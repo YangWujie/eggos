@@ -185,7 +185,7 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> bool {
         if unsafe {
             readi(
                 dp,
-                0,
+                false,
                 &mut de as *mut Dirent as u64,
                 off,
                 core::mem::size_of::<Dirent>() as u32,
@@ -241,7 +241,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     if unsafe {
         writei(
             dp.as_ptr(),
-            0,
+            false,
             &mut de as *mut Dirent as u64,
             off,
             core::mem::size_of::<Dirent>() as u32,

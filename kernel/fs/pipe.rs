@@ -16,8 +16,8 @@ pub struct Pipe {
     data: [u8; PIPESIZE],
     nread: u32,
     nwrite: u32,
-    readopen: c_int,
-    writeopen: c_int,
+    readopen: bool,
+    writeopen: bool,
 }
 
 impl Pipe {
@@ -27,8 +27,8 @@ impl Pipe {
             data: [0; PIPESIZE],
             nread: 0,
             nwrite: 0,
-            readopen: 1,
-            writeopen: 1,
+            readopen: true,
+            writeopen: true,
         }
     }
 }
@@ -69,20 +69,20 @@ pub(crate) unsafe fn pipealloc() -> KResult<(*mut File, *mut File)> {
     Ok((file0, file1))
 }
 
-pub(crate) unsafe fn pipeclose(pi: *mut Pipe, writable: c_int) {
+pub(crate) unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     let guard = unsafe { (*pi).lock.lock() };
 
     unsafe {
-        if writable != 0 {
-            (*pi).writeopen = 0;
+        if writable {
+            (*pi).writeopen = false;
             wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>());
         } else {
-            (*pi).readopen = 0;
+            (*pi).readopen = false;
             wakeup(ptr::addr_of_mut!((*pi).nwrite).cast::<c_void>());
         }
     }
 
-    let free = unsafe { (*pi).readopen == 0 && (*pi).writeopen == 0 };
+    let free = unsafe { !(*pi).readopen && !(*pi).writeopen };
     drop(guard);
 
     if free {
@@ -96,7 +96,7 @@ pub(crate) unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_
     let mut i = 0 as c_int;
 
     while i < n {
-        if unsafe { (*pi).readopen == 0 || killed(pr) } {
+        if unsafe { !(*pi).readopen || killed(pr) } {
             drop(guard);
             return Err(Errno::Fault);
         }
@@ -141,7 +141,7 @@ pub(crate) unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_i
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
 
-    while n > 0 && unsafe { (*pi).nread == (*pi).nwrite && (*pi).writeopen != 0 } {
+    while n > 0 && unsafe { (*pi).nread == (*pi).nwrite && (*pi).writeopen } {
         if unsafe { killed(pr) } {
             drop(guard);
             return Err(Errno::Fault);

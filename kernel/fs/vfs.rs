@@ -24,7 +24,7 @@ pub struct Inode {
     pub(crate) inum: u32,
     pub(crate) refs: c_int,
     pub(crate) lock: Sleeplock,
-    pub(crate) valid: c_int,
+    pub(crate) valid: bool,
     pub(crate) kind: i16,
     pub(crate) major: i16,
     pub(crate) minor: i16,
@@ -40,7 +40,7 @@ impl Inode {
             inum: 0,
             refs: 0,
             lock: Sleeplock::new(b"inode\0"),
-            valid: 0,
+            valid: false,
             kind: 0,
             major: 0,
             minor: 0,
@@ -192,7 +192,7 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
         (*empty).dev = dev;
         (*empty).inum = inum;
         (*empty).refs = 1;
-        (*empty).valid = 0;
+        (*empty).valid = false;
     }
     drop(guard);
     NonNull::new(empty).map(|ip| InodeRef { ip })
@@ -265,7 +265,7 @@ pub(crate) unsafe fn ilock(ip: *mut Inode) {
 
     unsafe { acquiresleep(ptr::addr_of_mut!((*ip).lock)) };
 
-    if unsafe { (*ip).valid } == 0 {
+    if !unsafe { (*ip).valid } {
         let bp = bread(unsafe { (*ip).dev }, iblock(unsafe { (*ip).inum }));
         let dip = unsafe {
             bp.data()
@@ -285,7 +285,7 @@ pub(crate) unsafe fn ilock(ip: *mut Inode) {
                 (*dip).addrs.as_ptr().cast::<u8>(),
                 core::mem::size_of_val(&(*ip).addrs),
             );
-            (*ip).valid = 1;
+            (*ip).valid = true;
         }
 
         if unsafe { (*ip).kind } == 0 {
@@ -401,7 +401,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
 pub(crate) unsafe fn iput(ip: *mut Inode) {
     let mut guard = ITABLE.lock.lock();
 
-    let last = unsafe { (*ip).refs == 1 && (*ip).valid != 0 && (*ip).nlink == 0 };
+    let last = unsafe { (*ip).refs == 1 && (*ip).valid && (*ip).nlink == 0 };
     let dev = unsafe { (*ip).dev };
     let inum = unsafe { (*ip).inum };
 
@@ -411,7 +411,7 @@ pub(crate) unsafe fn iput(ip: *mut Inode) {
 
         unsafe {
             itrunc(ip);
-            (*ip).valid = 0;
+            (*ip).valid = false;
             releasesleep(ptr::addr_of_mut!((*ip).lock));
         }
 
@@ -544,7 +544,7 @@ pub(crate) unsafe fn stati(ip: *mut Inode, st: *mut Stat) {
 
 pub(crate) unsafe fn readi(
     ip: *mut Inode,
-    user_dst: c_int,
+    user_dst: bool,
     mut dst: u64,
     mut off: u32,
     mut n: u32,
@@ -590,7 +590,7 @@ pub(crate) unsafe fn readi(
 
 pub(crate) unsafe fn writei(
     ip: *mut Inode,
-    user_src: c_int,
+    user_src: bool,
     mut src: u64,
     mut off: u32,
     n: u32,
@@ -656,7 +656,7 @@ pub(crate) unsafe fn dirlookup(
         if unsafe {
             readi(
                 dp,
-                0,
+                false,
                 &mut de as *mut Dirent as u64,
                 off,
                 core::mem::size_of::<Dirent>() as u32,
@@ -690,7 +690,7 @@ pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> 
         if unsafe {
             readi(
                 dp,
-                0,
+                false,
                 &mut de as *mut Dirent as u64,
                 off,
                 core::mem::size_of::<Dirent>() as u32,
@@ -713,7 +713,7 @@ pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> 
     if unsafe {
         writei(
             dp,
-            0,
+            false,
             &de as *const Dirent as u64,
             off,
             core::mem::size_of::<Dirent>() as u32,
@@ -757,7 +757,7 @@ unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
     path
 }
 
-unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> Option<InodeRef> {
+unsafe fn namex(path: *const c_char, nameiparent: bool, name: *mut c_char) -> Option<InodeRef> {
     let mut path = path;
     let mut ip = if unsafe { *path } == b'/' as c_char {
         unsafe { iget(ROOTDEV, ROOTINO) }?
@@ -775,7 +775,7 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> O
         if unsafe { (*ip.as_ptr()).kind } != T_DIR || unsafe { (*ip.as_ptr()).nlink } == 0 {
             return None;
         }
-        if nameiparent != 0 && unsafe { *path } == 0 {
+        if nameiparent && unsafe { *path } == 0 {
             drop(ilock);
             return Some(ip);
         }
@@ -785,7 +785,7 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> O
         ip = next;
     }
 
-    if nameiparent != 0 {
+    if nameiparent {
         return None;
     }
 
@@ -794,9 +794,9 @@ unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> O
 
 pub(crate) unsafe fn namei(path: *const c_char) -> Option<InodeRef> {
     let mut name = [0u8; DIRSIZ];
-    unsafe { namex(path, 0, name.as_mut_ptr().cast::<c_char>()) }
+    unsafe { namex(path, false, name.as_mut_ptr().cast::<c_char>()) }
 }
 
 pub(crate) unsafe fn nameiparent(path: *const c_char, name: *mut c_char) -> Option<InodeRef> {
-    unsafe { namex(path, 1, name) }
+    unsafe { namex(path, true, name) }
 }

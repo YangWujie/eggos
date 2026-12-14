@@ -1,7 +1,6 @@
 //! Buffer cache.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_int;
 use core::ptr;
 
 use crate::dev::virtio_disk::virtio_disk_rw;
@@ -20,8 +19,8 @@ pub(crate) struct BlockData(pub(crate) [u8; BSIZE]);
 
 pub struct Buf {
     idx: usize,
-    pub(crate) valid: c_int,
-    pub(crate) disk: c_int,
+    pub(crate) valid: bool,
+    pub(crate) disk: bool,
     pub(crate) dev: u32,
     pub(crate) blockno: u32,
     pub(crate) lock: Sleeplock,
@@ -32,8 +31,8 @@ impl Buf {
     const fn new() -> Self {
         Self {
             idx: 0,
-            valid: 0,
-            disk: 0,
+            valid: false,
+            disk: false,
             dev: 0,
             blockno: 0,
             lock: Sleeplock::new(b"buffer\0"),
@@ -135,7 +134,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
                     unsafe {
                         (*b).dev = dev;
                         (*b).blockno = blockno;
-                        (*b).valid = 0;
+                        (*b).valid = false;
                     }
                     victim = Some(i);
                     break;
@@ -194,9 +193,9 @@ impl Drop for BufGuard {
 
 pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
     let b = unsafe { bget(dev, blockno) };
-    if unsafe { (*b).valid } == 0 {
-        unsafe { virtio_disk_rw(b, 0) };
-        unsafe { (*b).valid = 1 };
+    if !unsafe { (*b).valid } {
+        unsafe { virtio_disk_rw(b, false) };
+        unsafe { (*b).valid = true };
     }
     BufGuard { b }
 }
@@ -205,7 +204,7 @@ pub(crate) unsafe fn bwrite(b: *mut Buf) {
     if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
         panic!("bwrite");
     }
-    unsafe { virtio_disk_rw(b, 1) };
+    unsafe { virtio_disk_rw(b, true) };
 }
 
 pub(crate) unsafe fn brelse(b: *mut Buf) {

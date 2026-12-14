@@ -18,7 +18,7 @@ use crate::sync::spinlock::SpinLock;
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
 const BSIZE: usize = BSIZE_U32 as usize;
 
-pub(crate) type DevFn = unsafe fn(c_int, u64, c_int) -> KResult<c_int>;
+pub(crate) type DevFn = unsafe fn(bool, u64, c_int) -> KResult<c_int>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Devsw {
@@ -139,7 +139,7 @@ pub(crate) unsafe fn fileclose(f: *mut File) {
     drop(guard);
 
     match ff.kind {
-        FileKind::Pipe(pi) => unsafe { pipeclose(pi, ff.writable as c_int) },
+        FileKind::Pipe(pi) => unsafe { pipeclose(pi, ff.writable) },
         FileKind::Inode { ip, .. } | FileKind::Device { ip, .. } => {
             let _txn = Txn::begin();
             unsafe { iput(ip) };
@@ -191,7 +191,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
                 return Err(Errno::Inval);
             };
             match dev.read {
-                Some(read) => unsafe { read(1, addr, n) },
+                Some(read) => unsafe { read(true, addr, n) },
                 None => Err(Errno::Inval),
             }
         }
@@ -201,7 +201,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
                 FileKind::Inode { off, .. } => off,
                 _ => unreachable!(),
             };
-            let r = readi(ip, 1, addr, off, n as u32)?;
+            let r = readi(ip, true, addr, off, n as u32)?;
             if r > 0 {
                 if let FileKind::Inode { ref mut off, .. } = (*f).kind {
                     *off += r;
@@ -225,7 +225,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 return Err(Errno::Inval);
             };
             match dev.write {
-                Some(write) => unsafe { write(1, addr, n) },
+                Some(write) => unsafe { write(true, addr, n) },
                 None => Err(Errno::Inval),
             }
         }
@@ -245,7 +245,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                     FileKind::Inode { off, .. } => off,
                     _ => unreachable!(),
                 };
-                let r = unsafe { writei(ip, 1, addr.wrapping_add(i as u64), off, n1 as u32)? };
+                let r = unsafe { writei(ip, true, addr.wrapping_add(i as u64), off, n1 as u32)? };
                 if r > 0 {
                     unsafe {
                         if let FileKind::Inode { ref mut off, .. } = (*f).kind {

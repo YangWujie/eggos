@@ -1,7 +1,7 @@
 //! Driver for qemu's virtio MMIO disk device.
 
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 use core::ptr::{self, read_volatile, write_volatile};
 
 use crate::arch::riscv::io_fence;
@@ -309,7 +309,7 @@ pub(crate) unsafe fn virtio_disk_init() {
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
 }
 
-pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
+pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: bool) {
     let sector = unsafe { (*b).blockno as u64 * (BSIZE as u64 / 512) };
     let mut disk = DISK.lock();
 
@@ -327,7 +327,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         write_volatile(
             req_ptr,
             VirtioBlkReq {
-                kind: if write != 0 {
+                kind: if write {
                     VIRTIO_BLK_T_OUT
                 } else {
                     VIRTIO_BLK_T_IN
@@ -352,7 +352,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
             VirtqDesc {
                 addr: (*b).data_ptr() as u64,
                 len: BSIZE as u32,
-                flags: if write != 0 { 0 } else { VRING_DESC_F_WRITE } | VRING_DESC_F_NEXT,
+                flags: if write { 0 } else { VRING_DESC_F_WRITE } | VRING_DESC_F_NEXT,
                 next: i2 as u16,
             },
         );
@@ -368,7 +368,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
             },
         );
 
-        write_volatile(ptr::addr_of_mut!((*b).disk), 1);
+        write_volatile(ptr::addr_of_mut!((*b).disk), true);
         disk.inflight[i0] = b;
 
         let avail = disk.avail;
@@ -383,7 +383,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: c_int) {
         io_fence();
         write_reg(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
-        while read_volatile(ptr::addr_of!((*b).disk)) == 1 {
+        while read_volatile(ptr::addr_of!((*b).disk)) {
             disk = disk.sleep(b.cast::<c_void>());
         }
 
@@ -417,7 +417,7 @@ pub(crate) unsafe fn virtio_disk_intr() {
             }
 
             let b = disk.inflight[id];
-            write_volatile(ptr::addr_of_mut!((*b).disk), 0);
+            write_volatile(ptr::addr_of_mut!((*b).disk), false);
             wakeup(b.cast::<c_void>());
 
             disk.used_idx = disk.used_idx.wrapping_add(1);
