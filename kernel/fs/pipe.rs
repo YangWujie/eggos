@@ -8,7 +8,7 @@ use crate::fs::file::{filealloc, fileclose, File, FD_PIPE};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{copyin, copyout};
 use crate::proc::process::{killed, myproc, sleep, sleep_prepare, wakeup};
-use crate::sync::spinlock::{initlock, SpinLock};
+use crate::sync::spinlock::SpinLock;
 
 const PIPESIZE: usize = 512;
 
@@ -19,6 +19,19 @@ pub struct Pipe {
     nwrite: u32,
     readopen: c_int,
     writeopen: c_int,
+}
+
+impl Pipe {
+    const fn new() -> Self {
+        Self {
+            lock: SpinLock::new(b"pipe\0"),
+            data: [0; PIPESIZE],
+            nread: 0,
+            nwrite: 0,
+            readopen: 1,
+            writeopen: 1,
+        }
+    }
 }
 
 #[no_mangle]
@@ -56,11 +69,7 @@ pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResul
     let pi = pi.as_ptr();
 
     unsafe {
-        (*pi).readopen = 1;
-        (*pi).writeopen = 1;
-        (*pi).nwrite = 0;
-        (*pi).nread = 0;
-        initlock(ptr::addr_of_mut!((*pi).lock), c"pipe".as_ptr());
+        ptr::write(pi, Pipe::new());
 
         (*file0).kind = FD_PIPE;
         (*file0).readable = 1;
