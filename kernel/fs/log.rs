@@ -3,10 +3,10 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::dev::printk::{panic, printk};
 use crate::error::KResult;
 use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
 use crate::fs::vfs::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
+use crate::kprintln;
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
@@ -66,9 +66,7 @@ unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool
     while tail < lh.n {
         let dst_block = unsafe { *lh.block.get_unchecked(tail as usize) };
         if recovering {
-            unsafe {
-                printk(c"recovering tail %d dst %d\n".as_ptr(), tail, dst_block);
-            }
+            kprintln!("recovering tail {} dst {}", tail, dst_block);
         }
 
         let lbuf = bread(dev, (start + tail + 1) as u32);
@@ -136,7 +134,7 @@ unsafe fn recover_from_log(dev: u32, start: c_int) {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn initlog(dev: c_int, sb: *mut Superblock) {
     if core::mem::size_of::<Logheader>() >= BSIZE as usize {
-        unsafe { panic(c"initlog: too big logheader".as_ptr()) };
+        panic!("initlog: too big logheader");
     }
 
     let start = unsafe { (*sb).logstart as c_int };
@@ -176,7 +174,7 @@ pub(crate) unsafe extern "C" fn end_op() {
 
         log.outstanding -= 1;
         if log.committing {
-            unsafe { panic(c"log.committing".as_ptr()) };
+            panic!("log.committing");
         }
 
         if log.outstanding == 0 {
@@ -253,10 +251,10 @@ pub(crate) unsafe extern "C" fn log_write(b: *mut Buf) {
     let mut log = LOG.lock();
 
     if log.lh.n >= LOGBLOCKS as c_int {
-        unsafe { panic(c"too big a transaction".as_ptr()) };
+        panic!("too big a transaction");
     }
     if log.outstanding < 1 {
-        unsafe { panic(c"log_write outside of trans".as_ptr()) };
+        panic!("log_write outside of trans");
     }
 
     let blockno = unsafe { (*b).blockno };

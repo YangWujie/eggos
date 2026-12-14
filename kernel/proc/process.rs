@@ -1,22 +1,22 @@
 //! Processes, scheduling, sleep/wakeup, and user/kernel copy helpers.
 
 use core::arch::asm;
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::trap::prepare_return;
-use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{fileclose, filedup, File};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{fsinit, idup, iput, namei, Inode};
+use crate::kprintln;
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{
     copyin, copyout, kvmmap, mappages, uvmalloc, uvmcopy, uvmcreate, uvmdealloc, uvmfree, uvmunmap,
 };
 use crate::proc::exec::load;
-use crate::string::{copy_cstr_raw, copy_raw};
+use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
 use crate::sync::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 
 const NPROC: usize = 64;
@@ -223,7 +223,7 @@ pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
     let mut i = 0usize;
     while i < NPROC {
         let Some(pa) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
-            unsafe { panic(c"kalloc".as_ptr()) };
+            panic!("kalloc");
         };
         let pa = pa.as_ptr();
         let va = kstack(i);
@@ -504,7 +504,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
     let p = unsafe { myproc() };
 
     if p == unsafe { INITPROC } {
-        unsafe { panic(c"init exiting".as_ptr()) };
+        panic!("init exiting");
     }
 
     let mut fd = 0usize;
@@ -538,7 +538,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
     drop(wait_guard);
 
     unsafe { sched() };
-    unsafe { panic(c"zombie exit".as_ptr()) };
+    panic!("zombie exit");
 }
 
 pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
@@ -646,16 +646,16 @@ pub(crate) unsafe extern "C" fn sched() {
     let p = unsafe { myproc() };
 
     if !unsafe { holding_proc(p) } {
-        unsafe { panic(c"sched p->lock".as_ptr()) };
+        panic!("sched p->lock");
     }
     if unsafe { (*mycpu()).noff } != 1 {
-        unsafe { panic(c"sched locks".as_ptr()) };
+        panic!("sched locks");
     }
     if unsafe { (*p).state } == RUNNING {
-        unsafe { panic(c"sched RUNNING".as_ptr()) };
+        panic!("sched RUNNING");
     }
     if unsafe { intr_get() } {
-        unsafe { panic(c"sched interruptible".as_ptr()) };
+        panic!("sched interruptible");
     }
 
     let intena = unsafe { (*mycpu()).intena };
@@ -692,7 +692,7 @@ pub(crate) unsafe fn forkret() {
         let argc = unsafe { load(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
         unsafe { (*(*p).trapframe).regs[A0_INDEX] = argc as u64 };
         if argc == -1 {
-            unsafe { panic(c"exec".as_ptr()) };
+            panic!("exec");
         }
     }
 
@@ -713,7 +713,7 @@ pub(crate) unsafe extern "C" fn sleep_prepare(chan: *mut c_void) {
     unsafe {
         lock_proc(p);
         if chan.is_null() {
-            panic(c"sleep_prepare: zero chan".as_ptr());
+            panic!("sleep_prepare: zero chan");
         }
         (*p).chan = chan;
         unlock_proc(p);
@@ -832,43 +832,24 @@ pub(crate) unsafe fn either_copyin(
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn procdump() {
-    static STATES: [&[u8]; 6] = [
-        b"unused\0",
-        b"used\0",
-        b"sleep \0",
-        b"runble\0",
-        b"run   \0",
-        b"zombie\0",
-    ];
+    static STATES: [&str; 6] = ["unused", "used", "sleep ", "runble", "run   ", "zombie"];
 
-    unsafe { printk(c"\n".as_ptr()) };
+    kprintln!();
 
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
 
     while i < NPROC {
         let p = unsafe { base.add(i) };
-        if unsafe { (*p).state } == UNUSED {
+        let state = unsafe { (*p).state };
+        if state == UNUSED {
             i += 1;
             continue;
         }
 
-        let state = unsafe { (*p).state };
-        let s = if state >= 0 && (state as usize) < STATES.len() {
-            STATES[state as usize].as_ptr() as *const c_char
-        } else {
-            c"???".as_ptr()
-        };
-
-        unsafe {
-            printk(
-                c"%d %s %s".as_ptr(),
-                (*p).pid,
-                s,
-                (*p).name.as_ptr() as *const c_char,
-            );
-            printk(c"\n".as_ptr());
-        }
+        let s = STATES.get(state as usize).copied().unwrap_or("???");
+        let name = cstr_as_str(unsafe { &(*p).name });
+        kprintln!("{} {} {}", unsafe { (*p).pid }, s, name);
 
         i += 1;
     }

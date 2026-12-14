@@ -3,7 +3,6 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
-use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
@@ -220,7 +219,7 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> bool {
             )
         } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
-            unsafe { panic(c"isdirempty: readi".as_ptr()) };
+            panic!("isdirempty: readi");
         }
         if de.inum != 0 {
             return false;
@@ -268,7 +267,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
 
     let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).nlink } < 1 {
-        unsafe { panic(c"unlink: nlink < 1".as_ptr()) };
+        panic!("unlink: nlink < 1");
     }
     if unsafe { (*ip).kind } == T_DIR && !unsafe { isdirempty_inode(ip) } {
         drop(_ilock);
@@ -288,7 +287,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
         )
     } != Ok(core::mem::size_of::<Dirent>() as u32)
     {
-        unsafe { panic(c"unlink: writei".as_ptr()) };
+        panic!("unlink: writei");
     }
 
     if unsafe { (*ip).kind } == T_DIR {

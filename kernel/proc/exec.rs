@@ -3,7 +3,6 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
-use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei, readi, Inode, InodeGuard};
@@ -81,7 +80,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
     while i < sz {
         let pa = match unsafe { walkaddr(pagetable, va + i as u64) } {
             Some(pa) => pa,
-            None => unsafe { panic(c"loadseg: address should exist".as_ptr()) },
+            None => panic!("loadseg: address should exist"),
         };
 
         let n = if sz - i < PGSIZE as u32 {

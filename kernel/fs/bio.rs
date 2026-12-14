@@ -4,7 +4,6 @@ use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::ptr;
 
-use crate::dev::printk::panic;
 use crate::dev::virtio_disk::virtio_disk_rw;
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
@@ -126,7 +125,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
     }
 
     drop(guard);
-    unsafe { panic(c"bget: no buffers".as_ptr()) };
+    panic!("bget: no buffers");
 }
 
 /// A locked buffer returned by [`bread`].
@@ -174,14 +173,14 @@ pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
 
 pub(crate) unsafe fn bwrite(b: *mut Buf) {
     if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
-        unsafe { panic(c"bwrite".as_ptr()) };
+        panic!("bwrite");
     }
     unsafe { virtio_disk_rw(b, 1) };
 }
 
 pub(crate) unsafe fn brelse(b: *mut Buf) {
     if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
-        unsafe { panic(c"brelse".as_ptr()) };
+        panic!("brelse");
     }
 
     unsafe { releasesleep(ptr::addr_of!((*b).lock)) };

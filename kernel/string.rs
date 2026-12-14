@@ -92,6 +92,11 @@ pub fn c_str_len(buf: &[u8]) -> usize {
     buf.iter().position(|&b| b == 0).unwrap_or(buf.len())
 }
 
+/// Interpret a NUL-terminated byte buffer as a UTF-8 string slice.
+pub fn cstr_as_str(buf: &[u8]) -> &str {
+    core::str::from_utf8(&buf[..c_str_len(buf)]).unwrap_or("?")
+}
+
 // ---------------------------------------------------------------------------
 // Raw helpers for pointer-based kernel code
 // ---------------------------------------------------------------------------
@@ -247,6 +252,12 @@ pub(crate) unsafe extern "C" fn memset(dst: *mut c_void, c: i32, n: usize) -> *m
 #[no_mangle]
 #[inline(never)]
 pub(crate) unsafe extern "C" fn memcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
+    unsafe { compare_raw(v1.cast::<u8>(), v2.cast::<u8>(), n) }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub(crate) unsafe extern "C" fn bcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
     unsafe { compare_raw(v1.cast::<u8>(), v2.cast::<u8>(), n) }
 }
 

@@ -5,7 +5,6 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, read_volatile, write_volatile};
 
-use crate::dev::printk::panic;
 use crate::fs::bio::Buf;
 use crate::mm::kalloc::kalloc;
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
@@ -151,10 +150,10 @@ impl DiskState {
 
     unsafe fn free_desc(&mut self, i: usize) {
         if i >= NUM {
-            unsafe { panic(c"free_desc 1".as_ptr()) };
+            panic!("free_desc 1");
         }
         if unsafe { *self.free.get_unchecked(i) } {
-            unsafe { panic(c"free_desc 2".as_ptr()) };
+            panic!("free_desc 2");
         }
 
         let desc = unsafe { self.desc.add(i) };
@@ -239,7 +238,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_init() {
         || unsafe { read_reg(VIRTIO_MMIO_DEVICE_ID) } != 2
         || unsafe { read_reg(VIRTIO_MMIO_VENDOR_ID) } != 0x554d_4551
     {
-        unsafe { panic(c"could not find virtio disk".as_ptr()) };
+        panic!("could not find virtio disk");
     }
 
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
@@ -265,30 +264,30 @@ pub(crate) unsafe extern "C" fn virtio_disk_init() {
 
     status = unsafe { read_reg(VIRTIO_MMIO_STATUS) };
     if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 {
-        unsafe { panic(c"virtio disk FEATURES_OK unset".as_ptr()) };
+        panic!("virtio disk FEATURES_OK unset");
     }
 
     unsafe { write_reg(VIRTIO_MMIO_QUEUE_SEL, 0) };
     if unsafe { read_reg(VIRTIO_MMIO_QUEUE_READY) } != 0 {
-        unsafe { panic(c"virtio disk should not be ready".as_ptr()) };
+        panic!("virtio disk should not be ready");
     }
 
     let max = unsafe { read_reg(VIRTIO_MMIO_QUEUE_NUM_MAX) };
     if max == 0 {
-        unsafe { panic(c"virtio disk has no queue 0".as_ptr()) };
+        panic!("virtio disk has no queue 0");
     }
     if max < NUM as u32 {
-        unsafe { panic(c"virtio disk max queue too short".as_ptr()) };
+        panic!("virtio disk max queue too short");
     }
 
     let Some(desc) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqDesc>()) else {
-        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
+        panic!("virtio disk kalloc");
     };
     let Some(avail) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqAvail>()) else {
-        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
+        panic!("virtio disk kalloc");
     };
     let Some(used) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqUsed>()) else {
-        unsafe { panic(c"virtio disk kalloc".as_ptr()) };
+        panic!("virtio disk kalloc");
     };
     let desc = desc.as_ptr();
     let avail = avail.as_ptr();
@@ -438,7 +437,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_intr() {
             let status_byte = read_volatile(DMA_SLOTS.status.get_unchecked(id).get());
 
             if status_byte != 0 {
-                panic(c"virtio_disk_intr status".as_ptr());
+                panic!("virtio_disk_intr status");
             }
 
             let b = *disk.inflight.get_unchecked(id);

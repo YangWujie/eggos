@@ -1,13 +1,13 @@
 //! Trap handling: user/kernel traps, timer ticks, and device interrupts.
 
 use core::arch::asm;
-use core::ffi::{c_int, c_ulong, c_void};
+use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};
 use crate::arch::uart::uartintr;
-use crate::dev::printk::{panic, printk};
 use crate::dev::virtio_disk::virtio_disk_intr;
+use crate::kprintln;
 use crate::mm::vm::vmfault;
 use crate::proc::process::{cpuid, exit, killed, myproc, setkilled, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
@@ -155,7 +155,7 @@ pub(crate) unsafe extern "C" fn trapinithart() {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     if unsafe { r_sstatus() } & SSTATUS_SPP != 0 {
-        unsafe { panic(c"usertrap: not from user mode".as_ptr()) };
+        panic!("usertrap: not from user mode");
     }
 
     unsafe { w_stvec(kernelvec_addr()) };
@@ -197,18 +197,16 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
             {
                 // Lazily allocated page.
             } else {
-                unsafe {
-                    printk(
-                        c"usertrap(): unexpected scause 0x%lx pid=%d\n".as_ptr(),
-                        scause as c_ulong,
-                        (*p).pid,
-                    );
-                    printk(
-                        c"            sepc=0x%lx stval=0x%lx\n".as_ptr(),
-                        r_sepc() as c_ulong,
-                        r_stval() as c_ulong,
-                    );
-                }
+                kprintln!(
+                    "usertrap(): unexpected scause 0x{:x} pid={}",
+                    scause,
+                    unsafe { (*p).pid }
+                );
+                kprintln!(
+                    "            sepc=0x{:x} stval=0x{:x}",
+                    unsafe { r_sepc() },
+                    unsafe { r_stval() }
+                );
                 unsafe { setkilled(p) };
             }
         }
@@ -262,23 +260,21 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
     let scause = unsafe { r_scause() };
 
     if sstatus & SSTATUS_SPP == 0 {
-        unsafe { panic(c"kerneltrap: not from supervisor mode".as_ptr()) };
+        panic!("kerneltrap: not from supervisor mode");
     }
     if unsafe { intr_get() } {
-        unsafe { panic(c"kerneltrap: interrupts enabled".as_ptr()) };
+        panic!("kerneltrap: interrupts enabled");
     }
 
     let which_dev = unsafe { devintr() };
     if which_dev == DevIntr::None {
-        unsafe {
-            printk(
-                c"scause=0x%lx sepc=0x%lx stval=0x%lx\n".as_ptr(),
-                scause as c_ulong,
-                r_sepc() as c_ulong,
-                r_stval() as c_ulong,
-            );
-            panic(c"kerneltrap".as_ptr());
-        }
+        kprintln!(
+            "scause=0x{:x} sepc=0x{:x} stval=0x{:x}",
+            scause,
+            unsafe { r_sepc() },
+            unsafe { r_stval() }
+        );
+        panic!("kerneltrap");
     }
 
     if which_dev == DevIntr::Timer && !unsafe { myproc() }.is_null() {
@@ -316,9 +312,7 @@ pub(crate) unsafe fn devintr() -> DevIntr {
         } else if irq == VIRTIO0_IRQ {
             unsafe { virtio_disk_intr() };
         } else if irq != 0 {
-            unsafe {
-                printk(c"unexpected interrupt irq=%d\n".as_ptr(), irq);
-            }
+            kprintln!("unexpected interrupt irq={}", irq);
         }
 
         if irq != 0 {

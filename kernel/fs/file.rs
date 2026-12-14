@@ -4,7 +4,6 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int};
 use core::ptr::{self, NonNull};
 
-use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::pipe::{pipeclose, piperead, pipewrite, Pipe};
@@ -117,7 +116,7 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
 pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
     let _guard = FTABLE.lock.lock();
     if unsafe { (*f).refs } < 1 {
-        unsafe { panic(c"filedup".as_ptr()) };
+        panic!("filedup");
     }
     unsafe { (*f).refs += 1 };
     f
@@ -128,7 +127,7 @@ pub(crate) unsafe fn fileclose(f: *mut File) {
     let guard = FTABLE.lock.lock();
 
     if unsafe { (*f).refs } < 1 {
-        unsafe { panic(c"fileclose".as_ptr()) };
+        panic!("fileclose");
     }
 
     unsafe { (*f).refs -= 1 };
@@ -208,7 +207,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
             }
             Ok(r as c_int)
         },
-        _ => unsafe { panic(c"fileread".as_ptr()) },
+        _ => panic!("fileread"),
     }
 }
 
@@ -261,6 +260,6 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 Err(Errno::Fault)
             }
         }
-        _ => unsafe { panic(c"filewrite".as_ptr()) },
+        _ => panic!("filewrite"),
     }
 }

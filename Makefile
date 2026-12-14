@@ -3,7 +3,7 @@ U=user
 
 OBJS = \
   $K/entry.o \
-  $K/kernel_rust.o \
+  $K/libkernel_rust.a \
   $K/swtch.o \
   $K/trampoline.o \
   $K/kernelvec.o
@@ -89,8 +89,8 @@ $K/trampoline.o: $K/riscv.h $K/memlayout.h
 
 KERNEL_RUST_SRCS = $(wildcard $K/*.rs $K/*/*.rs)
 
-$K/kernel_rust.o: $(KERNEL_RUST_SRCS) shared/layout.rs
-	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=lib --crate-name=kernel_rust --emit=obj -o $@ $K/lib.rs
+$K/libkernel_rust.a: $(KERNEL_RUST_SRCS) shared/layout.rs
+	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=staticlib --crate-name=kernel_rust -o $@ $K/lib.rs
 
 tags: $(OBJS)
 	etags kernel/*.S kernel/*.rs kernel/*/*.rs mkfs/*.rs
@@ -177,7 +177,7 @@ clean:
 	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
 	*/*.o */*.d */*.asm */*.sym \
 	$U/runtime/*.rlib $U/runtime/*.a $U/runtime/*.o \
-	$K/kernel fs.img \
+	$K/kernel $K/libkernel_rust.a fs.img \
 	mkfs/mkfs .gdbinit \
 	$(UPROGS)
 

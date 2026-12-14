@@ -104,13 +104,13 @@ pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
 /// Used by `printk` and by the console echo path.
 #[no_mangle]
 pub(crate) unsafe extern "C" fn uartputc_sync(c: c_int) {
-    let panicking = unsafe { is_panicking() };
+    let panicking = is_panicking();
 
     if !panicking {
         unsafe { push_off() };
     }
 
-    if unsafe { is_panicked() } {
+    if is_panicked() {
         loop {
             core::hint::spin_loop();
         }

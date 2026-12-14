@@ -6,7 +6,6 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
-use crate::dev::printk::panic;
 use crate::proc::process::{mycpu, Cpu};
 
 const SSTATUS_SIE: u64 = 1 << 1;
@@ -60,7 +59,7 @@ impl<T> SpinLock<T> {
         unsafe { push_off() };
 
         if unsafe { self.is_holding() } {
-            unsafe { panic(c"acquire".as_ptr()) };
+            panic!("acquire");
         }
 
         while self.locked.swap(1, Ordering::Acquire) != 0 {
@@ -73,7 +72,7 @@ impl<T> SpinLock<T> {
     /// Release a lock previously acquired with `acquire_raw`.
     pub(crate) unsafe fn release_raw(&self) {
         if !unsafe { self.is_holding() } {
-            unsafe { panic(c"release".as_ptr()) };
+            panic!("release");
         }
 
         self.cpu.store(ptr::null_mut(), Ordering::Relaxed);
@@ -172,10 +171,10 @@ pub(crate) unsafe fn pop_off() {
     let cpu = unsafe { &mut *mycpu() };
 
     if unsafe { intr_get() } {
-        unsafe { panic(c"pop_off - interruptible".as_ptr()) };
+        panic!("pop_off - interruptible");
     }
     if cpu.noff < 1 {
-        unsafe { panic(c"pop_off".as_ptr()) };
+        panic!("pop_off");
     }
 
     cpu.noff -= 1;

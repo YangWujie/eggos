@@ -5,7 +5,6 @@
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
-use crate::dev::printk::panic;
 use crate::string::fill_raw;
 use crate::sync::spinlock::SpinLock;
 
@@ -52,7 +51,7 @@ pub(crate) unsafe extern "C" fn kfree(pa: *mut c_void) {
     let addr = pa as usize;
 
     if !addr.is_multiple_of(PGSIZE) || addr < end_addr() || addr >= PHYSTOP {
-        unsafe { panic(c"kfree".as_ptr()) };
+        panic!("kfree");
     }
 
     // Fill with junk to catch dangling references.

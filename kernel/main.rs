@@ -5,11 +5,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::arch::plic::{plicinit, plicinithart};
 use crate::arch::trap::{trapinit, trapinithart};
 use crate::dev::console::consoleinit;
-use crate::dev::printk::{printk, printkinit};
 use crate::dev::virtio_disk::virtio_disk_init;
 use crate::fs::bio::binit;
 use crate::fs::file::fileinit;
 use crate::fs::vfs::iinit;
+use crate::kprintln;
 use crate::mm::kalloc::kinit;
 use crate::mm::vm::{kvminit, kvminithart};
 use crate::proc::process::{cpuid, procinit, scheduler, userinit};
@@ -21,11 +21,11 @@ pub(crate) unsafe extern "C" fn main() -> ! {
     if unsafe { cpuid() } == 0 {
         unsafe {
             consoleinit();
-            printkinit();
-            printk(c"\n".as_ptr());
-            printk(c"xv6 kernel is booting\n".as_ptr());
-            printk(c"\n".as_ptr());
-
+        }
+        kprintln!();
+        kprintln!("xv6 kernel is booting");
+        kprintln!();
+        unsafe {
             kinit();
             kvminit();
             kvminithart();
@@ -47,8 +47,8 @@ pub(crate) unsafe extern "C" fn main() -> ! {
             core::hint::spin_loop();
         }
 
+        kprintln!("hart {} starting", unsafe { cpuid() });
         unsafe {
-            printk(c"hart %d starting\n".as_ptr(), cpuid());
             kvminithart();
             trapinithart();
             plicinithart();

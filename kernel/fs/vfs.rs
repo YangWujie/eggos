@@ -3,11 +3,11 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 
-use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::file::Stat;
 use crate::fs::log::{initlog, log_write, Txn};
+use crate::kprintln;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
@@ -106,7 +106,7 @@ pub(crate) unsafe extern "C" fn fsinit(dev: c_int) {
     unsafe { readsb(dev as u32, sbp) };
 
     if unsafe { (*sbp).magic } != FSMAGIC {
-        unsafe { panic(c"invalid file system".as_ptr()) };
+        panic!("invalid file system");
     }
 
     unsafe { initlog(dev, sbp) };
@@ -148,7 +148,7 @@ unsafe fn balloc(dev: u32) -> Option<u32> {
         b += BPB;
     }
 
-    unsafe { printk(c"balloc: out of blocks\n".as_ptr()) };
+    kprintln!("balloc: out of blocks");
     None
 }
 
@@ -159,7 +159,7 @@ unsafe fn bfree(dev: u32, b: u32) {
     let idx = (bi / 8) as usize;
 
     if bp.data()[idx] & m == 0 {
-        unsafe { panic(c"freeing free block".as_ptr()) };
+        panic!("freeing free block");
     }
 
     unsafe {
@@ -194,7 +194,7 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
     }
 
     if empty.is_null() {
-        unsafe { panic(c"iget: no inodes".as_ptr()) };
+        panic!("iget: no inodes");
     }
 
     unsafe {
@@ -233,7 +233,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
         inum += 1;
     }
 
-    unsafe { printk(c"ialloc: no inodes\n".as_ptr()) };
+    kprintln!("ialloc: no inodes");
     None
 }
 
@@ -273,7 +273,7 @@ pub(crate) unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
     if ip.is_null() || unsafe { (*ip).refs } < 1 {
-        unsafe { panic(c"ilock".as_ptr()) };
+        panic!("ilock");
     }
 
     unsafe { acquiresleep(ptr::addr_of_mut!((*ip).lock)) };
@@ -302,7 +302,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
         }
 
         if unsafe { (*ip).kind } == 0 {
-            unsafe { panic(c"ilock: no type".as_ptr()) };
+            panic!("ilock: no type");
         }
     }
 }
@@ -313,7 +313,7 @@ pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
         || !unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) }
         || unsafe { (*ip).refs } < 1
     {
-        unsafe { panic(c"iunlock".as_ptr()) };
+        panic!("iunlock");
     }
 
     unsafe { releasesleep(ptr::addr_of_mut!((*ip).lock)) };
@@ -453,9 +453,7 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
 
         let mut ip: *mut Inode = ptr::null_mut();
         if unsafe { (*dip).kind } != 0 && unsafe { (*dip).nlink } == 0 {
-            unsafe {
-                printk(c"ireclaim: orphaned inode %d\n".as_ptr(), inum);
-            }
+            kprintln!("ireclaim: orphaned inode {}", inum);
             ip = unsafe { iget(dev as u32, inum) }.map_or(ptr::null_mut(), |ip| ip.as_ptr());
         }
 
@@ -507,7 +505,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
         return Some(addr);
     }
 
-    unsafe { panic(c"bmap: out of range".as_ptr()) };
+    panic!("bmap: out of range");
 }
 
 #[no_mangle]
@@ -666,7 +664,7 @@ pub(crate) unsafe fn dirlookup(
     poff: *mut u32,
 ) -> Option<NonNull<Inode>> {
     if unsafe { (*dp).kind } != T_DIR {
-        unsafe { panic(c"dirlookup not DIR".as_ptr()) };
+        panic!("dirlookup not DIR");
     }
 
     let mut off = 0u32;
@@ -682,7 +680,7 @@ pub(crate) unsafe fn dirlookup(
             )
         } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
-            unsafe { panic(c"dirlookup read".as_ptr()) };
+            panic!("dirlookup read");
         }
 
         if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) }.is_eq() {
@@ -717,7 +715,7 @@ pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> 
             )
         } != Ok(core::mem::size_of::<Dirent>() as u32)
         {
-            unsafe { panic(c"dirlink read".as_ptr()) };
+            panic!("dirlink read");
         }
         if de.inum == 0 {
             break;

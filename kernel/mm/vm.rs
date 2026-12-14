@@ -4,7 +4,6 @@ use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
 
-use crate::dev::printk::panic;
 use crate::error::{Errno, KResult};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::proc::process::proc_mapstacks;
@@ -68,8 +67,8 @@ fn px(level: u32, va: u64) -> usize {
     ((va >> (12 + 9 * level)) & 0x1ff) as usize
 }
 
-unsafe fn fail(msg: &'static core::ffi::CStr) -> ! {
-    unsafe { panic(msg.as_ptr()) }
+fn fail(msg: &'static str) -> ! {
+    panic!("{}", msg);
 }
 
 #[inline]
@@ -84,7 +83,7 @@ unsafe fn w_satp(x: u64) {
 
 unsafe fn kvmmake() -> PageTable {
     let Some(kpgtbl) = (unsafe { kalloc() }).map(|p| p.cast::<Pte>()) else {
-        unsafe { fail(c"kvmmake") };
+        fail("kvmmake");
     };
     let kpgtbl = kpgtbl.as_ptr();
     unsafe { fill_raw(kpgtbl.cast::<u8>(), 0, PGSIZE as usize) };
@@ -128,7 +127,7 @@ unsafe fn kvmmake() -> PageTable {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: u64, perm: c_int) {
     if unsafe { mappages(kpgtbl, va, sz, pa, perm) }.is_err() {
-        unsafe { fail(c"kvmmap") };
+        fail("kvmmap");
     }
 }
 
@@ -149,7 +148,7 @@ pub(crate) unsafe extern "C" fn kvminithart() {
 
 pub(crate) unsafe fn walk(pagetable: PageTable, va: u64, alloc: c_int) -> Option<NonNull<Pte>> {
     if va >= MAXVA {
-        unsafe { fail(c"walk") };
+        fail("walk");
     }
 
     let mut table = pagetable;
@@ -197,13 +196,13 @@ pub(crate) unsafe fn mappages(
     perm: c_int,
 ) -> KResult<()> {
     if !va.is_multiple_of(PGSIZE) {
-        unsafe { fail(c"mappages: va not aligned") };
+        fail("mappages: va not aligned");
     }
     if !size.is_multiple_of(PGSIZE) {
-        unsafe { fail(c"mappages: size not aligned") };
+        fail("mappages: size not aligned");
     }
     if size == 0 {
-        unsafe { fail(c"mappages: size") };
+        fail("mappages: size");
     }
 
     let mut a = va;
@@ -216,7 +215,7 @@ pub(crate) unsafe fn mappages(
         };
         let pte = pte.as_ptr();
         if unsafe { *pte } & PTE_V != 0 {
-            unsafe { fail(c"mappages: remap") };
+            fail("mappages: remap");
         }
         unsafe { *pte = pa2pte(pa) | perm as u64 | PTE_V };
 
@@ -244,7 +243,7 @@ pub(crate) unsafe extern "C" fn uvmunmap(
     do_free: c_int,
 ) {
     if !va.is_multiple_of(PGSIZE) {
-        unsafe { fail(c"uvmunmap: not aligned") };
+        fail("uvmunmap: not aligned");
     }
 
     let mut a = va;
@@ -339,7 +338,7 @@ unsafe fn freewalk(pagetable: PageTable) {
             unsafe { freewalk(child) };
             unsafe { *pagetable.add(i) = 0 };
         } else if pte & PTE_V != 0 {
-            unsafe { fail(c"freewalk: leaf") };
+            fail("freewalk: leaf");
         }
         i += 1;
     }
@@ -394,7 +393,7 @@ pub(crate) unsafe fn uvmcopy(old: PageTable, new: PageTable, sz: u64) -> KResult
 #[no_mangle]
 pub(crate) unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
     let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
-        unsafe { fail(c"uvmclear") };
+        fail("uvmclear");
     };
     let pte = pte.as_ptr();
     unsafe { *pte &= !PTE_U };

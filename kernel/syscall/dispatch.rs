@@ -1,12 +1,13 @@
 //! System-call argument fetching and dispatch.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::ptr;
 
-use crate::dev::printk::{panic, printk};
 use crate::error::{Errno, KResult};
+use crate::kprintln;
 use crate::mm::vm::{copyin, copyinstr};
 use crate::proc::process::myproc;
+use crate::string::cstr_as_str;
 
 const A0_INDEX: usize = 9;
 const A7_INDEX: usize = 16;
@@ -112,7 +113,7 @@ unsafe fn argraw(n: c_int) -> u64 {
         3 => unsafe { (*tf).regs[A0_INDEX + 3] },
         4 => unsafe { (*tf).regs[A0_INDEX + 4] },
         5 => unsafe { (*tf).regs[A0_INDEX + 5] },
-        _ => unsafe { panic(c"argraw".as_ptr()) },
+        _ => panic!("argraw"),
     }
 }
 
@@ -143,13 +144,11 @@ pub(crate) unsafe fn syscall() {
         }
     }
 
-    unsafe {
-        printk(
-            c"%d %s: unknown sys call %d\n".as_ptr(),
-            (*p).pid,
-            (*p).name.as_ptr() as *const c_char,
-            num,
-        );
-        (*tf).regs[A0_INDEX] = u64::MAX;
-    }
+    kprintln!(
+        "{} {}: unknown sys call {}",
+        unsafe { (*p).pid },
+        cstr_as_str(unsafe { &(*p).name }),
+        num
+    );
+    unsafe { (*tf).regs[A0_INDEX] = u64::MAX };
 }
