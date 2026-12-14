@@ -3,6 +3,7 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::error::{Errno, KResult};
 use crate::fs::{iput, readi, stati, writei, Inode, InodeGuard};
 use crate::log::Txn;
 use crate::pipe::{pipeclose, piperead, pipewrite, Pipe};
@@ -142,52 +143,51 @@ pub(crate) unsafe extern "C" fn fileclose(f: *mut File) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn filestat(f: *mut File, addr: u64) -> c_int {
+pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
     let p = unsafe { myproc() };
 
-    if unsafe { (*f).type_ } == FD_INODE || unsafe { (*f).type_ } == FD_DEVICE {
-        let mut st = Stat::default();
-        unsafe {
-            let _ilock = InodeGuard::lock((*f).ip);
-            stati((*f).ip, &mut st);
-        }
-
-        if unsafe {
-            copyout(
-                (*p).pagetable,
-                (*p).sz,
-                addr,
-                &st as *const Stat as *const u8,
-                core::mem::size_of::<Stat>() as u64,
-            )
-        } < 0
-        {
-            return -1;
-        }
-        return 0;
+    if unsafe { (*f).type_ } != FD_INODE && unsafe { (*f).type_ } != FD_DEVICE {
+        return Err(Errno::Inval);
     }
 
-    -1
+    let mut st = Stat::default();
+    unsafe {
+        let _ilock = InodeGuard::lock((*f).ip);
+        stati((*f).ip, &mut st);
+    }
+
+    if unsafe {
+        copyout(
+            (*p).pagetable,
+            (*p).sz,
+            addr,
+            &st as *const Stat as *const u8,
+            core::mem::size_of::<Stat>() as u64,
+        )
+    } < 0
+    {
+        return Err(Errno::Fault);
+    }
+
+    Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
     if unsafe { (*f).readable } == 0 || n < 0 {
-        return -1;
+        return Err(Errno::BadFd);
     }
 
-    match unsafe { (*f).type_ } {
+    let r = match unsafe { (*f).type_ } {
         FD_PIPE => unsafe { piperead((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };
             if major < 0 || major as usize >= NDEV {
-                return -1;
+                return Err(Errno::Inval);
             }
             let dev = unsafe { devsw[major as usize] };
             match dev.read {
                 Some(read) => unsafe { read(1, addr, n) },
-                None => -1,
+                None => return Err(Errno::Inval),
             }
         }
         FD_INODE => unsafe {
@@ -199,26 +199,31 @@ pub(crate) unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c
             r
         },
         _ => unsafe { panic(c"fileread".as_ptr()) },
+    };
+
+    if r < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(r)
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> c_int {
+pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
     if unsafe { (*f).writable } == 0 || n < 0 {
-        return -1;
+        return Err(Errno::BadFd);
     }
 
-    match unsafe { (*f).type_ } {
+    let r = match unsafe { (*f).type_ } {
         FD_PIPE => unsafe { pipewrite((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };
             if major < 0 || major as usize >= NDEV {
-                return -1;
+                return Err(Errno::Inval);
             }
             let dev = unsafe { devsw[major as usize] };
             match dev.write {
                 Some(write) => unsafe { write(1, addr, n) },
-                None => -1,
+                None => return Err(Errno::Inval),
             }
         }
         FD_INODE => {
@@ -252,5 +257,11 @@ pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> 
             }
         }
         _ => unsafe { panic(c"filewrite".as_ptr()) },
+    };
+
+    if r < 0 {
+        Err(Errno::Fault)
+    } else {
+        Ok(r)
     }
 }

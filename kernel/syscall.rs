@@ -3,10 +3,9 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
-use crate::error::KResult;
+use crate::error::{Errno, KResult};
 use crate::printk::{panic, printk};
 use crate::proc::myproc;
-use crate::string::c_str_len_raw;
 use crate::vm::{copyin, copyinstr};
 
 const A0_INDEX: usize = 9;
@@ -73,31 +72,39 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
     table
 };
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn fetchaddr(addr: u64, ip: *mut u64) -> c_int {
+pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
     let p = unsafe { myproc() };
     let sz = unsafe { (*p).sz };
 
     if addr >= sz || addr.checked_add(8).is_none_or(|end| end > sz) {
-        return -1;
+        return Err(Errno::Fault);
     }
 
-    if unsafe { copyin((*p).pagetable, sz, ip.cast::<u8>(), addr, 8) } != 0 {
-        return -1;
+    let mut value = 0u64;
+    if unsafe {
+        copyin(
+            (*p).pagetable,
+            sz,
+            &mut value as *mut u64 as *mut u8,
+            addr,
+            8,
+        )
+    } != 0
+    {
+        return Err(Errno::Fault);
     }
-    0
+    Ok(value)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn fetchstr(addr: u64, buf: *mut u8, max: c_int) -> c_int {
+pub(crate) unsafe fn fetchstr(addr: u64, buf: *mut u8, max: c_int) -> KResult<()> {
     let p = unsafe { myproc() };
     let sz = unsafe { (*p).sz };
 
     if unsafe { copyinstr((*p).pagetable, sz, buf, addr, max as u64) } < 0 {
-        return -1;
+        return Err(Errno::Fault);
     }
 
-    unsafe { c_str_len_raw(buf) as c_int }
+    Ok(())
 }
 
 unsafe fn argraw(n: c_int) -> u64 {
@@ -115,18 +122,15 @@ unsafe fn argraw(n: c_int) -> u64 {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn argint(n: c_int, ip: *mut c_int) {
+pub(crate) unsafe fn argint(n: c_int, ip: *mut c_int) {
     unsafe { ptr::write(ip, argraw(n) as c_int) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn argaddr(n: c_int, ip: *mut u64) {
+pub(crate) unsafe fn argaddr(n: c_int, ip: *mut u64) {
     unsafe { ptr::write(ip, argraw(n)) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn argstr(n: c_int, buf: *mut u8, max: c_int) -> c_int {
+pub(crate) unsafe fn argstr(n: c_int, buf: *mut u8, max: c_int) -> KResult<()> {
     let mut addr = 0u64;
     unsafe { argaddr(n, &mut addr) };
     unsafe { fetchstr(addr, buf, max) }

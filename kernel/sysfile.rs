@@ -103,12 +103,7 @@ pub(crate) unsafe fn sys_read() -> KResult<u64> {
         return Err(Errno::BadFd);
     }
 
-    let r = unsafe { fileread(f, p, n) };
-    if r < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(r as u64)
-    }
+    Ok(unsafe { fileread(f, p, n)? } as u64)
 }
 
 pub(crate) unsafe fn sys_write() -> KResult<u64> {
@@ -124,12 +119,7 @@ pub(crate) unsafe fn sys_write() -> KResult<u64> {
         return Err(Errno::BadFd);
     }
 
-    let r = unsafe { filewrite(f, p, n) };
-    if r < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(r as u64)
-    }
+    Ok(unsafe { filewrite(f, p, n)? } as u64)
 }
 
 pub(crate) unsafe fn sys_close() -> KResult<u64> {
@@ -155,12 +145,8 @@ pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
         return Err(Errno::BadFd);
     }
 
-    let r = unsafe { filestat(f, st) };
-    if r < 0 {
-        Err(Errno::Fault)
-    } else {
-        Ok(r as u64)
-    }
+    unsafe { filestat(f, st)? };
+    Ok(0)
 }
 
 unsafe fn link_bad(ip: *mut Inode) -> KResult<u64> {
@@ -177,10 +163,9 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     let mut new = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
 
-    if unsafe { argstr(0, old.as_mut_ptr(), MAXPATH as c_int) } < 0
-        || unsafe { argstr(1, new.as_mut_ptr(), MAXPATH as c_int) } < 0
-    {
-        return Err(Errno::Fault);
+    unsafe {
+        argstr(0, old.as_mut_ptr(), MAXPATH as c_int)?;
+        argstr(1, new.as_mut_ptr(), MAXPATH as c_int)?;
     }
 
     let _txn = Txn::begin();
@@ -263,9 +248,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     let mut name = [0u8; DIRSIZ];
     let mut de = Dirent::default();
 
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let _txn = Txn::begin();
     let dp = unsafe {
@@ -414,9 +397,7 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let mut omode = 0 as c_int;
 
     unsafe { argint(1, &mut omode) };
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let _txn = Txn::begin();
 
@@ -488,9 +469,7 @@ pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
 
     let _txn = Txn::begin();
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_DIR, 0, 0) };
     if ip.is_null() {
@@ -512,9 +491,7 @@ pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
         argint(2, &mut minor);
     }
 
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let ip = unsafe {
         create(
@@ -537,9 +514,7 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     let p = unsafe { myproc() };
 
     let _txn = Txn::begin();
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
     if ip.is_null() {
@@ -579,9 +554,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     let mut argv: [*mut c_char; MAXARG] = [ptr::null_mut(); MAXARG];
 
     unsafe { argaddr(1, &mut uargv) };
-    if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        return Err(Errno::Fault);
-    }
+    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
 
     let mut i = 0usize;
     loop {
@@ -590,11 +563,13 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
             return Err(Errno::Fault);
         }
 
-        let mut uarg = 0u64;
-        if unsafe { fetchaddr(uargv.wrapping_add((i * 8) as u64), &mut uarg) } < 0 {
-            unsafe { free_argv(&argv) };
-            return Err(Errno::Fault);
-        }
+        let uarg = match unsafe { fetchaddr(uargv.wrapping_add((i * 8) as u64)) } {
+            Ok(value) => value,
+            Err(e) => {
+                unsafe { free_argv(&argv) };
+                return Err(e);
+            }
+        };
 
         if uarg == 0 {
             unsafe { *argv.get_unchecked_mut(i) = ptr::null_mut() };
@@ -608,9 +583,9 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         }
         unsafe { *argv.get_unchecked_mut(i) = p };
 
-        if unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE) } < 0 {
+        if let Err(e) = unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE) } {
             unsafe { free_argv(&argv) };
-            return Err(Errno::Fault);
+            return Err(e);
         }
 
         i += 1;
