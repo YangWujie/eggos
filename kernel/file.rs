@@ -3,7 +3,7 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
-use crate::fs::{ilock, iput, iunlock, readi, stati, writei, Inode};
+use crate::fs::{iput, readi, stati, writei, Inode, InodeGuard};
 use crate::log::Txn;
 use crate::pipe::{pipeclose, piperead, pipewrite, Pipe};
 use crate::printk::panic;
@@ -149,9 +149,8 @@ pub(crate) unsafe extern "C" fn filestat(f: *mut File, addr: u64) -> c_int {
     if unsafe { (*f).type_ } == FD_INODE || unsafe { (*f).type_ } == FD_DEVICE {
         let mut st = Stat::default();
         unsafe {
-            ilock((*f).ip);
+            let _ilock = InodeGuard::lock((*f).ip);
             stati((*f).ip, &mut st);
-            iunlock((*f).ip);
         }
 
         if unsafe {
@@ -192,12 +191,11 @@ pub(crate) unsafe extern "C" fn fileread(f: *mut File, addr: u64, n: c_int) -> c
             }
         }
         FD_INODE => unsafe {
-            ilock((*f).ip);
+            let _ilock = InodeGuard::lock((*f).ip);
             let r = readi((*f).ip, 1, addr, (*f).off, n as u32);
             if r > 0 {
                 (*f).off += r as u32;
             }
-            iunlock((*f).ip);
             r
         },
         _ => unsafe { panic(c"fileread".as_ptr()) },
@@ -234,14 +232,11 @@ pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> 
                 }
 
                 let _txn = Txn::begin();
-                unsafe { ilock((*f).ip) };
+                let _ilock = unsafe { InodeGuard::lock((*f).ip) };
                 let r =
                     unsafe { writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32) };
-                unsafe {
-                    if r > 0 {
-                        (*f).off += r as u32;
-                    }
-                    iunlock((*f).ip);
+                if r > 0 {
+                    unsafe { (*f).off += r as u32 };
                 }
 
                 if r != n1 {

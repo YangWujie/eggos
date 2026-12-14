@@ -357,6 +357,28 @@ pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
     unsafe { releasesleep(ptr::addr_of_mut!((*ip).lock)) };
 }
 
+/// A locked inode.
+///
+/// Unlocks the inode when the guard is dropped. This guard does not own a
+/// reference; callers that hold one must still call `iput`.
+#[must_use = "the inode is unlocked when the guard is dropped"]
+pub(crate) struct InodeGuard {
+    ip: *mut Inode,
+}
+
+impl InodeGuard {
+    pub(crate) fn lock(ip: *mut Inode) -> InodeGuard {
+        unsafe { ilock(ip) };
+        InodeGuard { ip }
+    }
+}
+
+impl Drop for InodeGuard {
+    fn drop(&mut self) {
+        unsafe { iunlock(self.ip) };
+    }
+}
+
 unsafe fn ifree(dev: u32, inum: u32) {
     let mut bp = bread(dev, iblock(inum));
     let dip = unsafe {
@@ -430,11 +452,10 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
 
         if !ip.is_null() {
             let _txn = Txn::begin();
-            unsafe {
-                ilock(ip);
-                iunlock(ip);
-                iput(ip);
+            {
+                let _ilock = InodeGuard::lock(ip);
             }
+            unsafe { iput(ip) };
         }
 
         inum += 1;
