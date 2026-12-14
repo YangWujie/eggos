@@ -4,7 +4,7 @@ use core::ffi::{c_char, c_int};
 use core::ptr;
 
 use crate::fs::{ilock, iput, iunlock, readi, stati, writei, Inode};
-use crate::log::{begin_op, end_op};
+use crate::log::Txn;
 use crate::pipe::{pipeclose, piperead, pipewrite, Pipe};
 use crate::printk::panic;
 use crate::proc::myproc;
@@ -137,11 +137,8 @@ pub(crate) unsafe extern "C" fn fileclose(f: *mut File) {
     if ff.type_ == FD_PIPE {
         unsafe { pipeclose(ff.pipe, ff.writable as c_int) };
     } else if ff.type_ == FD_INODE || ff.type_ == FD_DEVICE {
-        unsafe {
-            begin_op();
-            iput(ff.ip);
-            end_op();
-        }
+        let _txn = Txn::begin();
+        unsafe { iput(ff.ip) };
     }
 }
 
@@ -236,10 +233,8 @@ pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> 
                     n1 = max as c_int;
                 }
 
-                unsafe {
-                    begin_op();
-                    ilock((*f).ip);
-                }
+                let _txn = Txn::begin();
+                unsafe { ilock((*f).ip) };
                 let r =
                     unsafe { writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32) };
                 unsafe {
@@ -247,7 +242,6 @@ pub(crate) unsafe extern "C" fn filewrite(f: *mut File, addr: u64, n: c_int) -> 
                         (*f).off += r as u32;
                     }
                     iunlock((*f).ip);
-                    end_op();
                 }
 
                 if r != n1 {

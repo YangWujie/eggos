@@ -121,26 +121,57 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
     unsafe { panic(c"bget: no buffers".as_ptr()) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn bread(dev: u32, blockno: u32) -> *mut Buf {
+/// A locked buffer returned by [`bread`].
+///
+/// The buffer is released automatically when the guard is dropped.
+#[must_use = "the buffer is released when the guard is dropped"]
+pub(crate) struct BufGuard {
+    b: *mut Buf,
+}
+
+impl BufGuard {
+    pub(crate) fn as_ptr(&self) -> *mut Buf {
+        self.b
+    }
+}
+
+impl core::ops::Deref for BufGuard {
+    type Target = Buf;
+
+    fn deref(&self) -> &Buf {
+        unsafe { &*self.b }
+    }
+}
+
+impl core::ops::DerefMut for BufGuard {
+    fn deref_mut(&mut self) -> &mut Buf {
+        unsafe { &mut *self.b }
+    }
+}
+
+impl Drop for BufGuard {
+    fn drop(&mut self) {
+        unsafe { brelse(self.b) };
+    }
+}
+
+pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
     let b = unsafe { bget(dev, blockno) };
     if unsafe { (*b).valid } == 0 {
         unsafe { virtio_disk_rw(b, 0) };
         unsafe { (*b).valid = 1 };
     }
-    b
+    BufGuard { b }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn bwrite(b: *mut Buf) {
+pub(crate) unsafe fn bwrite(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
         unsafe { panic(c"bwrite".as_ptr()) };
     }
     unsafe { virtio_disk_rw(b, 1) };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn brelse(b: *mut Buf) {
+pub(crate) unsafe fn brelse(b: *mut Buf) {
     if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
         unsafe { panic(c"brelse".as_ptr()) };
     }
@@ -164,15 +195,13 @@ pub(crate) unsafe extern "C" fn brelse(b: *mut Buf) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn bpin(b: *mut Buf) {
+pub(crate) unsafe fn bpin(b: *mut Buf) {
     let bc = ptr::addr_of_mut!(BCACHE);
     let _guard = unsafe { (*bc).lock.lock() };
     unsafe { (*b).refcnt += 1 };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn bunpin(b: *mut Buf) {
+pub(crate) unsafe fn bunpin(b: *mut Buf) {
     let bc = ptr::addr_of_mut!(BCACHE);
     let _guard = unsafe { (*bc).lock.lock() };
     unsafe { (*b).refcnt -= 1 };

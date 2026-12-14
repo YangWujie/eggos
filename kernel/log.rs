@@ -3,7 +3,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
-use crate::bio::{bpin, bread, brelse, bunpin, bwrite, Buf};
+use crate::bio::{bpin, bread, bunpin, bwrite, Buf};
 use crate::printk::{panic, printk};
 use crate::proc::{sleep, sleep_prepare, wakeup};
 use crate::spinlock::SpinLock;
@@ -105,23 +105,21 @@ unsafe fn install_trans(recovering: c_int) {
             }
         }
 
-        let lbuf = unsafe { bread(log.dev as u32, (log.start + tail + 1) as u32) };
-        let dbuf = unsafe {
-            bread(
-                log.dev as u32,
-                *log.lh.block.get_unchecked(tail as usize) as u32,
-            )
-        };
+        let lbuf = bread(log.dev as u32, (log.start + tail + 1) as u32);
+        let mut dbuf = bread(
+            log.dev as u32,
+            unsafe { *log.lh.block.get_unchecked(tail as usize) } as u32,
+        );
 
         unsafe {
-            copy_raw((*dbuf).data.as_mut_ptr(), (*lbuf).data.as_ptr(), BSIZE);
-            bwrite(dbuf);
+            copy_raw(dbuf.data.as_mut_ptr(), lbuf.data.as_ptr(), BSIZE);
+            bwrite(dbuf.as_ptr());
             if recovering == 0 {
-                bunpin(dbuf);
+                bunpin(dbuf.as_ptr());
             }
-            brelse(lbuf);
-            brelse(dbuf);
         }
+        drop(lbuf);
+        drop(dbuf);
 
         tail += 1;
     }
@@ -129,8 +127,8 @@ unsafe fn install_trans(recovering: c_int) {
 
 unsafe fn read_head() {
     let log = unsafe { &mut *log_ptr() };
-    let buf = unsafe { bread(log.dev as u32, log.start as u32) };
-    let lh = unsafe { (*buf).data.as_ptr() as *const Logheader };
+    let buf = bread(log.dev as u32, log.start as u32);
+    let lh = buf.data.as_ptr() as *const Logheader;
 
     log.lh.n = unsafe { (*lh).n };
     let mut i = 0 as c_int;
@@ -140,14 +138,12 @@ unsafe fn read_head() {
         }
         i += 1;
     }
-
-    unsafe { brelse(buf) };
 }
 
 unsafe fn write_head() {
     let log = unsafe { &mut *log_ptr() };
-    let buf = unsafe { bread(log.dev as u32, log.start as u32) };
-    let hb = unsafe { (*buf).data.as_mut_ptr() as *mut Logheader };
+    let mut buf = bread(log.dev as u32, log.start as u32);
+    let hb = buf.data.as_mut_ptr() as *mut Logheader;
 
     unsafe { (*hb).n = log.lh.n };
     let mut i = 0 as c_int;
@@ -159,8 +155,7 @@ unsafe fn write_head() {
     }
 
     unsafe {
-        bwrite(buf);
-        brelse(buf);
+        bwrite(buf.as_ptr());
     }
 }
 
@@ -234,24 +229,39 @@ pub(crate) unsafe extern "C" fn end_op() {
     }
 }
 
+/// A write-ahead-log transaction.
+///
+/// Begins a transaction on construction and calls `end_op` on drop.
+#[must_use = "the transaction ends when the guard is dropped"]
+pub(crate) struct Txn(());
+
+impl Txn {
+    pub(crate) fn begin() -> Txn {
+        unsafe { begin_op() };
+        Txn(())
+    }
+}
+
+impl Drop for Txn {
+    fn drop(&mut self) {
+        unsafe { end_op() };
+    }
+}
+
 unsafe fn write_log() {
     let log = unsafe { &mut *log_ptr() };
     let mut tail = 0 as c_int;
 
     while tail < log.lh.n {
-        let to = unsafe { bread(log.dev as u32, (log.start + tail + 1) as u32) };
-        let from = unsafe {
-            bread(
-                log.dev as u32,
-                *log.lh.block.get_unchecked(tail as usize) as u32,
-            )
-        };
+        let mut to = bread(log.dev as u32, (log.start + tail + 1) as u32);
+        let from = bread(
+            log.dev as u32,
+            unsafe { *log.lh.block.get_unchecked(tail as usize) } as u32,
+        );
 
         unsafe {
-            copy_raw((*to).data.as_mut_ptr(), (*from).data.as_ptr(), BSIZE);
-            bwrite(to);
-            brelse(from);
-            brelse(to);
+            copy_raw(to.data.as_mut_ptr(), from.data.as_ptr(), BSIZE);
+            bwrite(to.as_ptr());
         }
 
         tail += 1;

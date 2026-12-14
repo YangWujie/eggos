@@ -12,7 +12,7 @@ use crate::fs::{
     nameiparent, readi, writei, Dirent, Inode,
 };
 use crate::kalloc::{kalloc, kfree};
-use crate::log::{begin_op, end_op};
+use crate::log::Txn;
 use crate::pipe::pipealloc;
 use crate::printk::panic;
 use crate::proc::myproc;
@@ -158,7 +158,6 @@ unsafe fn link_bad(ip: *mut Inode) -> u64 {
         (*ip).nlink -= 1;
         iupdate(ip);
         iunlockput(ip);
-        end_op();
     }
     u64::MAX
 }
@@ -175,10 +174,9 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
     let ip = unsafe { namei(old.as_ptr().cast::<c_char>()) };
     if ip.is_null() {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
@@ -186,7 +184,6 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
     if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
         unsafe {
             iunlockput(ip);
-            end_op();
         }
         return u64::MAX;
     }
@@ -222,7 +219,6 @@ pub(crate) unsafe extern "C" fn sys_link() -> u64 {
     unsafe {
         iunlockput(dp);
         iput(ip);
-        end_op();
     }
     0
 }
@@ -261,7 +257,7 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
     let dp = unsafe {
         nameiparent(
             path.as_ptr().cast::<c_char>(),
@@ -269,7 +265,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         )
     };
     if dp.is_null() {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
@@ -280,7 +275,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     {
         unsafe {
             iunlockput(dp);
-            end_op();
         }
         return u64::MAX;
     }
@@ -290,7 +284,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
     if ip.is_null() {
         unsafe {
             iunlockput(dp);
-            end_op();
         }
         return u64::MAX;
     }
@@ -303,7 +296,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         unsafe {
             iunlockput(ip);
             iunlockput(dp);
-            end_op();
         }
         return u64::MAX;
     }
@@ -333,7 +325,6 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
         (*ip).nlink -= 1;
         iupdate(ip);
         iunlockput(ip);
-        end_op();
     }
     0
 }
@@ -424,26 +415,23 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
 
     let ip = if omode & O_CREATE != 0 {
         let ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_FILE, 0, 0) };
         if ip.is_null() {
-            unsafe { end_op() };
             return u64::MAX;
         }
         ip
     } else {
         let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
         if ip.is_null() {
-            unsafe { end_op() };
             return u64::MAX;
         }
         unsafe { ilock(ip) };
         if unsafe { (*ip).type_ } == T_DIR && omode != O_RDONLY {
             unsafe {
                 iunlockput(ip);
-                end_op();
             }
             return u64::MAX;
         }
@@ -455,7 +443,6 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     {
         unsafe {
             iunlockput(ip);
-            end_op();
         }
         return u64::MAX;
     }
@@ -464,7 +451,6 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
     if f.is_null() {
         unsafe {
             iunlockput(ip);
-            end_op();
         }
         return u64::MAX;
     }
@@ -474,7 +460,6 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         unsafe {
             fileclose(f);
             iunlockput(ip);
-            end_op();
         }
         return u64::MAX;
     }
@@ -496,7 +481,6 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         }
 
         iunlock(ip);
-        end_op();
     }
 
     fd as u64
@@ -506,21 +490,18 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
 pub(crate) unsafe extern "C" fn sys_mkdir() -> u64 {
     let mut path = [0u8; MAXPATH];
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
     let ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_DIR, 0, 0) };
     if ip.is_null() {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
     unsafe {
         iunlockput(ip);
-        end_op();
     }
     0
 }
@@ -531,14 +512,13 @@ pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
     let mut major = 0 as c_int;
     let mut minor = 0 as c_int;
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
     unsafe {
         argint(1, &mut major);
         argint(2, &mut minor);
     }
 
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
@@ -551,13 +531,11 @@ pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
         )
     };
     if ip.is_null() {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
     unsafe {
         iunlockput(ip);
-        end_op();
     }
     0
 }
@@ -567,15 +545,13 @@ pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
     let mut path = [0u8; MAXPATH];
     let p = unsafe { myproc() };
 
-    unsafe { begin_op() };
+    let _txn = Txn::begin();
     if unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int) } < 0 {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
     let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) };
     if ip.is_null() {
-        unsafe { end_op() };
         return u64::MAX;
     }
 
@@ -583,7 +559,6 @@ pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
     if unsafe { (*ip).type_ } != T_DIR {
         unsafe {
             iunlockput(ip);
-            end_op();
         }
         return u64::MAX;
     }
@@ -591,7 +566,7 @@ pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
     unsafe {
         iunlock(ip);
         iput((*p).cwd);
-        end_op();
+
         (*p).cwd = ip;
     }
     0

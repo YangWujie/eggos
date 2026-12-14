@@ -9,7 +9,7 @@ use crate::exec::kexec;
 use crate::file::{fileclose, filedup, File};
 use crate::fs::{fsinit, idup, iput, namei, Inode};
 use crate::kalloc::{kalloc, kfree};
-use crate::log::{begin_op, end_op};
+use crate::log::Txn;
 use crate::printk::{panic, printk};
 use crate::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 use crate::string::{copy_cstr_raw, copy_raw};
@@ -529,11 +529,12 @@ pub(crate) unsafe extern "C" fn kexit(status: c_int) -> ! {
         fd += 1;
     }
 
-    unsafe {
-        begin_op();
-        iput((*p).cwd);
-        end_op();
-        (*p).cwd = ptr::null_mut();
+    {
+        let _txn = Txn::begin();
+        unsafe {
+            iput((*p).cwd);
+            (*p).cwd = ptr::null_mut();
+        }
     }
 
     let wait_guard = WAIT_LOCK.lock();
