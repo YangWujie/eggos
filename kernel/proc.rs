@@ -577,7 +577,8 @@ pub(crate) unsafe fn kwait(addr: u64) -> KResult<c_int> {
                                 ptr::addr_of!((*pp).xstate).cast::<u8>(),
                                 4,
                             )
-                        } < 0
+                        }
+                        .is_err()
                     {
                         unsafe {
                             unlock_proc(pp);
@@ -811,35 +812,33 @@ pub(crate) unsafe extern "C" fn killed(p: *mut Proc) -> c_int {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn either_copyout(
+pub(crate) unsafe fn either_copyout(
     user_dst: c_int,
     dst: u64,
     src: *mut c_void,
     len: u64,
-) -> c_int {
+) -> KResult<()> {
     let p = unsafe { myproc() };
     if user_dst != 0 {
         unsafe { copyout((*p).pagetable, (*p).sz, dst, src.cast::<u8>(), len) }
     } else {
         unsafe { copy_raw(dst as *mut u8, src.cast::<u8>(), len as usize) };
-        0
+        Ok(())
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn either_copyin(
+pub(crate) unsafe fn either_copyin(
     dst: *mut c_void,
     user_src: c_int,
     src: u64,
     len: u64,
-) -> c_int {
+) -> KResult<()> {
     let p = unsafe { myproc() };
     if user_src != 0 {
         unsafe { copyin((*p).pagetable, (*p).sz, dst.cast::<u8>(), src, len) }
     } else {
         unsafe { copy_raw(dst.cast::<u8>(), src as *const u8, len as usize) };
-        0
+        Ok(())
     }
 }
 

@@ -218,7 +218,7 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
             if sp < stackbase {
                 break 'body -1;
             }
-            if unsafe { copyout(pagetable, sz, sp, arg, len + 1) } < 0 {
+            if unsafe { copyout(pagetable, sz, sp, arg, len + 1) }.is_err() {
                 break 'body -1;
             }
 
@@ -240,7 +240,8 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
                 ustack.as_ptr() as *const u8,
                 (argc as u64 + 1) * 8,
             )
-        } < 0
+        }
+        .is_err()
         {
             break 'body -1;
         }

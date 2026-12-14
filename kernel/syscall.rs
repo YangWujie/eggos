@@ -81,18 +81,15 @@ pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
     }
 
     let mut value = 0u64;
-    if unsafe {
+    unsafe {
         copyin(
             (*p).pagetable,
             sz,
             &mut value as *mut u64 as *mut u8,
             addr,
             8,
-        )
-    } != 0
-    {
-        return Err(Errno::Fault);
-    }
+        )?
+    };
     Ok(value)
 }
 
@@ -100,10 +97,7 @@ pub(crate) unsafe fn fetchstr(addr: u64, buf: *mut u8, max: c_int) -> KResult<()
     let p = unsafe { myproc() };
     let sz = unsafe { (*p).sz };
 
-    if unsafe { copyinstr((*p).pagetable, sz, buf, addr, max as u64) } < 0 {
-        return Err(Errno::Fault);
-    }
-
+    unsafe { copyinstr((*p).pagetable, sz, buf, addr, max as u64)? };
     Ok(())
 }
 

@@ -164,7 +164,8 @@ pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
             &st as *const Stat as *const u8,
             core::mem::size_of::<Stat>() as u64,
         )
-    } < 0
+    }
+    .is_err()
     {
         return Err(Errno::Fault);
     }

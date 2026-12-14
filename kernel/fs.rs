@@ -634,7 +634,7 @@ pub(crate) unsafe fn readi(
                 .cast::<c_void>()
         };
 
-        if unsafe { either_copyout(user_dst, dst, src, m as u64) } == -1 {
+        if unsafe { either_copyout(user_dst, dst, src, m as u64) }.is_err() {
             return Err(Errno::Fault);
         }
 
@@ -677,7 +677,7 @@ pub(crate) unsafe fn writei(
                 .cast::<c_void>()
         };
 
-        if unsafe { either_copyin(dst, user_src, src, m as u64) } == -1 {
+        if unsafe { either_copyin(dst, user_src, src, m as u64) }.is_err() {
             unsafe { log_write(bp.as_ptr()) };
             break;
         }

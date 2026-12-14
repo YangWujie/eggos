@@ -638,7 +638,8 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
             &fd0 as *const c_int as *const u8,
             4,
         )
-    } < 0
+    }
+    .is_err()
         || unsafe {
             copyout(
                 (*p).pagetable,
@@ -647,7 +648,8 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
                 &fd1 as *const c_int as *const u8,
                 4,
             )
-        } < 0
+        }
+        .is_err()
     {
         unsafe {
             *(*p).ofile.get_unchecked_mut(fd0 as usize) = ptr::null_mut();

@@ -77,7 +77,8 @@ pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int
                 src.wrapping_add(i as u64),
                 nn as u64,
             )
-        } == -1
+        }
+        .is_err()
         {
             break;
         }
@@ -122,7 +123,7 @@ pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_
 
         let mut cbuf = ch;
         if unsafe { either_copyout(user_dst, dst, (&mut cbuf as *mut u8).cast::<c_void>(), 1) }
-            == -1
+            .is_err()
         {
             break;
         }

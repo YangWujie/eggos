@@ -4,6 +4,7 @@ use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::error::{Errno, KResult};
 use crate::kalloc::{kalloc, kfree};
 use crate::printk::panic;
 use crate::proc::proc_mapstacks;
@@ -404,33 +405,32 @@ pub(crate) unsafe extern "C" fn uvmclear(pagetable: PageTable, va: u64) {
     unsafe { *pte &= !PTE_U };
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn copyout(
+pub(crate) unsafe fn copyout(
     pagetable: PageTable,
     psz: u64,
     mut dstva: u64,
     src: *const u8,
     mut len: u64,
-) -> c_int {
+) -> KResult<()> {
     let mut src = src;
 
     while len > 0 {
         let va0 = pg_round_down(dstva);
         if va0 >= MAXVA {
-            return -1;
+            return Err(Errno::Fault);
         }
 
         let mut pa0 = unsafe { walkaddr(pagetable, va0) };
         if pa0 == 0 {
             pa0 = unsafe { vmfault(pagetable, psz, va0, 0) };
             if pa0 == 0 {
-                return -1;
+                return Err(Errno::Fault);
             }
         }
 
         let pte = unsafe { walk(pagetable, va0, 0) };
         if unsafe { *pte } & PTE_W == 0 {
-            return -1;
+            return Err(Errno::Fault);
         }
 
         let mut n = PGSIZE - (dstva - va0);
@@ -445,17 +445,16 @@ pub(crate) unsafe extern "C" fn copyout(
         dstva = va0 + PGSIZE;
     }
 
-    0
+    Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn copyin(
+pub(crate) unsafe fn copyin(
     pagetable: PageTable,
     psz: u64,
     dst: *mut u8,
     mut srcva: u64,
     mut len: u64,
-) -> c_int {
+) -> KResult<()> {
     let mut dst = dst;
 
     while len > 0 {
@@ -464,7 +463,7 @@ pub(crate) unsafe extern "C" fn copyin(
         if pa0 == 0 {
             pa0 = unsafe { vmfault(pagetable, psz, va0, 1) };
             if pa0 == 0 {
-                return -1;
+                return Err(Errno::Fault);
             }
         }
 
@@ -480,17 +479,16 @@ pub(crate) unsafe extern "C" fn copyin(
         srcva = va0 + PGSIZE;
     }
 
-    0
+    Ok(())
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn copyinstr(
+pub(crate) unsafe fn copyinstr(
     pagetable: PageTable,
     psz: u64,
     dst: *mut u8,
     mut srcva: u64,
     mut max: u64,
-) -> c_int {
+) -> KResult<()> {
     let mut dst = dst;
     let mut got_null = false;
 
@@ -500,7 +498,7 @@ pub(crate) unsafe extern "C" fn copyinstr(
         if pa0 == 0 {
             pa0 = unsafe { vmfault(pagetable, psz, va0, 1) };
             if pa0 == 0 {
-                return -1;
+                return Err(Errno::Fault);
             }
         }
 
@@ -528,9 +526,9 @@ pub(crate) unsafe extern "C" fn copyinstr(
     }
 
     if got_null {
-        0
+        Ok(())
     } else {
-        -1
+        Err(Errno::Fault)
     }
 }
 

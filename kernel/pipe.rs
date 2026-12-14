@@ -131,7 +131,8 @@ pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) ->
                     addr.wrapping_add(i as u64),
                     1,
                 )
-            } == -1
+            }
+            .is_err()
             {
                 if i == 0 {
                     i = -1;
@@ -191,7 +192,8 @@ pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> 
                 &ch,
                 1,
             )
-        } == -1
+        }
+        .is_err()
         {
             if i == 0 {
                 i = -1;
