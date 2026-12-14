@@ -1,0 +1,12 @@
+[package]
+name = "xv6-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "xv6_kernel"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+xv6-shared = { path = "../shared" }

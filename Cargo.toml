@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "shared",
+    "kernel",
+    "mkfs",
+    "user/runtime",
+    "user",
+]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+panic = "abort"

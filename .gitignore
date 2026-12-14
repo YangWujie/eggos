@@ -6,6 +6,7 @@ _*
 *.sym
 *.img
 /mkfs/mkfs
+/target/
 /kernel/kernel
 /kernel/libkernel_rust.a
 /user/usys.S

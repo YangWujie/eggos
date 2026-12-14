@@ -1,9 +1,14 @@
 K=kernel
 U=user
 
-OBJS = \
+RUST_TARGET = riscv64gc-unknown-none-elf
+CARGO = cargo
+TARGET_DIR = target/$(RUST_TARGET)/release
+KERNEL_LIB = $(TARGET_DIR)/libxv6_kernel.a
+MKFS = target/release/mkfs
+
+ASM_OBJS = \
   $K/entry.o \
-  $K/libkernel_rust.a \
   $K/swtch.o \
   $K/trampoline.o \
   $K/kernelvec.o
@@ -35,49 +40,20 @@ MIN_QEMU_VERSION = 7.2
 
 CC = $(TOOLPREFIX)gcc
 LD = $(TOOLPREFIX)ld
-OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
-
-# Rust toolchain for freestanding riscv64 user programs.
-RUSTC = rustc
-RUST_TARGET = riscv64gc-unknown-none-elf
-RUSTFLAGS = --target=$(RUST_TARGET) --edition=2021 -O -C panic=abort -C relocation-model=static
-KERNEL_RUSTFLAGS = --target=$(RUST_TARGET) --edition=2021 -O -C panic=abort \
-	-C relocation-model=static -C code-model=medium
 
 # Deterministic builds.
 DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
 
-CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
-CFLAGS += $(DETFLAGS)
-CFLAGS += -march=rv64gc
-CFLAGS += -std=gnu99
-CFLAGS += -MD
-CFLAGS += -mcmodel=medany
-CFLAGS += -ffreestanding
-CFLAGS += -fno-common -nostdlib
-CFLAGS += -fno-delete-null-pointer-checks
-CFLAGS += -fno-builtin-strncpy -fno-builtin-strncmp -fno-builtin-strlen -fno-builtin-memset
-CFLAGS += -fno-builtin-memmove -fno-builtin-memcmp -fno-builtin-log -fno-builtin-bzero
-CFLAGS += -fno-builtin-strchr -fno-builtin-exit -fno-builtin-malloc -fno-builtin-putc
-CFLAGS += -fno-builtin-free
-CFLAGS += -fno-builtin-memcpy -Wno-main
-CFLAGS += -fno-builtin-printf -fno-builtin-fprintf -fno-builtin-vprintf
-CFLAGS += -I.
-CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
-
-# Disable PIE when possible (for Ubuntu 16.10 toolchain)
-ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]no-pie'),)
-CFLAGS += -fno-pie -no-pie
-endif
-ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]nopie'),)
-CFLAGS += -fno-pie -nopie
-endif
-
 LDFLAGS = -z max-page-size=4096
 
-$K/kernel: $(OBJS) $K/kernel.ld
-	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $(OBJS) 
+.PHONY: cargo-kernel cargo-user cargo-mkfs fmt clippy test-host clean qemu qemu-gdb check-qemu-version print-gdbport
+
+cargo-kernel:
+	$(CARGO) build --release --target $(RUST_TARGET) -p xv6-kernel
+
+$K/kernel: $(ASM_OBJS) $K/kernel.ld cargo-kernel
+	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $K/entry.o $(KERNEL_LIB) $K/swtch.o $K/trampoline.o $K/kernelvec.o
 	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
 	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
 
@@ -87,99 +63,60 @@ $K/%.o: $K/%.S
 # trampoline.S includes these headers.
 $K/trampoline.o: $K/riscv.h $K/memlayout.h
 
-KERNEL_RUST_SRCS = $(wildcard $K/*.rs $K/*/*.rs)
-
-$K/libkernel_rust.a: $(KERNEL_RUST_SRCS) shared/layout.rs shared/abi.rs
-	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=staticlib --crate-name=kernel_rust -o $@ $K/lib.rs
-
-tags: $(OBJS)
-	etags kernel/*.S kernel/*.rs kernel/*/*.rs mkfs/*.rs
+tags: $(ASM_OBJS)
+	etags kernel/*.S kernel/*.rs kernel/*/*.rs shared/*.rs mkfs/*.rs
 
 # ---------------------------------------------------------------------------
-# Rust user runtime and programs.
+# Rust user programs and mkfs (built via Cargo workspace).
 # ---------------------------------------------------------------------------
 
-RUST_SRCS = \
-	$U/runtime/lib.rs \
-	$U/runtime/sys.rs \
-	$U/runtime/mem.rs \
-	$U/runtime/ulib.rs
+USER_BINS = \
+	cat \
+	echo \
+	forktest \
+	grep \
+	init \
+	kill \
+	ln \
+	ls \
+	mkdir \
+	rm \
+	sh \
+	stressfs \
+	grind \
+	wc \
+	zombie \
+	logstress \
+	forphan \
+	dorphan \
+	sync \
+	hello_rust \
+	usertests
 
-RUSTLIB = $U/runtime/libxv6user.rlib
-RUSTSTATIC = $U/runtime/libxv6user.a
+UPROGS = $(addprefix $U/_,$(USER_BINS))
 
-$(RUSTLIB): $(RUST_SRCS) shared/abi.rs shared/layout.rs
-	$(RUSTC) $(RUSTFLAGS) --crate-type=rlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
+cargo-user:
+	$(CARGO) build --release --target $(RUST_TARGET) -p xv6-user
 
-$(RUSTSTATIC): $(RUST_SRCS) shared/abi.rs shared/layout.rs
-	$(RUSTC) $(RUSTFLAGS) --crate-type=staticlib --crate-name=xv6user -o $@ $U/runtime/lib.rs
-
-RUSTPROGS=\
-	$U/_cat\
-	$U/_echo\
-	$U/_forktest\
-	$U/_grep\
-	$U/_init\
-	$U/_kill\
-	$U/_ln\
-	$U/_ls\
-	$U/_mkdir\
-	$U/_rm\
-	$U/_sh\
-	$U/_stressfs\
-	$U/_grind\
-	$U/_wc\
-	$U/_zombie\
-	$U/_logstress\
-	$U/_forphan\
-	$U/_dorphan\
-	$U/_sync\
-	$U/_hello_rust
-
-RUSTOBJS = $(patsubst $U/_%,$U/%.o,$(RUSTPROGS))
-
-$(RUSTOBJS): $U/%.o: $U/%.rs $(RUSTLIB)
-	$(RUSTC) $(RUSTFLAGS) --crate-type=lib --emit=obj --extern xv6user=$(RUSTLIB) -o $@ $<
-
-$(RUSTPROGS): $U/_%: $U/%.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
-	$(LD) $(LDFLAGS) --gc-sections -s --start-group -e start -T $U/user.ld \
-		-o $@ $< $(RUSTLIB) $(RUSTSTATIC) --end-group
+$(UPROGS): $U/_%: cargo-user
+	cp $(TARGET_DIR)/$* $@
 	$(OBJDUMP) -S $@ > $U/$*.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/$*.sym
 
-# usertests is Rust too now.
-$U/usertests.o: $U/usertests.rs $(RUSTLIB)
-	$(RUSTC) $(RUSTFLAGS) --crate-type=lib --emit=obj --extern xv6user=$(RUSTLIB) -o $@ $U/usertests.rs
+cargo-mkfs:
+	$(CARGO) build --release -p mkfs
 
-$U/_usertests: $U/usertests.o $(RUSTLIB) $(RUSTSTATIC) $U/user.ld
-	$(LD) $(LDFLAGS) --gc-sections -s --start-group -e start -T $U/user.ld \
-		-o $@ $< $(RUSTLIB) $(RUSTSTATIC) --end-group
-	$(OBJDUMP) -S $@ > $U/usertests.asm
-	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/usertests.sym
+fs.img: cargo-mkfs README $(UPROGS)
+	$(MKFS) fs.img README $(UPROGS)
 
-mkfs/mkfs: mkfs/mkfs.rs shared/layout.rs
-	$(RUSTC) --edition=2021 -O -o $@ $<
-
-# Prevent deletion of intermediate files, e.g. cat.o, after first build, so
-# that disk image changes after first build are persistent until clean.  More
-# details:
-# http://www.gnu.org/software/make/manual/html_node/Chained-Rules.html
-.PRECIOUS: %.o
-
-UPROGS = $(RUSTPROGS) $U/_usertests
-
-fs.img: mkfs/mkfs README $(UPROGS)
-	mkfs/mkfs fs.img README $(UPROGS)
-
--include kernel/*.d user/*.d
-
-clean: 
+clean:
 	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
 	*/*.o */*.d */*.asm */*.sym \
 	$U/runtime/*.rlib $U/runtime/*.a $U/runtime/*.o \
 	$K/kernel $K/libkernel_rust.a fs.img \
 	mkfs/mkfs .gdbinit \
 	$(UPROGS)
+	$(CARGO) clean
 
 # try to generate a unique GDB port
 GDBPORT = $(shell expr `id -u` % 5000 + 25000)
@@ -216,6 +153,12 @@ check-qemu-version:
 		exit 1; \
 	fi
 
-.PHONY: fmt
 fmt:
-	rustfmt --edition 2021 $(wildcard kernel/*.rs kernel/*/*.rs shared/*.rs user/*.rs user/runtime/*.rs mkfs/*.rs)
+	$(CARGO) fmt --all
+
+clippy:
+	$(CARGO) clippy --target $(RUST_TARGET) -p xv6-kernel -p xv6user -p xv6-user -- -D warnings
+	$(CARGO) clippy -p xv6-shared -p mkfs -- -D warnings
+
+test-host:
+	$(CARGO) test -p xv6-shared -p mkfs

@@ -1,4 +1,5 @@
 #![no_std]
+#![no_main]
 
 use xv6user::sys;
 use xv6user::{eprintln, format, println, Stat, String, DIRSIZ, O_RDONLY, T_DEVICE, T_DIR, T_FILE};

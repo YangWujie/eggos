@@ -7,11 +7,8 @@
 //! synchronization, memory management, filesystem, processes, devices, and
 //! syscall entry. C-compatible exports remain only at the assembly boundary.
 
-#[path = "../shared/abi.rs"]
-pub mod abi;
-
-#[path = "../shared/layout.rs"]
-pub mod fs_layout;
+pub use xv6_shared::abi;
+pub use xv6_shared::layout as fs_layout;
 
 pub mod arch {
     pub mod plic;

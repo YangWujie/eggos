@@ -1,4 +1,5 @@
 #![no_std]
+#![no_main]
 
 //! Run random system calls in parallel forever (port of grind.c).
 

@@ -1,4 +1,5 @@
 #![no_std]
+#![no_main]
 
 //! Rust port of xv6's `usertests`: test bodies followed by the test runner.
 

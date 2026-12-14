@@ -10,11 +10,8 @@
 
 extern crate alloc;
 
-#[path = "../../shared/abi.rs"]
-pub mod abi;
-#[path = "../../shared/layout.rs"]
-#[allow(dead_code)]
-mod layout;
+pub use xv6_shared::abi;
+use xv6_shared::layout;
 
 mod mem;
 pub mod sys;

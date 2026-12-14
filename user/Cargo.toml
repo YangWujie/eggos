@@ -1,0 +1,92 @@
+[package]
+name = "xv6-user"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+xv6user = { path = "runtime" }
+
+[[bin]]
+name = "cat"
+path = "cat.rs"
+
+[[bin]]
+name = "echo"
+path = "echo.rs"
+
+[[bin]]
+name = "forktest"
+path = "forktest.rs"
+
+[[bin]]
+name = "grep"
+path = "grep.rs"
+
+[[bin]]
+name = "init"
+path = "init.rs"
+
+[[bin]]
+name = "kill"
+path = "kill.rs"
+
+[[bin]]
+name = "ln"
+path = "ln.rs"
+
+[[bin]]
+name = "ls"
+path = "ls.rs"
+
+[[bin]]
+name = "mkdir"
+path = "mkdir.rs"
+
+[[bin]]
+name = "rm"
+path = "rm.rs"
+
+[[bin]]
+name = "sh"
+path = "sh.rs"
+
+[[bin]]
+name = "stressfs"
+path = "stressfs.rs"
+
+[[bin]]
+name = "grind"
+path = "grind.rs"
+
+[[bin]]
+name = "wc"
+path = "wc.rs"
+
+[[bin]]
+name = "zombie"
+path = "zombie.rs"
+
+[[bin]]
+name = "logstress"
+path = "logstress.rs"
+
+[[bin]]
+name = "forphan"
+path = "forphan.rs"
+
+[[bin]]
+name = "dorphan"
+path = "dorphan.rs"
+
+[[bin]]
+name = "sync"
+path = "sync.rs"
+
+[[bin]]
+name = "hello_rust"
+path = "hello_rust.rs"
+
+[[bin]]
+name = "usertests"
+path = "usertests.rs"

@@ -1,4 +1,5 @@
 #![no_std]
+#![no_main]
 
 //! The xv6 shell, ported to Rust.
 

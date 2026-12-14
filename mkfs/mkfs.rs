@@ -8,11 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::process;
 
-#[path = "../shared/layout.rs"]
-#[allow(dead_code)]
-mod layout;
-
-use layout::*;
+use xv6_shared::layout::*;
 
 struct Disk {
     file: File,

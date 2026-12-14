@@ -1,4 +1,5 @@
 #![no_std]
+#![no_main]
 
 use xv6user::sys;
 use xv6user::{atoi_str, eprintln, String};
