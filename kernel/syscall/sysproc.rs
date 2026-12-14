@@ -1,19 +1,13 @@
 //! Process-related system calls.
 
-use core::ffi::{c_int, c_void};
-use core::ptr;
+use core::ffi::c_int;
 
 use crate::abi::SBRK_EAGER;
-use crate::arch::trap::{ticks, TICKS_LOCK};
+use crate::arch::trap::{ticks_chan, TICKS};
 use crate::error::{Errno, KResult};
 use crate::param::TRAPFRAME;
 use crate::proc::process::{exit, fork, growproc, kill, killed, myproc, wait};
 use crate::syscall::dispatch::{argaddr, argint};
-
-#[inline]
-unsafe fn read_ticks() -> u32 {
-    unsafe { ptr::read_volatile(ptr::addr_of!(ticks)) }
-}
 
 pub(crate) unsafe fn sys_exit() -> KResult<u64> {
     let mut n = 0 as c_int;
@@ -69,19 +63,17 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
         n = 0;
     }
 
-    let mut guard = TICKS_LOCK.lock();
-    let ticks0 = unsafe { read_ticks() };
+    let mut ticks = TICKS.lock();
+    let ticks0 = *ticks;
 
-    while unsafe { read_ticks() }.wrapping_sub(ticks0) < n as u32 {
+    while ticks.wrapping_sub(ticks0) < n as u32 {
         if unsafe { killed(myproc()) } {
-            drop(guard);
             return Err(Errno::Fault);
         }
 
-        guard = guard.sleep(ptr::addr_of!(ticks).cast::<c_void>());
+        ticks = ticks.sleep(ticks_chan());
     }
 
-    drop(guard);
     Ok(0)
 }
 
@@ -93,6 +85,5 @@ pub(crate) unsafe fn sys_kill() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_uptime() -> KResult<u64> {
-    let _guard = TICKS_LOCK.lock();
-    Ok(unsafe { read_ticks() as u64 })
+    Ok(*TICKS.lock() as u64)
 }

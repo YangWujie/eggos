@@ -2,6 +2,7 @@
 
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::arch::riscv::{
     make_satp, pa2pte, pg_round_down, pg_round_up, pte2pa, pte_flags, px, sfence_vma, w_satp,
@@ -16,7 +17,7 @@ use crate::string::{copy_raw, fill_raw};
 type Pte = u64;
 type PageTable = *mut Pte;
 
-static mut KERNEL_PAGETABLE: PageTable = ptr::null_mut();
+static KERNEL_PAGETABLE: AtomicPtr<Pte> = AtomicPtr::new(ptr::null_mut());
 
 extern "C" {
     static etext: u8;
@@ -97,14 +98,14 @@ pub(crate) unsafe extern "C" fn kvmmap(kpgtbl: PageTable, va: u64, pa: u64, sz: 
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn kvminit() {
-    unsafe { KERNEL_PAGETABLE = kvmmake() };
+    KERNEL_PAGETABLE.store(unsafe { kvmmake() }, Ordering::Release);
 }
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn kvminithart() {
     unsafe { sfence_vma() };
 
-    let pt = unsafe { KERNEL_PAGETABLE };
+    let pt = KERNEL_PAGETABLE.load(Ordering::Acquire);
     unsafe { w_satp(make_satp(pt)) };
 
     unsafe { sfence_vma() };

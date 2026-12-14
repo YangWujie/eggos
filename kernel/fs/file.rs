@@ -31,11 +31,33 @@ pub(crate) struct Devsw {
     pub(crate) write: Option<DevFn>,
 }
 
-#[no_mangle]
-pub(crate) static mut devsw: [Devsw; NDEV] = [Devsw {
-    read: None,
-    write: None,
-}; NDEV];
+struct DevTable([UnsafeCell<Devsw>; NDEV]);
+
+// SAFETY: device drivers are registered once during single-hart boot before
+// `STARTED` is released, and entries are only read thereafter.
+unsafe impl Sync for DevTable {}
+
+static DEVSW: DevTable = DevTable(
+    [const {
+        UnsafeCell::new(Devsw {
+            read: None,
+            write: None,
+        })
+    }; NDEV],
+);
+
+/// Register a character device during single-hart boot initialization.
+pub(crate) unsafe fn register_dev(major: usize, dev: Devsw) {
+    unsafe { *DEVSW.0[major].get() = dev };
+}
+
+#[inline]
+fn get_dev(major: i16) -> Option<Devsw> {
+    if major < 0 || major as usize >= NDEV {
+        return None;
+    }
+    Some(unsafe { *DEVSW.0[major as usize].get() })
+}
 
 #[derive(Clone, Copy)]
 pub struct File {
@@ -178,11 +200,9 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
     match unsafe { (*f).kind } {
         FD_PIPE => unsafe { piperead((*f).pipe, addr, n) },
         FD_DEVICE => {
-            let major = unsafe { (*f).major };
-            if major < 0 || major as usize >= NDEV {
+            let Some(dev) = get_dev(unsafe { (*f).major }) else {
                 return Err(Errno::Inval);
-            }
-            let dev = unsafe { devsw[major as usize] };
+            };
             match dev.read {
                 Some(read) => unsafe { read(1, addr, n) },
                 None => Err(Errno::Inval),
@@ -208,11 +228,9 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
     match unsafe { (*f).kind } {
         FD_PIPE => unsafe { pipewrite((*f).pipe, addr, n) },
         FD_DEVICE => {
-            let major = unsafe { (*f).major };
-            if major < 0 || major as usize >= NDEV {
+            let Some(dev) = get_dev(unsafe { (*f).major }) else {
                 return Err(Errno::Inval);
-            }
-            let dev = unsafe { devsw[major as usize] };
+            };
             match dev.write {
                 Some(write) => unsafe { write(1, addr, n) },
                 None => Err(Errno::Inval),

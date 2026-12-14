@@ -1,5 +1,6 @@
 //! File system: blocks, inodes, directories, and path lookup.
 
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 
@@ -50,44 +51,43 @@ impl Inode {
     }
 }
 
+struct SbCell(UnsafeCell<Superblock>);
+
+// SAFETY: `SB` is initialized once in `fsinit` before any process can perform
+// filesystem operations, and is only read thereafter.
+unsafe impl Sync for SbCell {}
+
 struct Itable {
     lock: SpinLock,
-    inode: [Inode; NINODE],
+    inodes: [UnsafeCell<Inode>; NINODE],
 }
 
-impl Itable {
-    const fn new() -> Self {
-        Self {
-            lock: SpinLock::new(b"itable\0"),
-            inode: [const { Inode::new() }; NINODE],
-        }
-    }
-}
+// SAFETY: `lock` serializes slot allocation and `refs` updates; individual
+// inodes are accessed via `UnsafeCell::get` without aliasing `&mut` arrays.
+unsafe impl Sync for Itable {}
 
 const _: () = assert!(core::mem::size_of::<Dinode>() == 64);
 const _: () = assert!(core::mem::size_of::<Dirent>() == 16);
 
-static mut SB: Superblock = Superblock::new();
-static mut ITABLE: Itable = Itable::new();
+static SB: SbCell = SbCell(UnsafeCell::new(Superblock::new()));
+static ITABLE: Itable = Itable {
+    lock: SpinLock::new(b"itable\0"),
+    inodes: [const { UnsafeCell::new(Inode::new()) }; NINODE],
+};
 
 #[inline]
-fn sb() -> *const Superblock {
-    ptr::addr_of!(SB)
-}
-
-#[inline]
-fn itable() -> *mut Itable {
-    ptr::addr_of_mut!(ITABLE)
+fn sb() -> &'static Superblock {
+    unsafe { &*SB.0.get() }
 }
 
 #[inline]
 fn iblock(inum: u32) -> u32 {
-    inum / IPB + unsafe { (*sb()).inodestart }
+    inum / IPB + sb().inodestart
 }
 
 #[inline]
 fn bblock(b: u32) -> u32 {
-    b / BPB + unsafe { (*sb()).bmapstart }
+    b / BPB + sb().bmapstart
 }
 
 unsafe fn readsb(dev: u32, out: *mut Superblock) {
@@ -103,7 +103,7 @@ unsafe fn readsb(dev: u32, out: *mut Superblock) {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn fsinit(dev: c_int) {
-    let sbp = ptr::addr_of_mut!(SB);
+    let sbp = SB.0.get();
     unsafe { readsb(dev as u32, sbp) };
 
     if unsafe { (*sbp).magic } != FSMAGIC {
@@ -126,11 +126,11 @@ unsafe fn balloc(dev: u32) -> Option<u32> {
     let sbp = sb();
     let mut b = 0u32;
 
-    while b < unsafe { (*sbp).size } {
+    while b < sbp.size {
         let mut bp = bread(dev, bblock(b));
         let mut bi = 0u32;
 
-        while bi < BPB && b + bi < unsafe { (*sbp).size } {
+        while bi < BPB && b + bi < sbp.size {
             let m = 1u8 << (bi % 8);
             let idx = (bi / 8) as usize;
 
@@ -175,14 +175,11 @@ pub(crate) unsafe extern "C" fn iinit() {
 }
 
 unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
-    let it = itable();
-    let base = unsafe { ptr::addr_of_mut!((*it).inode).cast::<Inode>() };
-    let guard = unsafe { (*it).lock.lock() };
+    let guard = ITABLE.lock.lock();
     let mut empty: *mut Inode = ptr::null_mut();
 
-    let mut i = 0usize;
-    while i < NINODE {
-        let ip = unsafe { base.add(i) };
+    for slot in &ITABLE.inodes {
+        let ip = slot.get();
         if unsafe { (*ip).refs } > 0 && unsafe { (*ip).dev == dev && (*ip).inum == inum } {
             unsafe { (*ip).refs += 1 };
             drop(guard);
@@ -191,7 +188,6 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
         if empty.is_null() && unsafe { (*ip).refs == 0 } {
             empty = ip;
         }
-        i += 1;
     }
 
     if empty.is_null() {
@@ -212,7 +208,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
     let sbp = sb();
     let mut inum = 1u32;
 
-    while inum < unsafe { (*sbp).ninodes } {
+    while inum < sbp.ninodes {
         let mut bp = bread(dev, iblock(inum));
         let dip = unsafe {
             bp.data_mut()
@@ -265,8 +261,7 @@ pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
-    let it = itable();
-    let _guard = unsafe { (*it).lock.lock() };
+    let _guard = ITABLE.lock.lock();
     unsafe { (*ip).refs += 1 };
     ip
 }
@@ -402,8 +397,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
-    let it = itable();
-    let mut guard = unsafe { (*it).lock.lock() };
+    let mut guard = ITABLE.lock.lock();
 
     let last = unsafe { (*ip).refs == 1 && (*ip).valid != 0 && (*ip).nlink == 0 };
     let dev = unsafe { (*ip).dev };
@@ -419,7 +413,7 @@ pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
             releasesleep(ptr::addr_of_mut!((*ip).lock));
         }
 
-        guard = unsafe { (*it).lock.lock() };
+        guard = ITABLE.lock.lock();
     }
 
     unsafe { (*ip).refs -= 1 };
@@ -443,7 +437,7 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
     let sbp = sb();
     let mut inum = 1u32;
 
-    while inum < unsafe { (*sbp).ninodes } {
+    while inum < sbp.ninodes {
         let bp = bread(dev as u32, iblock(inum));
         let dip = unsafe {
             bp.data()

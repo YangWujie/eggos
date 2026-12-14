@@ -24,11 +24,13 @@ pub(crate) enum DevIntr {
     Timer,
 }
 
-#[export_name = "tickslock"]
-pub(crate) static TICKS_LOCK: SpinLock = SpinLock::new(b"time\0");
+pub(crate) static TICKS: SpinLock<u32> = SpinLock::new_with(b"time\0", 0);
+static TICKS_CHAN: u8 = 0;
 
-#[no_mangle]
-pub static mut ticks: u32 = 0;
+#[inline]
+pub(crate) fn ticks_chan() -> *const c_void {
+    ptr::addr_of!(TICKS_CHAN).cast::<c_void>()
+}
 
 extern "C" {
     static trampoline: u8;
@@ -190,12 +192,9 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn clockintr() {
     if unsafe { cpuid() } == 0 {
-        let _guard = TICKS_LOCK.lock();
-        unsafe {
-            let t = ptr::read_volatile(ptr::addr_of!(ticks));
-            ptr::write_volatile(ptr::addr_of_mut!(ticks), t.wrapping_add(1));
-            wakeup(ptr::addr_of_mut!(ticks).cast::<c_void>());
-        }
+        let mut t = TICKS.lock();
+        *t = t.wrapping_add(1);
+        unsafe { wakeup(ticks_chan().cast_mut()) };
     }
 
     unsafe { w_stimecmp(r_time() + 1_000_000) };

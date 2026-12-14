@@ -9,7 +9,7 @@ use core::ptr;
 use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
-use crate::fs::file::{devsw, Devsw};
+use crate::fs::file::{register_dev, Devsw};
 use crate::proc::process::{either_copyin, either_copyout, killed, myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
 
@@ -186,13 +186,13 @@ pub(crate) unsafe fn consoleinit() {
     // CONS is statically initialized.
     unsafe { uartinit() };
 
-    let entry = unsafe {
-        ptr::addr_of_mut!(devsw)
-            .cast::<Devsw>()
-            .add(CONSOLE as usize)
-    };
     unsafe {
-        (*entry).read = Some(consoleread);
-        (*entry).write = Some(consolewrite);
+        register_dev(
+            CONSOLE as usize,
+            Devsw {
+                read: Some(consoleread),
+                write: Some(consolewrite),
+            },
+        );
     }
 }

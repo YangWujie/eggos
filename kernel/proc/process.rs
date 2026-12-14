@@ -3,7 +3,7 @@
 use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::arch::riscv::{
     intr_get, intr_off, intr_on, make_satp, r_tp, PGSIZE, PTE_R, PTE_W, PTE_X,
@@ -151,9 +151,8 @@ const _: () = assert!(core::mem::size_of::<Trapframe>() == TRAPFRAME_SIZE);
 static mut PROCS: [Proc; NPROC] = [const { Proc::new() }; NPROC];
 static mut CPUS: [Cpu; NCPU] = [Cpu::new(); NCPU];
 
-static mut INITPROC: *mut Proc = ptr::null_mut();
-static mut NEXT_PID: c_int = 1;
-static PID_LOCK: SpinLock = SpinLock::new(b"nextpid\0");
+static INITPROC: AtomicPtr<Proc> = AtomicPtr::new(ptr::null_mut());
+static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static WAIT_LOCK: SpinLock = SpinLock::new(b"wait_lock\0");
 static FIRST_FORKRET: AtomicBool = AtomicBool::new(true);
 
@@ -226,11 +225,8 @@ pub(crate) unsafe extern "C" fn myproc() -> *mut Proc {
     p
 }
 
-unsafe fn allocpid() -> c_int {
-    let _guard = PID_LOCK.lock();
-    let pid = unsafe { NEXT_PID };
-    unsafe { NEXT_PID = pid + 1 };
-    pid
+fn allocpid() -> c_int {
+    NEXT_PID.fetch_add(1, Ordering::Relaxed)
 }
 
 unsafe fn allocproc() -> *mut Proc {
@@ -356,7 +352,7 @@ pub(crate) unsafe extern "C" fn proc_freepagetable(pagetable: *mut u64, sz: u64)
 #[no_mangle]
 pub(crate) unsafe extern "C" fn userinit() {
     let p = unsafe { allocproc() };
-    unsafe { INITPROC = p };
+    INITPROC.store(p, Ordering::Release);
 
     unsafe {
         (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), |ip| ip.as_ptr());
@@ -439,14 +435,15 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
 }
 
 unsafe fn reparent(p: *mut Proc) {
+    let initproc = INITPROC.load(Ordering::Acquire);
     let base = ptr::addr_of_mut!(PROCS).cast::<Proc>();
     let mut i = 0usize;
     while i < NPROC {
         let pp = unsafe { base.add(i) };
         if unsafe { (*pp).parent } == p {
             unsafe {
-                (*pp).parent = INITPROC;
-                wakeup(INITPROC.cast::<c_void>());
+                (*pp).parent = initproc;
+                wakeup(initproc.cast::<c_void>());
             }
         }
         i += 1;
@@ -456,7 +453,7 @@ unsafe fn reparent(p: *mut Proc) {
 pub(crate) unsafe fn exit(status: c_int) -> ! {
     let p = unsafe { myproc() };
 
-    if p == unsafe { INITPROC } {
+    if p == INITPROC.load(Ordering::Acquire) {
         panic!("init exiting");
     }
 

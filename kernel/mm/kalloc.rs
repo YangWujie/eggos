@@ -17,8 +17,13 @@ struct Run {
     next: *mut Run,
 }
 
-static KMEM_LOCK: SpinLock = SpinLock::new(b"kmem\0");
-static mut FREELIST: *mut Run = ptr::null_mut();
+struct Freelist(*mut Run);
+
+// SAFETY: `Freelist` is only accessed while holding `KMEM`; physical page
+// addresses are valid across all harts.
+unsafe impl Send for Freelist {}
+
+static KMEM: SpinLock<Freelist> = SpinLock::new_with(b"kmem\0", Freelist(ptr::null_mut()));
 
 extern "C" {
     // First address after the kernel, defined by kernel.ld.
@@ -59,20 +64,20 @@ pub(crate) unsafe extern "C" fn kfree(pa: *mut c_void) {
     unsafe { fill_raw(pa.cast::<u8>(), 1, PGSIZE) };
 
     let r = pa.cast::<Run>();
-    let _guard = KMEM_LOCK.lock();
+    let mut freelist = KMEM.lock();
     unsafe {
-        (*r).next = FREELIST;
-        FREELIST = r;
+        (*r).next = freelist.0;
     }
+    freelist.0 = r;
 }
 
 /// Allocate one 4096-byte physical page.
 pub(crate) unsafe fn kalloc() -> Option<NonNull<c_void>> {
     let r = {
-        let _guard = KMEM_LOCK.lock();
-        let r = unsafe { FREELIST };
+        let mut freelist = KMEM.lock();
+        let r = freelist.0;
         if !r.is_null() {
-            unsafe { FREELIST = (*r).next };
+            freelist.0 = unsafe { (*r).next };
         }
         r
     };

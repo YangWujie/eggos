@@ -2,7 +2,6 @@
 
 use core::ffi::{c_int, c_void};
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
@@ -27,8 +26,7 @@ const LCR_BAUD_LATCH: u8 = 1 << 7;
 const LSR_RX_READY: u8 = 1 << 0;
 const LSR_TX_IDLE: u8 = 1 << 5;
 
-static TX_LOCK: SpinLock = SpinLock::new(b"uart\0");
-static TX_BUSY: AtomicI32 = AtomicI32::new(0);
+static TX_BUSY: SpinLock<bool> = SpinLock::new_with(b"uart\0", false);
 static TX_CHAN: u8 = 0;
 
 #[inline]
@@ -77,22 +75,20 @@ pub(crate) unsafe extern "C" fn uartinit() {
 /// This may sleep and therefore must not be called from interrupt context.
 #[no_mangle]
 pub(crate) unsafe extern "C" fn uartwrite(buf: *const u8, n: c_int) {
-    let mut guard = TX_LOCK.lock();
+    let mut busy = TX_BUSY.lock();
 
     let mut i = 0i32;
     while i < n {
-        while TX_BUSY.load(Ordering::Relaxed) != 0 {
-            // Wait for a UART interrupt to clear tx_busy.
-            guard = guard.sleep(tx_chan());
+        while *busy {
+            // Wait for a UART interrupt to clear TX_BUSY.
+            busy = busy.sleep(tx_chan());
         }
 
         let c = unsafe { *buf.add(i as usize) };
         unsafe { write_reg(THR, c) };
         i += 1;
-        TX_BUSY.store(1, Ordering::Relaxed);
+        *busy = true;
     }
-
-    drop(guard);
 }
 
 /// Write one byte synchronously, without interrupts.
@@ -139,10 +135,10 @@ pub(crate) unsafe extern "C" fn uartintr() {
     unsafe { read_reg(ISR) };
 
     {
-        let _guard = TX_LOCK.lock();
+        let mut busy = TX_BUSY.lock();
         if unsafe { read_reg(LSR) } & LSR_TX_IDLE != 0 {
             // Transmission finished; wake up a waiting writer.
-            TX_BUSY.store(0, Ordering::Relaxed);
+            *busy = false;
             unsafe { wakeup(tx_chan()) };
         }
     }
