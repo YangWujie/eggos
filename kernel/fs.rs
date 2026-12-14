@@ -364,18 +364,50 @@ pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
 #[must_use = "the inode is unlocked when the guard is dropped"]
 pub(crate) struct InodeGuard {
     ip: *mut Inode,
+    put: bool,
 }
 
 impl InodeGuard {
     pub(crate) fn lock(ip: *mut Inode) -> InodeGuard {
         unsafe { ilock(ip) };
-        InodeGuard { ip }
+        InodeGuard { ip, put: false }
+    }
+
+    /// Lock an inode and drop its reference when the guard is released.
+    pub(crate) fn lock_put(ip: *mut Inode) -> InodeGuard {
+        unsafe { ilock(ip) };
+        InodeGuard { ip, put: true }
+    }
+
+    /// Take ownership of an already-locked inode and unlock it on release.
+    ///
+    /// # Safety
+    ///
+    /// `ip` must be locked.
+    pub(crate) unsafe fn from_locked(ip: *mut Inode) -> InodeGuard {
+        InodeGuard { ip, put: false }
+    }
+
+    /// Take ownership of an already-locked inode and drop its reference on
+    /// release.
+    ///
+    /// # Safety
+    ///
+    /// `ip` must be locked and hold a reference.
+    pub(crate) unsafe fn from_locked_put(ip: *mut Inode) -> InodeGuard {
+        InodeGuard { ip, put: true }
     }
 }
 
 impl Drop for InodeGuard {
     fn drop(&mut self) {
-        unsafe { iunlock(self.ip) };
+        unsafe {
+            if self.put {
+                iunlockput(self.ip);
+            } else {
+                iunlock(self.ip);
+            }
+        }
     }
 }
 

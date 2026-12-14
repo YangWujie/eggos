@@ -9,7 +9,7 @@ use crate::file::{
 };
 use crate::fs::{
     dirlink, dirlookup, ialloc, ilock, iput, itrunc, iunlock, iunlockput, iupdate, namecmp, namei,
-    nameiparent, readi, writei, Dirent, Inode,
+    nameiparent, readi, writei, Dirent, Inode, InodeGuard,
 };
 use crate::kalloc::{kalloc, kfree};
 use crate::log::Txn;
@@ -153,11 +153,10 @@ pub(crate) unsafe extern "C" fn sys_fstat() -> u64 {
 }
 
 unsafe fn link_bad(ip: *mut Inode) -> u64 {
+    let _guard = InodeGuard::lock_put(ip);
     unsafe {
-        ilock(ip);
         (*ip).nlink -= 1;
         iupdate(ip);
-        iunlockput(ip);
     }
     u64::MAX
 }
@@ -330,11 +329,11 @@ pub(crate) unsafe extern "C" fn sys_unlink() -> u64 {
 }
 
 unsafe fn create_fail(ip: *mut Inode, dp: *mut Inode) -> *mut Inode {
+    let _dp = unsafe { InodeGuard::from_locked_put(dp) };
+    let _ip = unsafe { InodeGuard::from_locked_put(ip) };
     unsafe {
         (*ip).nlink = 0;
         iupdate(ip);
-        iunlockput(ip);
-        iunlockput(dp);
     }
     ptr::null_mut()
 }
@@ -438,29 +437,28 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         ip
     };
 
+    let _ilock = unsafe { InodeGuard::from_locked(ip) };
+
     if unsafe { (*ip).type_ } == T_DEVICE
         && (unsafe { (*ip).major } < 0 || unsafe { (*ip).major } as c_int >= NDEV)
     {
-        unsafe {
-            iunlockput(ip);
-        }
+        drop(_ilock);
+        unsafe { iput(ip) };
         return u64::MAX;
     }
 
     let f = unsafe { filealloc() };
     if f.is_null() {
-        unsafe {
-            iunlockput(ip);
-        }
+        drop(_ilock);
+        unsafe { iput(ip) };
         return u64::MAX;
     }
 
     let fd = unsafe { fdalloc(f) };
     if fd < 0 {
-        unsafe {
-            fileclose(f);
-            iunlockput(ip);
-        }
+        unsafe { fileclose(f) };
+        drop(_ilock);
+        unsafe { iput(ip) };
         return u64::MAX;
     }
 
@@ -479,10 +477,9 @@ pub(crate) unsafe extern "C" fn sys_open() -> u64 {
         if omode & O_TRUNC != 0 && (*ip).type_ == T_FILE {
             itrunc(ip);
         }
-
-        iunlock(ip);
     }
 
+    drop(_ilock);
     fd as u64
 }
 
@@ -500,9 +497,7 @@ pub(crate) unsafe extern "C" fn sys_mkdir() -> u64 {
         return u64::MAX;
     }
 
-    unsafe {
-        iunlockput(ip);
-    }
+    let _ip = unsafe { InodeGuard::from_locked_put(ip) };
     0
 }
 
@@ -534,9 +529,7 @@ pub(crate) unsafe extern "C" fn sys_mknod() -> u64 {
         return u64::MAX;
     }
 
-    unsafe {
-        iunlockput(ip);
-    }
+    let _ip = unsafe { InodeGuard::from_locked_put(ip) };
     0
 }
 
@@ -555,18 +548,16 @@ pub(crate) unsafe extern "C" fn sys_chdir() -> u64 {
         return u64::MAX;
     }
 
-    unsafe { ilock(ip) };
+    let _ilock = InodeGuard::lock(ip);
     if unsafe { (*ip).type_ } != T_DIR {
-        unsafe {
-            iunlockput(ip);
-        }
+        drop(_ilock);
+        unsafe { iput(ip) };
         return u64::MAX;
     }
 
+    drop(_ilock);
     unsafe {
-        iunlock(ip);
         iput((*p).cwd);
-
         (*p).cwd = ip;
     }
     0
