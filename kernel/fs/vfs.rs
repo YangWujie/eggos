@@ -174,7 +174,7 @@ pub(crate) unsafe extern "C" fn iinit() {
     // ITABLE and each inode's sleeplock are statically initialized.
 }
 
-unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
+unsafe fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     let guard = ITABLE.lock.lock();
     let mut empty: *mut Inode = ptr::null_mut();
 
@@ -183,7 +183,7 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
         if unsafe { (*ip).refs } > 0 && unsafe { (*ip).dev == dev && (*ip).inum == inum } {
             unsafe { (*ip).refs += 1 };
             drop(guard);
-            return NonNull::new(ip);
+            return NonNull::new(ip).map(|ip| InodeRef { ip });
         }
         if empty.is_null() && unsafe { (*ip).refs == 0 } {
             empty = ip;
@@ -201,10 +201,10 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
         (*empty).valid = 0;
     }
     drop(guard);
-    NonNull::new(empty)
+    NonNull::new(empty).map(|ip| InodeRef { ip })
 }
 
-pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
+pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -315,69 +315,82 @@ pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
     unsafe { releasesleep(ptr::addr_of_mut!((*ip).lock)) };
 }
 
-/// A locked inode.
+/// An owned reference to an in-memory inode.
 ///
-/// Unlocks the inode when the guard is dropped. This guard does not own a
-/// reference; callers that hold one must still call `iput`.
-#[must_use = "the inode is unlocked when the guard is dropped"]
-pub(crate) struct InodeGuard {
-    ip: *mut Inode,
-    put: bool,
+/// Calls `iput` automatically on drop (callers must ensure a `Txn` is active
+/// when the last reference may drop).
+#[must_use = "dropping an InodeRef releases its reference via iput"]
+pub(crate) struct InodeRef {
+    ip: NonNull<Inode>,
 }
 
-impl InodeGuard {
-    pub(crate) fn lock(ip: *mut Inode) -> InodeGuard {
-        unsafe { ilock(ip) };
-        InodeGuard { ip, put: false }
-    }
-
-    /// Lock an inode and drop its reference when the guard is released.
-    pub(crate) fn lock_put(ip: *mut Inode) -> InodeGuard {
-        unsafe { ilock(ip) };
-        InodeGuard { ip, put: true }
-    }
-
-    /// Take ownership of an already-locked inode and unlock it on release.
+impl InodeRef {
+    /// Increment `ip`'s reference count and wrap it in an `InodeRef`.
     ///
     /// # Safety
     ///
-    /// `ip` must be locked.
-    pub(crate) unsafe fn from_locked(ip: *mut Inode) -> InodeGuard {
-        InodeGuard { ip, put: false }
+    /// `ip` must point to a valid inode in `ITABLE` with `refs >= 1`.
+    pub(crate) unsafe fn dup(ip: *mut Inode) -> Self {
+        let ip = unsafe { idup(ip) };
+        Self {
+            ip: NonNull::new(ip).expect("idup returned null"),
+        }
     }
 
-    /// Take ownership of an already-locked inode and drop its reference on
-    /// release.
-    ///
-    /// # Safety
-    ///
-    /// `ip` must be locked and hold a reference.
-    pub(crate) unsafe fn from_locked_put(ip: *mut Inode) -> InodeGuard {
-        InodeGuard { ip, put: true }
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> *mut Inode {
+        self.ip.as_ptr()
     }
 
-    /// Relinquish the guard without unlocking, transferring the lock to the
-    /// caller.
-    ///
-    /// # Safety
-    ///
-    /// The caller must eventually unlock and release the inode reference.
-    pub(crate) unsafe fn into_raw(self) -> *mut Inode {
-        let ip = self.ip;
+    /// Lock this inode for the lifetime of the returned guard.
+    pub(crate) fn lock(&self) -> LockedInode<'_> {
+        unsafe { ilock(self.ip.as_ptr()) };
+        LockedInode {
+            ip: self.ip.as_ptr(),
+            _borrow: core::marker::PhantomData,
+        }
+    }
+
+    /// Transfer ownership of the inode reference to a raw pointer (e.g. `File.ip`
+    /// or `Proc.cwd`) without calling `iput`.
+    pub(crate) fn into_raw(self) -> *mut Inode {
+        let ip = self.ip.as_ptr();
         core::mem::forget(self);
         ip
     }
 }
 
-impl Drop for InodeGuard {
+impl Drop for InodeRef {
     fn drop(&mut self) {
-        unsafe {
-            if self.put {
-                iunlockput(self.ip);
-            } else {
-                iunlock(self.ip);
-            }
+        unsafe { iput(self.ip.as_ptr()) };
+    }
+}
+
+/// A locked inode guard; calls `iunlock` on drop.
+#[must_use = "the inode is unlocked when the guard is dropped"]
+pub(crate) struct LockedInode<'a> {
+    ip: *mut Inode,
+    _borrow: core::marker::PhantomData<&'a Inode>,
+}
+
+impl LockedInode<'static> {
+    /// Lock an inode owned elsewhere (such as `File.ip`) and unlock it on drop.
+    ///
+    /// # Safety
+    ///
+    /// `ip` must remain referenced for the lifetime of the returned guard.
+    pub(crate) unsafe fn lock_raw(ip: *mut Inode) -> Self {
+        unsafe { ilock(ip) };
+        Self {
+            ip,
+            _borrow: core::marker::PhantomData,
         }
+    }
+}
+
+impl Drop for LockedInode<'_> {
+    fn drop(&mut self) {
+        unsafe { iunlock(self.ip) };
     }
 }
 
@@ -446,20 +459,20 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
                 .add((inum % IPB) as usize)
         };
 
-        let mut ip: *mut Inode = ptr::null_mut();
-        if unsafe { (*dip).kind } != 0 && unsafe { (*dip).nlink } == 0 {
+        let ip = if unsafe { (*dip).kind } != 0 && unsafe { (*dip).nlink } == 0 {
             kprintln!("ireclaim: orphaned inode {}", inum);
-            ip = unsafe { iget(dev as u32, inum) }.map_or(ptr::null_mut(), |ip| ip.as_ptr());
-        }
+            unsafe { iget(dev as u32, inum) }
+        } else {
+            None
+        };
 
         drop(bp);
 
-        if !ip.is_null() {
+        if let Some(ip) = ip {
             let _txn = Txn::begin();
-            {
-                let _ilock = InodeGuard::lock(ip);
-            }
-            unsafe { iput(ip) };
+            let _ilock = ip.lock();
+            drop(_ilock);
+            drop(ip);
         }
 
         inum += 1;
@@ -657,7 +670,7 @@ pub(crate) unsafe fn dirlookup(
     dp: *mut Inode,
     name: *const c_char,
     poff: *mut u32,
-) -> Option<NonNull<Inode>> {
+) -> Option<InodeRef> {
     if unsafe { (*dp).kind } != T_DIR {
         panic!("dirlookup not DIR");
     }
@@ -692,8 +705,7 @@ pub(crate) unsafe fn dirlookup(
 }
 
 pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> KResult<()> {
-    if let Some(ip) = unsafe { dirlookup(dp, name, ptr::null_mut()) } {
-        unsafe { iput(ip.as_ptr()) };
+    if unsafe { dirlookup(dp, name, ptr::null_mut()) }.is_some() {
         return Err(Errno::Fault);
     }
 
@@ -770,16 +782,12 @@ unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
     path
 }
 
-unsafe fn namex(
-    path: *const c_char,
-    nameiparent: c_int,
-    name: *mut c_char,
-) -> Option<NonNull<Inode>> {
+unsafe fn namex(path: *const c_char, nameiparent: c_int, name: *mut c_char) -> Option<InodeRef> {
     let mut path = path;
     let mut ip = if unsafe { *path } == b'/' as c_char {
-        unsafe { iget(ROOTDEV, ROOTINO) }?.as_ptr()
+        unsafe { iget(ROOTDEV, ROOTINO) }?
     } else {
-        unsafe { idup((*myproc()).cwd) }
+        unsafe { InodeRef::dup((*myproc()).cwd) }
     };
 
     loop {
@@ -788,45 +796,32 @@ unsafe fn namex(
             break;
         }
 
-        let _ilock = InodeGuard::lock(ip);
-        if unsafe { (*ip).kind } != T_DIR {
-            drop(_ilock);
-            unsafe { iput(ip) };
-            return None;
-        }
-        if unsafe { (*ip).nlink } == 0 {
-            drop(_ilock);
-            unsafe { iput(ip) };
+        let ilock = ip.lock();
+        if unsafe { (*ip.as_ptr()).kind } != T_DIR || unsafe { (*ip.as_ptr()).nlink } == 0 {
             return None;
         }
         if nameiparent != 0 && unsafe { *path } == 0 {
-            drop(_ilock);
-            return NonNull::new(ip);
+            drop(ilock);
+            return Some(ip);
         }
 
-        let Some(next) = (unsafe { dirlookup(ip, name, ptr::null_mut()) }) else {
-            drop(_ilock);
-            unsafe { iput(ip) };
-            return None;
-        };
-        drop(_ilock);
-        unsafe { iput(ip) };
-        ip = next.as_ptr();
+        let next = unsafe { dirlookup(ip.as_ptr(), name, ptr::null_mut()) }?;
+        drop(ilock);
+        ip = next;
     }
 
     if nameiparent != 0 {
-        unsafe { iput(ip) };
         return None;
     }
 
-    NonNull::new(ip)
+    Some(ip)
 }
 
-pub(crate) unsafe fn namei(path: *const c_char) -> Option<NonNull<Inode>> {
+pub(crate) unsafe fn namei(path: *const c_char) -> Option<InodeRef> {
     let mut name = [0u8; DIRSIZ];
     unsafe { namex(path, 0, name.as_mut_ptr().cast::<c_char>()) }
 }
 
-pub(crate) unsafe fn nameiparent(path: *const c_char, name: *mut c_char) -> Option<NonNull<Inode>> {
+pub(crate) unsafe fn nameiparent(path: *const c_char, name: *mut c_char) -> Option<InodeRef> {
     unsafe { namex(path, 1, name) }
 }

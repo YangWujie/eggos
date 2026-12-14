@@ -8,7 +8,7 @@ use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::pipe::{pipeclose, piperead, pipewrite, Pipe};
-use crate::fs::vfs::{iput, readi, stati, writei, Inode, InodeGuard};
+use crate::fs::vfs::{iput, readi, stati, writei, Inode, LockedInode};
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
 use crate::mm::vm::copyout;
 use crate::param::{NDEV, NFILE};
@@ -171,7 +171,7 @@ pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
 
     let mut st = Stat::default();
     unsafe {
-        let _ilock = InodeGuard::lock((*f).ip);
+        let _ilock = LockedInode::lock_raw((*f).ip);
         stati((*f).ip, &mut st);
     }
 
@@ -209,7 +209,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
             }
         }
         FD_INODE => unsafe {
-            let _ilock = InodeGuard::lock((*f).ip);
+            let _ilock = LockedInode::lock_raw((*f).ip);
             let r = readi((*f).ip, 1, addr, (*f).off, n as u32)?;
             if r > 0 {
                 (*f).off += r;
@@ -247,7 +247,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
                 }
 
                 let _txn = Txn::begin();
-                let _ilock = unsafe { InodeGuard::lock((*f).ip) };
+                let _ilock = unsafe { LockedInode::lock_raw((*f).ip) };
                 let r = unsafe {
                     writei((*f).ip, 1, addr.wrapping_add(i as u64), (*f).off, n1 as u32)?
                 };

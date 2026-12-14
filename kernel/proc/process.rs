@@ -12,7 +12,7 @@ use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{fileclose, filedup, File};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{fsinit, idup, iput, namei, Inode};
+use crate::fs::vfs::{fsinit, idup, iput, namei, Inode, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::{kalloc, kfree};
@@ -355,7 +355,7 @@ pub(crate) unsafe extern "C" fn userinit() {
     INITPROC.store(p, Ordering::Release);
 
     unsafe {
-        (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), |ip| ip.as_ptr());
+        (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), InodeRef::into_raw);
         (*p).state = RUNNABLE;
         unlock_proc(p);
     }

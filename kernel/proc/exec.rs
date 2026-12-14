@@ -6,7 +6,7 @@ use core::ptr;
 use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{namei, readi, Inode, InodeGuard};
+use crate::fs::vfs::{namei, readi, Inode};
 use crate::mm::vm::{copyout, uvmalloc, uvmclear, walkaddr};
 use crate::param::{MAXARG, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
@@ -98,11 +98,11 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
 
         {
             let _txn = Txn::begin();
-            let ip = match unsafe { namei(path) } {
-                Some(ip) => ip.as_ptr(),
-                None => break 'body -1,
+            let Some(ip_ref) = (unsafe { namei(path) }) else {
+                break 'body -1;
             };
-            let _ilock = InodeGuard::lock_put(ip);
+            let _ilock = ip_ref.lock();
+            let ip = ip_ref.as_ptr();
             if unsafe {
                 readi(
                     ip,
