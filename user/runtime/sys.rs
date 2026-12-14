@@ -216,9 +216,12 @@ pub fn sync() -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// String-friendly wrappers.  xv6 expects NUL-terminated paths, so these
-// allocate a temporary C string for the duration of the call.
+// String-friendly wrappers.  xv6 expects NUL-terminated paths, so these copy
+// short paths onto a stack buffer (avoiding heap allocation) and fall back to
+// a temporary `Vec` only for paths >= STACK_CSTR_LEN bytes.
 // ---------------------------------------------------------------------------
+
+const STACK_CSTR_LEN: usize = 128;
 
 pub fn cstr(s: &str) -> Vec<u8> {
     let mut v = Vec::with_capacity(s.len() + 1);
@@ -227,8 +230,20 @@ pub fn cstr(s: &str) -> Vec<u8> {
     v
 }
 
+fn with_cstr<R>(s: &str, f: impl FnOnce(*const u8) -> R) -> R {
+    let bytes = s.as_bytes();
+    if bytes.len() < STACK_CSTR_LEN {
+        let mut buf = [0u8; STACK_CSTR_LEN];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        f(buf.as_ptr())
+    } else {
+        let v = cstr(s);
+        f(v.as_ptr())
+    }
+}
+
 pub fn open(path: &str, flags: i32) -> i32 {
-    unsafe { open_raw(cstr(path).as_ptr(), flags) }
+    with_cstr(path, |p| unsafe { open_raw(p, flags) })
 }
 
 /// Open a NUL-terminated byte slice path. Returns `-1` if `path` contains no NUL.
@@ -240,23 +255,23 @@ pub fn open_bytes(path: &[u8], flags: i32) -> i32 {
 }
 
 pub fn unlink(path: &str) -> i32 {
-    unsafe { unlink_raw(cstr(path).as_ptr()) }
+    with_cstr(path, |p| unsafe { unlink_raw(p) })
 }
 
 pub fn mkdir(path: &str) -> i32 {
-    unsafe { mkdir_raw(cstr(path).as_ptr()) }
+    with_cstr(path, |p| unsafe { mkdir_raw(p) })
 }
 
 pub fn chdir(path: &str) -> i32 {
-    unsafe { chdir_raw(cstr(path).as_ptr()) }
+    with_cstr(path, |p| unsafe { chdir_raw(p) })
 }
 
 pub fn link(old: &str, new: &str) -> i32 {
-    unsafe { link_raw(cstr(old).as_ptr(), cstr(new).as_ptr()) }
+    with_cstr(old, |o| with_cstr(new, |n| unsafe { link_raw(o, n) }))
 }
 
 pub fn mknod(path: &str, major: i32, minor: i32) -> i32 {
-    unsafe { mknod_raw(cstr(path).as_ptr(), major, minor) }
+    with_cstr(path, |p| unsafe { mknod_raw(p, major, minor) })
 }
 
 pub fn stat(path: &str, st: &mut Stat) -> i32 {
