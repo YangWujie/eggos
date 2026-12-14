@@ -15,9 +15,6 @@ use crate::string::{c_str_len_raw, copy_cstr_raw};
 const ELF_MAGIC: u32 = 0x464c_457f;
 const ELF_PROG_LOAD: u32 = 1;
 
-const A1_INDEX: usize = 10;
-const SP_INDEX: usize = 1;
-
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Elfhdr {
@@ -261,7 +258,7 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             break 'body -1;
         }
 
-        unsafe { (*(*p).trapframe).regs[A1_INDEX] = sp };
+        unsafe { (*(*p).trapframe).a1 = sp };
 
         let mut last = path;
         let mut s = path;
@@ -278,7 +275,7 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             (*p).pagetable = pagetable;
             (*p).sz = sz;
             (*(*p).trapframe).epc = elf.entry;
-            (*(*p).trapframe).regs[SP_INDEX] = sp;
+            (*(*p).trapframe).sp = sp;
             proc_freepagetable(oldpagetable, oldsz);
         }
 

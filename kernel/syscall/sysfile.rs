@@ -21,13 +21,12 @@ use crate::mm::vm::copyout;
 use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
 use crate::proc::exec::load;
 use crate::proc::process::myproc;
-use crate::syscall::dispatch::{argaddr, argint, argstr, fetchaddr, fetchstr};
+use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr, fetchstr};
 
-const PGSIZE: c_int = PGSIZE_U64 as c_int;
+const PGSIZE: usize = PGSIZE_U64 as usize;
 
-unsafe fn argfd(n: c_int) -> Option<(c_int, *mut File)> {
-    let mut fd = 0 as c_int;
-    unsafe { argint(n, &mut fd) };
+unsafe fn argfd(n: usize) -> Option<(c_int, *mut File)> {
+    let fd = unsafe { arg_i32(n) };
 
     if fd < 0 || fd as usize >= NOFILE {
         return None;
@@ -70,12 +69,8 @@ pub(crate) unsafe fn sys_dup() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_read() -> KResult<u64> {
-    let mut p = 0u64;
-    let mut n = 0 as c_int;
-    unsafe {
-        argaddr(1, &mut p);
-        argint(2, &mut n);
-    }
+    let p = unsafe { arg_addr(1) };
+    let n = unsafe { arg_i32(2) };
 
     let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
@@ -85,12 +80,8 @@ pub(crate) unsafe fn sys_read() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_write() -> KResult<u64> {
-    let mut p = 0u64;
-    let mut n = 0 as c_int;
-    unsafe {
-        argaddr(1, &mut p);
-        argint(2, &mut n);
-    }
+    let p = unsafe { arg_addr(1) };
+    let n = unsafe { arg_i32(2) };
 
     let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
@@ -112,8 +103,7 @@ pub(crate) unsafe fn sys_close() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
-    let mut st = 0u64;
-    unsafe { argaddr(1, &mut st) };
+    let st = unsafe { arg_addr(1) };
 
     let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
@@ -138,8 +128,8 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     let mut name = [0u8; DIRSIZ];
 
     unsafe {
-        argstr(0, old.as_mut_ptr(), MAXPATH as c_int)?;
-        argstr(1, new.as_mut_ptr(), MAXPATH as c_int)?;
+        arg_str(0, &mut old)?;
+        arg_str(1, &mut new)?;
     }
 
     let _txn = Txn::begin();
@@ -217,7 +207,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     let mut name = [0u8; DIRSIZ];
     let mut de = Dirent::default();
 
-    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
+    unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
     let dp = unsafe {
@@ -354,10 +344,8 @@ unsafe fn create(path: *const c_char, kind: i16, major: i16, minor: i16) -> Opti
 
 pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
-    let mut omode = 0 as c_int;
-
-    unsafe { argint(1, &mut omode) };
-    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
+    let omode = unsafe { arg_i32(1) };
+    unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
 
@@ -413,7 +401,7 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
 pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
 
-    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
+    unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
     let _ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_DIR, 0, 0) }.ok_or(Errno::Fault)?;
@@ -422,14 +410,9 @@ pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
 
 pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
-    let mut major = 0 as c_int;
-    let mut minor = 0 as c_int;
-
-    unsafe {
-        argint(1, &mut major);
-        argint(2, &mut minor);
-        argstr(0, path.as_mut_ptr(), MAXPATH as c_int)?;
-    }
+    let major = unsafe { arg_i32(1) };
+    let minor = unsafe { arg_i32(2) };
+    unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
     let _ip = unsafe {
@@ -448,7 +431,7 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let p = unsafe { myproc() };
 
-    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
+    unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
     let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) }.ok_or(Errno::Fault)?;
@@ -492,11 +475,10 @@ impl Drop for ArgvPages {
 
 pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
-    let mut uargv = 0u64;
+    let uargv = unsafe { arg_addr(1) };
     let mut argv = ArgvPages::new();
 
-    unsafe { argaddr(1, &mut uargv) };
-    unsafe { argstr(0, path.as_mut_ptr(), MAXPATH as c_int)? };
+    unsafe { arg_str(0, &mut path)? };
 
     let mut i = 0usize;
     loop {
@@ -530,14 +512,10 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
-    let mut fdarray = 0u64;
-    let mut rf: *mut File = ptr::null_mut();
-    let mut wf: *mut File = ptr::null_mut();
     let p = unsafe { myproc() };
+    let fdarray = unsafe { arg_addr(0) };
 
-    unsafe { argaddr(0, &mut fdarray) };
-
-    unsafe { pipealloc(&mut rf, &mut wf)? };
+    let (rf, wf) = unsafe { pipealloc()? };
 
     let Some(fd0) = (unsafe { fdalloc(rf) }) else {
         unsafe {

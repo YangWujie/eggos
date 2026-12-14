@@ -32,7 +32,6 @@ const RUNNING: c_int = 4;
 const ZOMBIE: c_int = 5;
 
 const TRAPFRAME_SIZE: usize = 288;
-const A0_INDEX: usize = 9;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -82,7 +81,37 @@ pub struct Trapframe {
     pub(crate) kernel_trap: u64,
     pub(crate) epc: u64,
     pub(crate) kernel_hartid: u64,
-    pub(crate) regs: [u64; 31],
+    pub(crate) ra: u64,
+    pub(crate) sp: u64,
+    pub(crate) gp: u64,
+    pub(crate) tp: u64,
+    pub(crate) t0: u64,
+    pub(crate) t1: u64,
+    pub(crate) t2: u64,
+    pub(crate) s0: u64,
+    pub(crate) s1: u64,
+    pub(crate) a0: u64,
+    pub(crate) a1: u64,
+    pub(crate) a2: u64,
+    pub(crate) a3: u64,
+    pub(crate) a4: u64,
+    pub(crate) a5: u64,
+    pub(crate) a6: u64,
+    pub(crate) a7: u64,
+    pub(crate) s2: u64,
+    pub(crate) s3: u64,
+    pub(crate) s4: u64,
+    pub(crate) s5: u64,
+    pub(crate) s6: u64,
+    pub(crate) s7: u64,
+    pub(crate) s8: u64,
+    pub(crate) s9: u64,
+    pub(crate) s10: u64,
+    pub(crate) s11: u64,
+    pub(crate) t3: u64,
+    pub(crate) t4: u64,
+    pub(crate) t5: u64,
+    pub(crate) t6: u64,
 }
 
 #[allow(dead_code)]
@@ -147,6 +176,10 @@ impl Cpu {
 
 const _: () = assert!(core::mem::size_of::<Context>() == 112);
 const _: () = assert!(core::mem::size_of::<Trapframe>() == TRAPFRAME_SIZE);
+const _: () = assert!(core::mem::offset_of!(Trapframe, sp) == 48);
+const _: () = assert!(core::mem::offset_of!(Trapframe, a0) == 112);
+const _: () = assert!(core::mem::offset_of!(Trapframe, a1) == 120);
+const _: () = assert!(core::mem::offset_of!(Trapframe, a7) == 168);
 
 static mut PROCS: [Proc; NPROC] = [const { Proc::new() }; NPROC];
 static mut CPUS: [Cpu; NCPU] = [Cpu::new(); NCPU];
@@ -393,7 +426,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
             (*p).trapframe.cast::<u8>(),
             TRAPFRAME_SIZE,
         );
-        (*(*np).trapframe).regs[A0_INDEX] = 0;
+        (*(*np).trapframe).a0 = 0;
     }
 
     let mut i = 0usize;
@@ -628,7 +661,7 @@ pub(crate) unsafe fn forkret() {
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];
         let argc = unsafe { load(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
-        unsafe { (*(*p).trapframe).regs[A0_INDEX] = argc as u64 };
+        unsafe { (*(*p).trapframe).a0 = argc as u64 };
         if argc == -1 {
             panic!("exec");
         }

@@ -1,17 +1,14 @@
 //! Process-related system calls.
 
-use core::ffi::c_int;
-
 use crate::abi::SBRK_EAGER;
 use crate::arch::trap::{ticks_chan, TICKS};
 use crate::error::{Errno, KResult};
 use crate::param::TRAPFRAME;
 use crate::proc::process::{exit, fork, growproc, kill, killed, myproc, wait};
-use crate::syscall::dispatch::{argaddr, argint};
+use crate::syscall::dispatch::{arg_addr, arg_i32};
 
 pub(crate) unsafe fn sys_exit() -> KResult<u64> {
-    let mut n = 0 as c_int;
-    unsafe { argint(0, &mut n) };
+    let n = unsafe { arg_i32(0) };
     unsafe { exit(n) }
 }
 
@@ -24,18 +21,13 @@ pub(crate) unsafe fn sys_fork() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_wait() -> KResult<u64> {
-    let mut p = 0u64;
-    unsafe { argaddr(0, &mut p) };
+    let p = unsafe { arg_addr(0) };
     Ok(unsafe { wait(p)? } as u64)
 }
 
 pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
-    let mut n = 0 as c_int;
-    let mut t = 0 as c_int;
-    unsafe {
-        argint(0, &mut n);
-        argint(1, &mut t);
-    }
+    let n = unsafe { arg_i32(0) };
+    let t = unsafe { arg_i32(1) };
 
     let p = unsafe { myproc() };
     let addr = unsafe { (*p).sz };
@@ -44,10 +36,7 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
         unsafe { growproc(n)? };
     } else {
         let new = addr.wrapping_add(n as i64 as u64);
-        if new < addr {
-            return Err(Errno::Inval);
-        }
-        if new > TRAPFRAME {
+        if new < addr || new > TRAPFRAME {
             return Err(Errno::Inval);
         }
         unsafe { (*p).sz = new };
@@ -57,11 +46,7 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_pause() -> KResult<u64> {
-    let mut n = 0 as c_int;
-    unsafe { argint(0, &mut n) };
-    if n < 0 {
-        n = 0;
-    }
+    let n = unsafe { arg_i32(0) }.max(0);
 
     let mut ticks = TICKS.lock();
     let ticks0 = *ticks;
@@ -78,8 +63,7 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_kill() -> KResult<u64> {
-    let mut pid = 0 as c_int;
-    unsafe { argint(0, &mut pid) };
+    let pid = unsafe { arg_i32(0) };
     unsafe { kill(pid)? };
     Ok(0)
 }
