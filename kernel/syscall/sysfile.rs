@@ -38,53 +38,45 @@ const O_RDWR: c_int = 2;
 const O_CREATE: c_int = 0x200;
 const O_TRUNC: c_int = 0x400;
 
-unsafe fn argfd(n: c_int, pfd: *mut c_int, pf: *mut *mut File) -> c_int {
+unsafe fn argfd(n: c_int) -> Option<(c_int, *mut File)> {
     let mut fd = 0 as c_int;
     unsafe { argint(n, &mut fd) };
 
     if fd < 0 || fd as usize >= NOFILE {
-        return -1;
+        return None;
     }
 
     let f = unsafe { *(*myproc()).ofile.get_unchecked(fd as usize) };
     if f.is_null() {
-        return -1;
+        return None;
     }
 
-    if !pfd.is_null() {
-        unsafe { *pfd = fd };
-    }
-    if !pf.is_null() {
-        unsafe { *pf = f };
-    }
-    0
+    Some((fd, f))
 }
 
-unsafe fn fdalloc(f: *mut File) -> c_int {
+unsafe fn fdalloc(f: *mut File) -> Option<c_int> {
     let p = unsafe { myproc() };
     let mut fd = 0usize;
 
     while fd < NOFILE {
         if unsafe { *(*p).ofile.get_unchecked(fd) }.is_null() {
             unsafe { *(*p).ofile.get_unchecked_mut(fd) = f };
-            return fd as c_int;
+            return Some(fd as c_int);
         }
         fd += 1;
     }
 
-    -1
+    None
 }
 
 pub(crate) unsafe fn sys_dup() -> KResult<u64> {
-    let mut f: *mut File = ptr::null_mut();
-    if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
+    let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
-    }
+    };
 
-    let fd = unsafe { fdalloc(f) };
-    if fd < 0 {
+    let Some(fd) = (unsafe { fdalloc(f) }) else {
         return Err(Errno::Fault);
-    }
+    };
 
     unsafe { filedup(f) };
     Ok(fd as u64)
@@ -98,10 +90,9 @@ pub(crate) unsafe fn sys_read() -> KResult<u64> {
         argint(2, &mut n);
     }
 
-    let mut f: *mut File = ptr::null_mut();
-    if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
+    let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
-    }
+    };
 
     Ok(unsafe { fileread(f, p, n)? } as u64)
 }
@@ -114,20 +105,17 @@ pub(crate) unsafe fn sys_write() -> KResult<u64> {
         argint(2, &mut n);
     }
 
-    let mut f: *mut File = ptr::null_mut();
-    if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
+    let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
-    }
+    };
 
     Ok(unsafe { filewrite(f, p, n)? } as u64)
 }
 
 pub(crate) unsafe fn sys_close() -> KResult<u64> {
-    let mut fd = 0 as c_int;
-    let mut f: *mut File = ptr::null_mut();
-    if unsafe { argfd(0, &mut fd, &mut f) } < 0 {
+    let Some((fd, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
-    }
+    };
 
     unsafe {
         *(*myproc()).ofile.get_unchecked_mut(fd as usize) = ptr::null_mut();
@@ -140,10 +128,9 @@ pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
     let mut st = 0u64;
     unsafe { argaddr(1, &mut st) };
 
-    let mut f: *mut File = ptr::null_mut();
-    if unsafe { argfd(0, ptr::null_mut(), &mut f) } < 0 {
+    let Some((_, f)) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
-    }
+    };
 
     unsafe { filestat(f, st)? };
     Ok(0)
@@ -436,13 +423,12 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     };
     let f = f.as_ptr();
 
-    let fd = unsafe { fdalloc(f) };
-    if fd < 0 {
+    let Some(fd) = (unsafe { fdalloc(f) }) else {
         unsafe { fileclose(f) };
         drop(_ilock);
         unsafe { iput(ip) };
         return Err(Errno::Fault);
-    }
+    };
 
     unsafe {
         if (*ip).type_ == T_DEVICE {
@@ -611,24 +597,22 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
 
     unsafe { pipealloc(&mut rf, &mut wf)? };
 
-    let fd0 = unsafe { fdalloc(rf) };
-    if fd0 < 0 {
+    let Some(fd0) = (unsafe { fdalloc(rf) }) else {
         unsafe {
             fileclose(rf);
             fileclose(wf);
         }
         return Err(Errno::Fault);
-    }
+    };
 
-    let fd1 = unsafe { fdalloc(wf) };
-    if fd1 < 0 {
+    let Some(fd1) = (unsafe { fdalloc(wf) }) else {
         unsafe {
             *(*p).ofile.get_unchecked_mut(fd0 as usize) = ptr::null_mut();
             fileclose(rf);
             fileclose(wf);
         }
         return Err(Errno::Fault);
-    }
+    };
 
     if unsafe {
         copyout(
