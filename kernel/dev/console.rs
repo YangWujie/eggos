@@ -23,30 +23,33 @@ const CTRL_U: c_int = b'U' as c_int - b'@' as c_int;
 
 const CONSOLE: usize = 1;
 
-struct Console {
-    lock: SpinLock,
+struct ConsoleData {
     buf: [u8; INPUT_BUF_SIZE],
     r: u32,
     w: u32,
     e: u32,
 }
 
-static mut CONS: Console = Console {
-    lock: SpinLock::new(b"cons\0"),
-    buf: [0; INPUT_BUF_SIZE],
-    r: 0,
-    w: 0,
-    e: 0,
-};
+static CONS: SpinLock<ConsoleData> = SpinLock::new_with(
+    b"cons\0",
+    ConsoleData {
+        buf: [0; INPUT_BUF_SIZE],
+        r: 0,
+        w: 0,
+        e: 0,
+    },
+);
+
+/// Sleep channel for readers waiting on console input.
+static R_CHAN: u8 = 0;
 
 #[inline]
-fn cons() -> *mut Console {
-    ptr::addr_of_mut!(CONS)
+fn r_chan() -> *mut c_void {
+    ptr::addr_of!(R_CHAN) as *mut c_void
 }
 
 /// Send one character to the UART without sleeping or using interrupts.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn consputc(c: c_int) {
+pub(crate) unsafe fn consputc(c: c_int) {
     if c == BACKSPACE {
         unsafe {
             uartputc_sync(b'\x08' as c_int);
@@ -59,7 +62,6 @@ pub(crate) unsafe extern "C" fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-#[no_mangle]
 pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int) -> c_int {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
@@ -91,32 +93,30 @@ pub(crate) unsafe extern "C" fn consolewrite(user_src: c_int, src: u64, n: c_int
 }
 
 /// Handle a user-space read from the console.
-#[no_mangle]
 pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_int) -> c_int {
     let target = n;
     let mut remaining = n;
-    let c = unsafe { &mut *cons() };
-    let mut guard = c.lock.lock();
+    let mut cons = CONS.lock();
 
     while remaining > 0 {
-        while c.r == c.w {
+        while cons.r == cons.w {
             if unsafe { killed(myproc()) } {
                 return -1;
             }
 
-            unsafe { sleep_prepare(ptr::addr_of_mut!(c.r).cast::<c_void>()) };
-            drop(guard);
+            unsafe { sleep_prepare(r_chan()) };
+            drop(cons);
             unsafe { sleep() };
-            guard = c.lock.lock();
+            cons = CONS.lock();
         }
 
-        let ch = c.buf[(c.r as usize) % INPUT_BUF_SIZE];
-        c.r = c.r.wrapping_add(1);
+        let ch = cons.buf[(cons.r as usize) % INPUT_BUF_SIZE];
+        cons.r = cons.r.wrapping_add(1);
 
         if ch as c_int == CTRL_D {
             if remaining < target {
                 // Save ^D for next time, ensuring the caller sees a 0-byte read.
-                c.r = c.r.wrapping_sub(1);
+                cons.r = cons.r.wrapping_sub(1);
             }
             break;
         }
@@ -136,15 +136,13 @@ pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_
         }
     }
 
-    drop(guard);
+    drop(cons);
     target - remaining
 }
 
 /// Handle one input character from the UART interrupt path.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn consoleintr(mut c: c_int) {
-    let cons = unsafe { &mut *cons() };
-    let _guard = cons.lock.lock();
+pub(crate) unsafe fn consoleintr(mut c: c_int) {
+    let mut cons = CONS.lock();
 
     match c {
         CTRL_P => unsafe { procdump() },
@@ -172,7 +170,8 @@ pub(crate) unsafe extern "C" fn consoleintr(mut c: c_int) {
                 unsafe { consputc(c) };
 
                 // Store it for consoleread().
-                cons.buf[(cons.e as usize) % INPUT_BUF_SIZE] = c as u8;
+                let idx = (cons.e as usize) % INPUT_BUF_SIZE;
+                cons.buf[idx] = c as u8;
                 cons.e = cons.e.wrapping_add(1);
 
                 if c == b'\n' as c_int
@@ -180,7 +179,7 @@ pub(crate) unsafe extern "C" fn consoleintr(mut c: c_int) {
                     || cons.e.wrapping_sub(cons.r) == INPUT_BUF_SIZE as u32
                 {
                     cons.w = cons.e;
-                    unsafe { wakeup(ptr::addr_of_mut!(cons.r).cast::<c_void>()) };
+                    unsafe { wakeup(r_chan()) };
                 }
             }
         }
@@ -188,9 +187,8 @@ pub(crate) unsafe extern "C" fn consoleintr(mut c: c_int) {
 }
 
 /// Initialize the console and connect it to the device switch table.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn consoleinit() {
-    // The console lock is statically initialized.
+pub(crate) unsafe fn consoleinit() {
+    // CONS is statically initialized.
     unsafe { uartinit() };
 
     let entry = unsafe { ptr::addr_of_mut!(devsw).cast::<Devsw>().add(CONSOLE) };
