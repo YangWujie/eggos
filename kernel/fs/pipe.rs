@@ -62,12 +62,12 @@ pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResul
         (*pi).nread = 0;
         initlock(ptr::addr_of_mut!((*pi).lock), c"pipe".as_ptr());
 
-        (*file0).type_ = FD_PIPE;
+        (*file0).kind = FD_PIPE;
         (*file0).readable = 1;
         (*file0).writable = 0;
         (*file0).pipe = pi;
 
-        (*file1).type_ = FD_PIPE;
+        (*file1).kind = FD_PIPE;
         (*file1).readable = 0;
         (*file1).writable = 1;
         (*file1).pipe = pi;

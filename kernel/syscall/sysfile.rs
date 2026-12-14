@@ -16,7 +16,7 @@ use crate::fs::vfs::{
 };
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::copyout;
-use crate::proc::exec::kexec;
+use crate::proc::exec::load;
 use crate::proc::process::myproc;
 use crate::syscall::dispatch::{argaddr, argint, argstr, fetchaddr, fetchstr};
 
@@ -162,7 +162,7 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     };
 
     let _ilock = InodeGuard::lock(ip);
-    if unsafe { (*ip).type_ } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
+    if unsafe { (*ip).kind } == T_DIR || unsafe { (*ip).nlink } == NLINK_MAX {
         drop(_ilock);
         unsafe { iput(ip) };
         return Err(Errno::Fault);
@@ -270,7 +270,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     if unsafe { (*ip).nlink } < 1 {
         unsafe { panic(c"unlink: nlink < 1".as_ptr()) };
     }
-    if unsafe { (*ip).type_ } == T_DIR && !unsafe { isdirempty_inode(ip) } {
+    if unsafe { (*ip).kind } == T_DIR && !unsafe { isdirempty_inode(ip) } {
         drop(_ilock);
         unsafe { iput(ip) };
         drop(_dlock);
@@ -291,7 +291,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
         unsafe { panic(c"unlink: writei".as_ptr()) };
     }
 
-    if unsafe { (*ip).type_ } == T_DIR {
+    if unsafe { (*ip).kind } == T_DIR {
         unsafe {
             (*dp).nlink -= 1;
             iupdate(dp);
@@ -309,7 +309,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     Ok(0)
 }
 
-unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mut Inode {
+unsafe fn create(path: *const c_char, kind: i16, major: i16, minor: i16) -> *mut Inode {
     let mut name = [0u8; DIRSIZ];
     let dp = match unsafe { nameiparent(path, name.as_mut_ptr().cast::<c_char>()) } {
         Some(dp) => dp.as_ptr(),
@@ -320,7 +320,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
     if unsafe { (*dp).nlink } == 0 {
         return ptr::null_mut();
     }
-    if type_ == T_DIR && unsafe { (*dp).nlink } == NLINK_MAX {
+    if kind == T_DIR && unsafe { (*dp).nlink } == NLINK_MAX {
         return ptr::null_mut();
     }
 
@@ -328,15 +328,14 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         let ip = ip.as_ptr();
         drop(dp_guard);
         let ip_guard = InodeGuard::lock_put(ip);
-        if type_ == T_FILE
-            && (unsafe { (*ip).type_ } == T_FILE || unsafe { (*ip).type_ } == T_DEVICE)
+        if kind == T_FILE && (unsafe { (*ip).kind } == T_FILE || unsafe { (*ip).kind } == T_DEVICE)
         {
             return unsafe { ip_guard.into_raw() };
         }
         return ptr::null_mut();
     }
 
-    let Some(ip) = (unsafe { ialloc((*dp).dev, type_) }) else {
+    let Some(ip) = (unsafe { ialloc((*dp).dev, kind) }) else {
         return ptr::null_mut();
     };
     let ip = ip.as_ptr();
@@ -349,7 +348,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         iupdate(ip);
     }
 
-    if type_ == T_DIR
+    if kind == T_DIR
         && (unsafe { dirlink(ip, c".".as_ptr(), (*ip).inum) }.is_err()
             || unsafe { dirlink(ip, c"..".as_ptr(), (*dp).inum) }.is_err())
     {
@@ -368,7 +367,7 @@ unsafe fn create(path: *const c_char, type_: i16, major: i16, minor: i16) -> *mu
         return ptr::null_mut();
     }
 
-    if type_ == T_DIR {
+    if kind == T_DIR {
         unsafe {
             (*dp).nlink += 1;
             iupdate(dp);
@@ -400,7 +399,7 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
             None => return Err(Errno::Fault),
         };
         let ip_guard = InodeGuard::lock_put(ip);
-        if unsafe { (*ip).type_ } == T_DIR && omode != O_RDONLY {
+        if unsafe { (*ip).kind } == T_DIR && omode != O_RDONLY {
             return Err(Errno::Fault);
         }
         unsafe { ip_guard.into_raw() }
@@ -408,7 +407,7 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
 
     let _ilock = unsafe { InodeGuard::from_locked(ip) };
 
-    if unsafe { (*ip).type_ } == T_DEVICE
+    if unsafe { (*ip).kind } == T_DEVICE
         && (unsafe { (*ip).major } < 0 || unsafe { (*ip).major } as c_int >= NDEV)
     {
         drop(_ilock);
@@ -431,18 +430,18 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     };
 
     unsafe {
-        if (*ip).type_ == T_DEVICE {
-            (*f).type_ = FD_DEVICE;
+        if (*ip).kind == T_DEVICE {
+            (*f).kind = FD_DEVICE;
             (*f).major = (*ip).major;
         } else {
-            (*f).type_ = FD_INODE;
+            (*f).kind = FD_INODE;
             (*f).off = 0;
         }
         (*f).ip = ip;
         (*f).readable = (omode & O_WRONLY == 0) as c_char;
         (*f).writable = (omode & O_WRONLY != 0 || omode & O_RDWR != 0) as c_char;
 
-        if omode & O_TRUNC != 0 && (*ip).type_ == T_FILE {
+        if omode & O_TRUNC != 0 && (*ip).kind == T_FILE {
             itrunc(ip);
         }
     }
@@ -508,7 +507,7 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     };
 
     let _ilock = InodeGuard::lock(ip);
-    if unsafe { (*ip).type_ } != T_DIR {
+    if unsafe { (*ip).kind } != T_DIR {
         drop(_ilock);
         unsafe { iput(ip) };
         return Err(Errno::Fault);
@@ -578,7 +577,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     }
 
     let ret = unsafe {
-        kexec(
+        load(
             path.as_ptr().cast::<c_char>(),
             argv.as_ptr() as *const *const c_char,
         )

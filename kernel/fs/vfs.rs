@@ -20,10 +20,10 @@ const NINODE: usize = 50;
 pub struct Inode {
     pub(crate) dev: u32,
     pub(crate) inum: u32,
-    pub(crate) ref_: c_int,
+    pub(crate) refs: c_int,
     pub(crate) lock: Sleeplock,
     pub(crate) valid: c_int,
-    pub(crate) type_: i16,
+    pub(crate) kind: i16,
     pub(crate) major: i16,
     pub(crate) minor: i16,
     pub(crate) nlink: i16,
@@ -36,10 +36,10 @@ impl Inode {
         Self {
             dev: 0,
             inum: 0,
-            ref_: 0,
+            refs: 0,
             lock: Sleeplock::new(),
             valid: 0,
-            type_: 0,
+            kind: 0,
             major: 0,
             minor: 0,
             nlink: 0,
@@ -190,12 +190,12 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
     let mut i = 0usize;
     while i < NINODE {
         let ip = unsafe { base.add(i) };
-        if unsafe { (*ip).ref_ } > 0 && unsafe { (*ip).dev == dev && (*ip).inum == inum } {
-            unsafe { (*ip).ref_ += 1 };
+        if unsafe { (*ip).refs } > 0 && unsafe { (*ip).dev == dev && (*ip).inum == inum } {
+            unsafe { (*ip).refs += 1 };
             drop(guard);
             return NonNull::new(ip);
         }
-        if empty.is_null() && unsafe { (*ip).ref_ == 0 } {
+        if empty.is_null() && unsafe { (*ip).refs == 0 } {
             empty = ip;
         }
         i += 1;
@@ -208,14 +208,14 @@ unsafe fn iget(dev: u32, inum: u32) -> Option<NonNull<Inode>> {
     unsafe {
         (*empty).dev = dev;
         (*empty).inum = inum;
-        (*empty).ref_ = 1;
+        (*empty).refs = 1;
         (*empty).valid = 0;
     }
     drop(guard);
     NonNull::new(empty)
 }
 
-pub(crate) unsafe fn ialloc(dev: u32, type_: i16) -> Option<NonNull<Inode>> {
+pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<NonNull<Inode>> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -228,10 +228,10 @@ pub(crate) unsafe fn ialloc(dev: u32, type_: i16) -> Option<NonNull<Inode>> {
                 .add((inum % IPB) as usize)
         };
 
-        if unsafe { (*dip).type_ } == 0 {
+        if unsafe { (*dip).kind } == 0 {
             unsafe {
                 fill_raw(dip.cast::<u8>(), 0, core::mem::size_of::<Dinode>());
-                (*dip).type_ = type_;
+                (*dip).kind = kind;
                 log_write(bp.as_ptr());
             }
             drop(bp);
@@ -256,7 +256,7 @@ pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
     };
 
     unsafe {
-        (*dip).type_ = (*ip).type_;
+        (*dip).kind = (*ip).kind;
         (*dip).major = (*ip).major;
         (*dip).minor = (*ip).minor;
         (*dip).nlink = (*ip).nlink;
@@ -274,13 +274,13 @@ pub(crate) unsafe extern "C" fn iupdate(ip: *mut Inode) {
 pub(crate) unsafe extern "C" fn idup(ip: *mut Inode) -> *mut Inode {
     let it = itable();
     let _guard = unsafe { (*it).lock.lock() };
-    unsafe { (*ip).ref_ += 1 };
+    unsafe { (*ip).refs += 1 };
     ip
 }
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
-    if ip.is_null() || unsafe { (*ip).ref_ } < 1 {
+    if ip.is_null() || unsafe { (*ip).refs } < 1 {
         unsafe { panic(c"ilock".as_ptr()) };
     }
 
@@ -296,7 +296,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
         };
 
         unsafe {
-            (*ip).type_ = (*dip).type_;
+            (*ip).kind = (*dip).kind;
             (*ip).major = (*dip).major;
             (*ip).minor = (*dip).minor;
             (*ip).nlink = (*dip).nlink;
@@ -309,7 +309,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
             (*ip).valid = 1;
         }
 
-        if unsafe { (*ip).type_ } == 0 {
+        if unsafe { (*ip).kind } == 0 {
             unsafe { panic(c"ilock: no type".as_ptr()) };
         }
     }
@@ -319,7 +319,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
 pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
     if ip.is_null()
         || !unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) }
-        || unsafe { (*ip).ref_ } < 1
+        || unsafe { (*ip).refs } < 1
     {
         unsafe { panic(c"iunlock".as_ptr()) };
     }
@@ -402,7 +402,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
             .add((inum % IPB) as usize)
     };
     unsafe {
-        (*dip).type_ = 0;
+        (*dip).kind = 0;
         log_write(bp.as_ptr());
     }
 }
@@ -412,7 +412,7 @@ pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
     let it = itable();
     let mut guard = unsafe { (*it).lock.lock() };
 
-    let last = unsafe { (*ip).ref_ == 1 && (*ip).valid != 0 && (*ip).nlink == 0 };
+    let last = unsafe { (*ip).refs == 1 && (*ip).valid != 0 && (*ip).nlink == 0 };
     let dev = unsafe { (*ip).dev };
     let inum = unsafe { (*ip).inum };
 
@@ -429,7 +429,7 @@ pub(crate) unsafe extern "C" fn iput(ip: *mut Inode) {
         guard = unsafe { (*it).lock.lock() };
     }
 
-    unsafe { (*ip).ref_ -= 1 };
+    unsafe { (*ip).refs -= 1 };
     drop(guard);
 
     if last {
@@ -455,7 +455,7 @@ pub(crate) unsafe extern "C" fn ireclaim(dev: c_int) {
         let dip = unsafe { bp.data.as_ptr().cast::<Dinode>().add((inum % IPB) as usize) };
 
         let mut ip: *mut Inode = ptr::null_mut();
-        if unsafe { (*dip).type_ } != 0 && unsafe { (*dip).nlink } == 0 {
+        if unsafe { (*dip).kind } != 0 && unsafe { (*dip).nlink } == 0 {
             unsafe {
                 printk(c"ireclaim: orphaned inode %d\n".as_ptr(), inum);
             }
@@ -557,7 +557,7 @@ pub(crate) unsafe extern "C" fn stati(ip: *mut Inode, st: *mut Stat) {
     unsafe {
         (*st).dev = (*ip).dev as c_int;
         (*st).ino = (*ip).inum;
-        (*st).type_ = (*ip).type_;
+        (*st).kind = (*ip).kind;
         (*st).nlink = (*ip).nlink;
         (*st).size = (*ip).size as u64;
     }
@@ -667,7 +667,7 @@ pub(crate) unsafe fn dirlookup(
     name: *const c_char,
     poff: *mut u32,
 ) -> Option<NonNull<Inode>> {
-    if unsafe { (*dp).type_ } != T_DIR {
+    if unsafe { (*dp).kind } != T_DIR {
         unsafe { panic(c"dirlookup not DIR".as_ptr()) };
     }
 
@@ -798,7 +798,7 @@ unsafe fn namex(
         }
 
         let _ilock = InodeGuard::lock(ip);
-        if unsafe { (*ip).type_ } != T_DIR {
+        if unsafe { (*ip).kind } != T_DIR {
             drop(_ilock);
             unsafe { iput(ip) };
             return None;

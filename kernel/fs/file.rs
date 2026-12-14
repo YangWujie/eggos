@@ -38,8 +38,8 @@ pub(crate) static mut devsw: [Devsw; NDEV] = [Devsw {
 
 #[derive(Clone, Copy)]
 pub struct File {
-    pub(crate) type_: c_int,
-    pub(crate) ref_: c_int,
+    pub(crate) kind: c_int,
+    pub(crate) refs: c_int,
     pub(crate) readable: c_char,
     pub(crate) writable: c_char,
     pub(crate) pipe: *mut Pipe,
@@ -51,8 +51,8 @@ pub struct File {
 impl File {
     const fn new() -> Self {
         Self {
-            type_: FD_NONE,
-            ref_: 0,
+            kind: FD_NONE,
+            refs: 0,
             readable: 0,
             writable: 0,
             pipe: ptr::null_mut(),
@@ -68,7 +68,7 @@ impl File {
 pub struct Stat {
     pub(crate) dev: c_int,
     pub(crate) ino: u32,
-    pub(crate) type_: i16,
+    pub(crate) kind: i16,
     pub(crate) nlink: i16,
     pub(crate) size: u64,
 }
@@ -90,8 +90,8 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
 
     while i < NFILE {
         let f = unsafe { base.add(i) };
-        if unsafe { (*f).ref_ } == 0 {
-            unsafe { (*f).ref_ = 1 };
+        if unsafe { (*f).refs } == 0 {
+            unsafe { (*f).refs = 1 };
             return NonNull::new(f);
         }
         i += 1;
@@ -103,10 +103,10 @@ pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
 #[no_mangle]
 pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
     let _guard = FILES.lock();
-    if unsafe { (*f).ref_ } < 1 {
+    if unsafe { (*f).refs } < 1 {
         unsafe { panic(c"filedup".as_ptr()) };
     }
-    unsafe { (*f).ref_ += 1 };
+    unsafe { (*f).refs += 1 };
     f
 }
 
@@ -114,26 +114,26 @@ pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
 pub(crate) unsafe fn fileclose(f: *mut File) {
     let guard = FILES.lock();
 
-    if unsafe { (*f).ref_ } < 1 {
+    if unsafe { (*f).refs } < 1 {
         unsafe { panic(c"fileclose".as_ptr()) };
     }
 
-    unsafe { (*f).ref_ -= 1 };
-    if unsafe { (*f).ref_ } > 0 {
+    unsafe { (*f).refs -= 1 };
+    if unsafe { (*f).refs } > 0 {
         drop(guard);
         return;
     }
 
     let ff = unsafe { *f };
     unsafe {
-        (*f).ref_ = 0;
-        (*f).type_ = FD_NONE;
+        (*f).refs = 0;
+        (*f).kind = FD_NONE;
     }
     drop(guard);
 
-    if ff.type_ == FD_PIPE {
+    if ff.kind == FD_PIPE {
         unsafe { pipeclose(ff.pipe, ff.writable as c_int) };
-    } else if ff.type_ == FD_INODE || ff.type_ == FD_DEVICE {
+    } else if ff.kind == FD_INODE || ff.kind == FD_DEVICE {
         let _txn = Txn::begin();
         unsafe { iput(ff.ip) };
     }
@@ -142,7 +142,7 @@ pub(crate) unsafe fn fileclose(f: *mut File) {
 pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
     let p = unsafe { myproc() };
 
-    if unsafe { (*f).type_ } != FD_INODE && unsafe { (*f).type_ } != FD_DEVICE {
+    if unsafe { (*f).kind } != FD_INODE && unsafe { (*f).kind } != FD_DEVICE {
         return Err(Errno::Inval);
     }
 
@@ -174,7 +174,7 @@ pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_in
         return Err(Errno::BadFd);
     }
 
-    match unsafe { (*f).type_ } {
+    match unsafe { (*f).kind } {
         FD_PIPE => unsafe { piperead((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };
@@ -204,7 +204,7 @@ pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_i
         return Err(Errno::BadFd);
     }
 
-    match unsafe { (*f).type_ } {
+    match unsafe { (*f).kind } {
         FD_PIPE => unsafe { pipewrite((*f).pipe, addr, n) },
         FD_DEVICE => {
             let major = unsafe { (*f).major };

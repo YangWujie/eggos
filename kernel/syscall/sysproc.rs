@@ -6,7 +6,7 @@ use core::ptr;
 use crate::arch::trap::{ticks, TICKS_LOCK};
 use crate::error::{Errno, KResult};
 use crate::proc::process::{
-    growproc, kexit, kfork, killed, kkill, kwait, myproc, sleep, sleep_prepare,
+    exit, fork, growproc, kill, killed, myproc, sleep, sleep_prepare, wait,
 };
 use crate::syscall::dispatch::{argaddr, argint};
 
@@ -23,7 +23,7 @@ unsafe fn read_ticks() -> u32 {
 pub(crate) unsafe fn sys_exit() -> KResult<u64> {
     let mut n = 0 as c_int;
     unsafe { argint(0, &mut n) };
-    unsafe { kexit(n) }
+    unsafe { exit(n) }
 }
 
 pub(crate) unsafe fn sys_getpid() -> KResult<u64> {
@@ -31,13 +31,13 @@ pub(crate) unsafe fn sys_getpid() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_fork() -> KResult<u64> {
-    Ok(unsafe { kfork()? } as u64)
+    Ok(unsafe { fork()? } as u64)
 }
 
 pub(crate) unsafe fn sys_wait() -> KResult<u64> {
     let mut p = 0u64;
     unsafe { argaddr(0, &mut p) };
-    Ok(unsafe { kwait(p)? } as u64)
+    Ok(unsafe { wait(p)? } as u64)
 }
 
 pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
@@ -96,7 +96,7 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
 pub(crate) unsafe fn sys_kill() -> KResult<u64> {
     let mut pid = 0 as c_int;
     unsafe { argint(0, &mut pid) };
-    unsafe { kkill(pid)? };
+    unsafe { kill(pid)? };
     Ok(0)
 }
 

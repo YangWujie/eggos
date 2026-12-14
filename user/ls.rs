@@ -35,12 +35,12 @@ fn ls(path: &str) {
         return;
     }
 
-    match st.type_ {
+    match st.kind {
         T_DEVICE | T_FILE => {
             println!(
                 "{} {} {} {}",
                 fmtname(path),
-                st.type_,
+                st.kind,
                 st.ino,
                 st.size as i32
             );
@@ -67,7 +67,7 @@ fn ls(path: &str) {
                 println!(
                     "{} {} {} {}",
                     fmtname(&full),
-                    st2.type_,
+                    st2.kind,
                     st2.ino,
                     st2.size as i32
                 );

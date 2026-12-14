@@ -2898,7 +2898,7 @@ fn lazy_copyinstr(s: &str) {
         sys::exit(1);
     }
 
-    if st.type_ != T_DIR {
+    if st.kind != T_DIR {
         print!("/ is not T_DIR");
         sys::exit(1);
     }

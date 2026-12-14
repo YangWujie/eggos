@@ -72,7 +72,7 @@ fn superblock_to_bytes(sb: &Superblock) -> [u8; 32] {
 
 fn dinode_to_bytes(din: &Dinode) -> [u8; DINODE_SIZE] {
     let mut buf = [0u8; DINODE_SIZE];
-    put_u16(&mut buf, 0, din.type_ as u16);
+    put_u16(&mut buf, 0, din.kind as u16);
     put_u16(&mut buf, 2, din.major as u16);
     put_u16(&mut buf, 4, din.minor as u16);
     put_u16(&mut buf, 6, din.nlink as u16);
@@ -85,7 +85,7 @@ fn dinode_to_bytes(din: &Dinode) -> [u8; DINODE_SIZE] {
 
 fn dinode_from_bytes(buf: &[u8]) -> Dinode {
     let mut din = Dinode {
-        type_: get_u16(buf, 0) as i16,
+        kind: get_u16(buf, 0) as i16,
         major: get_u16(buf, 2) as i16,
         minor: get_u16(buf, 4) as i16,
         nlink: get_u16(buf, 6) as i16,
@@ -120,12 +120,12 @@ fn rinode(disk: &mut Disk, sb: &Superblock, inum: u32) -> Dinode {
     dinode_from_bytes(&buf[off..off + DINODE_SIZE])
 }
 
-fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, type_: i16) -> u32 {
+fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, kind: i16) -> u32 {
     let inum = *freeinode;
     *freeinode += 1;
 
     let din = Dinode {
-        type_,
+        kind,
         nlink: 1,
         ..Default::default()
     };

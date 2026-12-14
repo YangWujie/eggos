@@ -8,7 +8,7 @@ use crate::{String, Vec};
 pub struct Stat {
     pub dev: i32,
     pub ino: u32,
-    pub type_: i16,
+    pub kind: i16,
     pub nlink: i16,
     pub size: u64,
 }

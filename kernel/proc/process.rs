@@ -15,7 +15,7 @@ use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{
     copyin, copyout, kvmmap, mappages, uvmalloc, uvmcopy, uvmcreate, uvmdealloc, uvmfree, uvmunmap,
 };
-use crate::proc::exec::kexec;
+use crate::proc::exec::load;
 use crate::string::{copy_cstr_raw, copy_raw};
 use crate::sync::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
 
@@ -429,7 +429,7 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     Ok(())
 }
 
-pub(crate) unsafe fn kfork() -> KResult<c_int> {
+pub(crate) unsafe fn fork() -> KResult<c_int> {
     let p = unsafe { myproc() };
     let np = unsafe { allocproc() };
     if np.is_null() {
@@ -500,8 +500,7 @@ unsafe fn reparent(p: *mut Proc) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn kexit(status: c_int) -> ! {
+pub(crate) unsafe fn exit(status: c_int) -> ! {
     let p = unsafe { myproc() };
 
     if p == unsafe { INITPROC } {
@@ -542,7 +541,7 @@ pub(crate) unsafe extern "C" fn kexit(status: c_int) -> ! {
     unsafe { panic(c"zombie exit".as_ptr()) };
 }
 
-pub(crate) unsafe fn kwait(addr: u64) -> KResult<c_int> {
+pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
     let p = unsafe { myproc() };
     let mut wait_guard = WAIT_LOCK.lock();
 
@@ -669,8 +668,7 @@ pub(crate) unsafe extern "C" fn sched() {
     }
 }
 
-#[export_name = "yield"]
-pub(crate) unsafe extern "C" fn yield_cpu() {
+pub(crate) unsafe fn yield_now() {
     let p = unsafe { myproc() };
     unsafe {
         lock_proc(p);
@@ -680,8 +678,7 @@ pub(crate) unsafe extern "C" fn yield_cpu() {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn forkret() {
+pub(crate) unsafe fn forkret() {
     let p = unsafe { myproc() };
 
     // Still holding p->lock from the scheduler.
@@ -692,7 +689,7 @@ pub(crate) unsafe extern "C" fn forkret() {
 
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];
-        let argc = unsafe { kexec(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
+        let argc = unsafe { load(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
         unsafe { (*(*p).trapframe).regs[A0_INDEX] = argc as u64 };
         if argc == -1 {
             unsafe { panic(c"exec".as_ptr()) };
@@ -757,7 +754,7 @@ pub(crate) unsafe extern "C" fn wakeup(chan: *mut c_void) {
     }
 }
 
-pub(crate) unsafe fn kkill(pid: c_int) -> KResult<()> {
+pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
     if pid == 0 {
         return Err(Errno::Inval);
     }

@@ -9,7 +9,7 @@ use crate::arch::uart::uartintr;
 use crate::dev::printk::{panic, printk};
 use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::mm::vm::vmfault;
-use crate::proc::process::{cpuid, kexit, killed, myproc, setkilled, wakeup, yield_cpu};
+use crate::proc::process::{cpuid, exit, killed, myproc, setkilled, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
 use crate::syscall::dispatch::syscall;
 
@@ -171,7 +171,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     if scause == 8 {
         // System call.
         if unsafe { killed(p) } {
-            unsafe { kexit(-1) };
+            unsafe { exit(-1) };
         }
 
         unsafe { (*trapframe).epc += 4 };
@@ -215,11 +215,11 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     }
 
     if unsafe { killed(p) } {
-        unsafe { kexit(-1) };
+        unsafe { exit(-1) };
     }
 
     if which_dev == DevIntr::Timer {
-        unsafe { yield_cpu() };
+        unsafe { yield_now() };
     }
 
     unsafe { prepare_return() };
@@ -282,7 +282,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
     }
 
     if which_dev == DevIntr::Timer && !unsafe { myproc() }.is_null() {
-        unsafe { yield_cpu() };
+        unsafe { yield_now() };
     }
 
     unsafe {

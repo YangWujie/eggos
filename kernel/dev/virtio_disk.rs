@@ -81,7 +81,7 @@ struct VirtqUsed {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct VirtioBlkReq {
-    type_: u32,
+    kind: u32,
     reserved: u32,
     sector: u64,
 }
@@ -122,7 +122,7 @@ impl Disk {
             used_idx: 0,
             info: [Info::new(); NUM],
             ops: [VirtioBlkReq {
-                type_: 0,
+                kind: 0,
                 reserved: 0,
                 sector: 0,
             }; NUM],
@@ -333,7 +333,7 @@ pub(crate) unsafe extern "C" fn virtio_disk_rw(b: *mut Buf, write: c_int) {
 
     let req = unsafe { (*d).ops.get_unchecked_mut(i0) };
     unsafe {
-        req.type_ = if write != 0 {
+        req.kind = if write != 0 {
             VIRTIO_BLK_T_OUT
         } else {
             VIRTIO_BLK_T_IN

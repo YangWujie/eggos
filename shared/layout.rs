@@ -57,7 +57,7 @@ impl Superblock {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Dinode {
-    pub type_: i16,
+    pub kind: i16,
     pub major: i16,
     pub minor: i16,
     pub nlink: i16,

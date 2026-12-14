@@ -28,7 +28,7 @@ const SP_INDEX: usize = 1;
 struct Elfhdr {
     magic: u32,
     elf: [u8; 12],
-    type_: u16,
+    kind: u16,
     machine: u16,
     version: u32,
     entry: u64,
@@ -46,7 +46,7 @@ struct Elfhdr {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Proghdr {
-    type_: u32,
+    kind: u32,
     flags: u32,
     off: u64,
     vaddr: u64,
@@ -99,8 +99,7 @@ unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz:
     0
 }
 
-#[no_mangle]
-pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> KResult<c_int> {
+pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KResult<c_int> {
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
 
@@ -154,7 +153,7 @@ pub(crate) unsafe fn kexec(path: *const c_char, argv: *const *const c_char) -> K
                     break 'body -1;
                 }
 
-                if ph.type_ == ELF_PROG_LOAD {
+                if ph.kind == ELF_PROG_LOAD {
                     if ph.memsz < ph.filesz {
                         break 'body -1;
                     }
