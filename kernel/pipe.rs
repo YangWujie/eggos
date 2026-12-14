@@ -108,7 +108,7 @@ pub(crate) unsafe extern "C" fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) ->
     let mut i = 0 as c_int;
 
     while i < n {
-        if unsafe { (*pi).readopen == 0 || killed(pr) != 0 } {
+        if unsafe { (*pi).readopen == 0 || killed(pr) } {
             drop(guard);
             return -1;
         }
@@ -160,7 +160,7 @@ pub(crate) unsafe extern "C" fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> 
     let mut guard = unsafe { (*pi).lock.lock() };
 
     while n > 0 && unsafe { (*pi).nread == (*pi).nwrite && (*pi).writeopen != 0 } {
-        if unsafe { killed(pr) != 0 } {
+        if unsafe { killed(pr) } {
             drop(guard);
             return -1;
         }

@@ -218,7 +218,7 @@ unsafe fn unlock_proc(p: *mut Proc) {
 }
 
 #[inline]
-unsafe fn holding_proc(p: *mut Proc) -> c_int {
+unsafe fn holding_proc(p: *mut Proc) -> bool {
     unsafe { holding(ptr::addr_of_mut!((*p).lock)) }
 }
 
@@ -596,7 +596,7 @@ pub(crate) unsafe fn kwait(addr: u64) -> KResult<c_int> {
             i += 1;
         }
 
-        if !havekids || unsafe { killed(p) } != 0 {
+        if !havekids || unsafe { killed(p) } {
             drop(wait_guard);
             return Err(Errno::Fault);
         }
@@ -650,7 +650,7 @@ pub(crate) unsafe extern "C" fn scheduler() -> ! {
 pub(crate) unsafe extern "C" fn sched() {
     let p = unsafe { myproc() };
 
-    if unsafe { holding_proc(p) } == 0 {
+    if !unsafe { holding_proc(p) } {
         unsafe { panic(c"sched p->lock".as_ptr()) };
     }
     if unsafe { (*mycpu()).noff } != 1 {
@@ -798,11 +798,10 @@ pub(crate) unsafe extern "C" fn setkilled(p: *mut Proc) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn killed(p: *mut Proc) -> c_int {
+pub(crate) unsafe fn killed(p: *mut Proc) -> bool {
     unsafe {
         lock_proc(p);
-        let k = (*p).killed;
+        let k = (*p).killed != 0;
         unlock_proc(p);
         k
     }

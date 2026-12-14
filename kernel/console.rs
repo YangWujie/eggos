@@ -100,7 +100,7 @@ pub(crate) unsafe extern "C" fn consoleread(user_dst: c_int, mut dst: u64, n: c_
 
     while remaining > 0 {
         while c.r == c.w {
-            if unsafe { killed(myproc()) } != 0 {
+            if unsafe { killed(myproc()) } {
                 return -1;
             }
 

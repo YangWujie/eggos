@@ -348,7 +348,7 @@ pub(crate) unsafe extern "C" fn ilock(ip: *mut Inode) {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn iunlock(ip: *mut Inode) {
     if ip.is_null()
-        || unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) } == 0
+        || !unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) }
         || unsafe { (*ip).ref_ } < 1
     {
         unsafe { panic(c"iunlock".as_ptr()) };
@@ -688,9 +688,8 @@ pub(crate) unsafe fn writei(
     Ok(tot)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn namecmp(s: *const c_char, t: *const c_char) -> c_int {
-    unsafe { strncmp(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }
+pub(crate) unsafe fn namecmp(s: *const c_char, t: *const c_char) -> core::cmp::Ordering {
+    unsafe { strncmp(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }.cmp(&0)
 }
 
 pub(crate) unsafe fn dirlookup(
@@ -718,7 +717,7 @@ pub(crate) unsafe fn dirlookup(
             unsafe { panic(c"dirlookup read".as_ptr()) };
         }
 
-        if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) } == 0 {
+        if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) }.is_eq() {
             if !poff.is_null() {
                 unsafe { *poff = off };
             }

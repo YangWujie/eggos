@@ -163,7 +163,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
     if scause == 8 {
         // System call.
-        if unsafe { killed(p) } != 0 {
+        if unsafe { killed(p) } {
             unsafe { kexit(-1) };
         }
 
@@ -207,7 +207,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         }
     }
 
-    if unsafe { killed(p) } != 0 {
+    if unsafe { killed(p) } {
         unsafe { kexit(-1) };
     }
 

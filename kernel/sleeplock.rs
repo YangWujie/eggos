@@ -67,11 +67,10 @@ pub(crate) unsafe extern "C" fn releasesleep(lk: *mut Sleeplock) {
     }
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn holdingsleep(lk: *mut Sleeplock) -> c_int {
+pub(crate) unsafe fn holdingsleep(lk: *mut Sleeplock) -> bool {
     unsafe {
         acquire(ptr::addr_of_mut!((*lk).lk));
-        let r = ((*lk).locked != 0 && (*lk).pid == (*myproc()).pid) as c_int;
+        let r = (*lk).locked != 0 && (*lk).pid == (*myproc()).pid;
         release(ptr::addr_of_mut!((*lk).lk));
         r
     }

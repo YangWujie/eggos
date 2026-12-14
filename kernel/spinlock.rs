@@ -100,7 +100,7 @@ pub(crate) unsafe extern "C" fn initlock(lk: *mut SpinLock, name: *const c_char)
 pub(crate) unsafe extern "C" fn acquire(lk: *mut SpinLock) {
     unsafe { push_off() };
 
-    if unsafe { holding(lk) } != 0 {
+    if unsafe { holding(lk) } {
         unsafe { panic(c"acquire".as_ptr()) };
     }
 
@@ -115,7 +115,7 @@ pub(crate) unsafe extern "C" fn acquire(lk: *mut SpinLock) {
 /// Release the lock.
 #[no_mangle]
 pub(crate) unsafe extern "C" fn release(lk: *mut SpinLock) {
-    if unsafe { holding(lk) } == 0 {
+    if !unsafe { holding(lk) } {
         unsafe { panic(c"release".as_ptr()) };
     }
 
@@ -128,10 +128,9 @@ pub(crate) unsafe extern "C" fn release(lk: *mut SpinLock) {
 /// Check whether this CPU is holding the lock.
 ///
 /// Interrupts must be off.
-#[no_mangle]
-pub(crate) unsafe extern "C" fn holding(lk: *mut SpinLock) -> i32 {
+pub(crate) unsafe fn holding(lk: *mut SpinLock) -> bool {
     let lk = unsafe { &*lk };
-    (lk.locked.load(Ordering::Relaxed) != 0 && lk.cpu == unsafe { mycpu() }) as i32
+    lk.locked.load(Ordering::Relaxed) != 0 && lk.cpu == unsafe { mycpu() }
 }
 
 /// Disable interrupts, tracking nested calls.

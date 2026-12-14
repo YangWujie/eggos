@@ -76,7 +76,7 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
     let ticks0 = unsafe { read_ticks() };
 
     while unsafe { read_ticks() }.wrapping_sub(ticks0) < n as u32 {
-        if unsafe { killed(myproc()) } != 0 {
+        if unsafe { killed(myproc()) } {
             drop(guard);
             return Err(Errno::Fault);
         }

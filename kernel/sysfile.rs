@@ -219,7 +219,7 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     Ok(0)
 }
 
-unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
+unsafe fn isdirempty_inode(dp: *mut Inode) -> bool {
     let mut off = 2 * core::mem::size_of::<Dirent>() as u32;
     while off < unsafe { (*dp).size } {
         let mut de = Dirent::default();
@@ -236,11 +236,11 @@ unsafe fn isdirempty_inode(dp: *mut Inode) -> c_int {
             unsafe { panic(c"isdirempty: readi".as_ptr()) };
         }
         if de.inum != 0 {
-            return 0;
+            return false;
         }
         off += core::mem::size_of::<Dirent>() as u32;
     }
-    1
+    true
 }
 
 pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
@@ -263,8 +263,8 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
 
     let _dlock = InodeGuard::lock(dp);
 
-    if unsafe { namecmp(name.as_ptr().cast::<c_char>(), c".".as_ptr()) } == 0
-        || unsafe { namecmp(name.as_ptr().cast::<c_char>(), c"..".as_ptr()) } == 0
+    if unsafe { namecmp(name.as_ptr().cast::<c_char>(), c".".as_ptr()) }.is_eq()
+        || unsafe { namecmp(name.as_ptr().cast::<c_char>(), c"..".as_ptr()) }.is_eq()
     {
         drop(_dlock);
         unsafe { iput(dp) };
@@ -283,7 +283,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     if unsafe { (*ip).nlink } < 1 {
         unsafe { panic(c"unlink: nlink < 1".as_ptr()) };
     }
-    if unsafe { (*ip).type_ } == T_DIR && unsafe { isdirempty_inode(ip) } == 0 {
+    if unsafe { (*ip).type_ } == T_DIR && !unsafe { isdirempty_inode(ip) } {
         drop(_ilock);
         unsafe { iput(ip) };
         drop(_dlock);

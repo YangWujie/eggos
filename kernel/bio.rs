@@ -165,14 +165,14 @@ pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
 }
 
 pub(crate) unsafe fn bwrite(b: *mut Buf) {
-    if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
+    if !unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } {
         unsafe { panic(c"bwrite".as_ptr()) };
     }
     unsafe { virtio_disk_rw(b, 1) };
 }
 
 pub(crate) unsafe fn brelse(b: *mut Buf) {
-    if unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } == 0 {
+    if !unsafe { holdingsleep(ptr::addr_of_mut!((*b).lock)) } {
         unsafe { panic(c"brelse".as_ptr()) };
     }
 

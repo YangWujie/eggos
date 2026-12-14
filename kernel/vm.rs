@@ -536,7 +536,7 @@ pub(crate) unsafe fn vmfault(pagetable: PageTable, psz: u64, va: u64, _read: c_i
     }
 
     let va = pg_round_down(va);
-    if unsafe { ismapped(pagetable, va) } != 0 {
+    if unsafe { ismapped(pagetable, va) } {
         return None;
     }
 
@@ -563,14 +563,9 @@ pub(crate) unsafe fn vmfault(pagetable: PageTable, psz: u64, va: u64, _read: c_i
     Some(mem as u64)
 }
 
-#[no_mangle]
-pub(crate) unsafe extern "C" fn ismapped(pagetable: PageTable, va: u64) -> c_int {
+pub(crate) unsafe fn ismapped(pagetable: PageTable, va: u64) -> bool {
     let Some(pte) = (unsafe { walk(pagetable, va, 0) }) else {
-        return 0;
+        return false;
     };
-    if unsafe { *pte.as_ptr() } & PTE_V != 0 {
-        1
-    } else {
-        0
-    }
+    (unsafe { *pte.as_ptr() }) & PTE_V != 0
 }
