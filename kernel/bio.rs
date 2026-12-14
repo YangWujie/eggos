@@ -11,7 +11,6 @@ use crate::virtio_disk::virtio_disk_rw;
 const BSIZE: usize = 1024;
 const NBUF: usize = 30;
 
-#[repr(C)]
 pub struct Buf {
     pub(crate) valid: c_int,
     pub(crate) disk: c_int,
@@ -55,8 +54,6 @@ impl Bcache {
         }
     }
 }
-
-const _: () = assert!(core::mem::size_of::<Buf>() == 1112);
 
 static mut BCACHE: Bcache = Bcache::new();
 

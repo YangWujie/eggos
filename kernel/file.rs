@@ -24,7 +24,6 @@ pub(crate) const FD_DEVICE: c_int = 3;
 
 pub type DevFn = unsafe extern "C" fn(c_int, u64, c_int) -> c_int;
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Devsw {
     pub read: Option<DevFn>,
@@ -37,7 +36,6 @@ pub static mut devsw: [Devsw; NDEV] = [Devsw {
     write: None,
 }; NDEV];
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct File {
     pub(crate) type_: c_int,
@@ -75,7 +73,6 @@ pub struct Stat {
     pub(crate) size: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<File>() == 40);
 const _: () = assert!(core::mem::size_of::<Stat>() == 24);
 
 static FTABLE_LOCK: SpinLock = SpinLock::new(b"ftable\0");

@@ -13,7 +13,6 @@ const PGSIZE: usize = 4096;
 const KERNBASE: usize = 0x8000_0000;
 const PHYSTOP: usize = KERNBASE + 128 * 1024 * 1024;
 
-#[repr(C)]
 struct Run {
     next: *mut Run,
 }

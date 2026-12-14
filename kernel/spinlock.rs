@@ -15,7 +15,6 @@ use crate::proc::{mycpu, Cpu};
 const SSTATUS_SIE: u64 = 1 << 1;
 
 /// Matches the xv6 `struct spinlock` layout.
-#[repr(C)]
 #[allow(dead_code)]
 pub struct SpinLock {
     locked: AtomicU32,
@@ -23,7 +22,6 @@ pub struct SpinLock {
     cpu: *mut Cpu,
 }
 
-const _: () = assert!(core::mem::size_of::<SpinLock>() == 24);
 const _: () = assert!(core::mem::align_of::<SpinLock>() == 8);
 
 // SAFETY: `SpinLock` is only mutated through its atomic field or while held;

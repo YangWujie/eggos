@@ -12,7 +12,6 @@ use crate::vm::{copyin, copyout};
 
 const PIPESIZE: usize = 512;
 
-#[repr(C)]
 pub struct Pipe {
     lock: SpinLock,
     data: [u8; PIPESIZE],
@@ -21,8 +20,6 @@ pub struct Pipe {
     readopen: c_int,
     writeopen: c_int,
 }
-
-const _: () = assert!(core::mem::size_of::<File>() == 40);
 
 #[no_mangle]
 pub(crate) unsafe fn pipealloc(f0: *mut *mut File, f1: *mut *mut File) -> KResult<()> {

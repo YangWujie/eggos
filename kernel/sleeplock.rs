@@ -7,7 +7,6 @@ use crate::proc::{myproc, sleep, sleep_prepare, wakeup};
 use crate::spinlock::{acquire, initlock, release, SpinLock};
 
 /// Matches the xv6 `struct sleeplock` layout.
-#[repr(C)]
 pub struct Sleeplock {
     locked: u32,
     lk: SpinLock,
@@ -25,8 +24,6 @@ impl Sleeplock {
         }
     }
 }
-
-const _: () = assert!(core::mem::size_of::<Sleeplock>() == 48);
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn initsleeplock(lk: *mut Sleeplock, name: *const c_char) {

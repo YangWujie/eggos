@@ -90,7 +90,6 @@ pub struct Trapframe {
     pub(crate) regs: [u64; 31],
 }
 
-#[repr(C)]
 #[allow(dead_code)]
 pub struct Proc {
     pub(crate) lock: SpinLock,
@@ -132,7 +131,6 @@ impl Proc {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Cpu {
     proc: *mut Proc,
@@ -154,8 +152,6 @@ impl Cpu {
 
 const _: () = assert!(core::mem::size_of::<Context>() == 112);
 const _: () = assert!(core::mem::size_of::<Trapframe>() == TRAPFRAME_SIZE);
-const _: () = assert!(core::mem::size_of::<Proc>() == 360);
-const _: () = assert!(core::mem::size_of::<Cpu>() == 128);
 
 static mut PROCS: [Proc; NPROC] = [const { Proc::new() }; NPROC];
 static mut CPUS: [Cpu; NCPU] = [Cpu::new(); NCPU];

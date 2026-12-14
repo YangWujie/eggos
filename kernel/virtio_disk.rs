@@ -86,7 +86,6 @@ struct VirtioBlkReq {
     sector: u64,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Info {
     b: *mut Buf,

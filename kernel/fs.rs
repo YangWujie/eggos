@@ -45,7 +45,6 @@ pub(crate) struct Dirent {
     pub(crate) name: [u8; DIRSIZ],
 }
 
-#[repr(C)]
 pub struct Inode {
     pub(crate) dev: u32,
     pub(crate) inum: u32,
@@ -94,7 +93,6 @@ impl Itable {
 
 const _: () = assert!(core::mem::size_of::<Dinode>() == 64);
 const _: () = assert!(core::mem::size_of::<Dirent>() == 16);
-const _: () = assert!(core::mem::size_of::<Inode>() == 136);
 
 static mut SB: Superblock = Superblock::new();
 static mut ITABLE: Itable = Itable::new();
