@@ -1,14 +1,12 @@
 //! Mutual exclusion spin locks.
 
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
+use crate::arch::riscv::{intr_get, intr_on, rc_sstatus, SSTATUS_SIE};
 use crate::proc::process::{mycpu, Cpu};
-
-const SSTATUS_SIE: u64 = 1 << 1;
 
 /// A spin lock, optionally protecting a value.
 ///
@@ -112,30 +110,6 @@ impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
         unsafe { self.lock.release_raw() };
     }
-}
-
-#[inline(always)]
-unsafe fn rc_sstatus(mask: u64) -> u64 {
-    let old: u64;
-    unsafe { asm!("csrrc {}, sstatus, {}", out(reg) old, in(reg) mask, options(nostack)) };
-    old
-}
-
-#[inline(always)]
-unsafe fn r_sstatus() -> u64 {
-    let value: u64;
-    unsafe { asm!("csrr {}, sstatus", out(reg) value, options(nostack)) };
-    value
-}
-
-#[inline(always)]
-unsafe fn intr_get() -> bool {
-    (unsafe { r_sstatus() } & SSTATUS_SIE) != 0
-}
-
-#[inline(always)]
-unsafe fn intr_on() {
-    unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
 }
 
 /// Acquire the lock, spinning until it is available.

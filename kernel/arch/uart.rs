@@ -6,10 +6,9 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
+use crate::param::UART0;
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::sync::spinlock::{pop_off, push_off, SpinLock};
-
-const UART0: usize = 0x1000_0000;
 
 const RHR: usize = 0; // receive holding register
 const THR: usize = 0; // transmit holding register

@@ -89,7 +89,7 @@ $K/trampoline.o: $K/riscv.h $K/memlayout.h
 
 KERNEL_RUST_SRCS = $(wildcard $K/*.rs $K/*/*.rs)
 
-$K/libkernel_rust.a: $(KERNEL_RUST_SRCS) shared/layout.rs
+$K/libkernel_rust.a: $(KERNEL_RUST_SRCS) shared/layout.rs shared/abi.rs
 	$(RUSTC) $(KERNEL_RUSTFLAGS) --crate-type=staticlib --crate-name=kernel_rust -o $@ $K/lib.rs
 
 tags: $(OBJS)

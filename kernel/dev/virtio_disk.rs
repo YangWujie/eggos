@@ -1,19 +1,20 @@
 //! Driver for qemu's virtio MMIO disk device.
 
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, read_volatile, write_volatile};
 
+use crate::arch::riscv::io_fence;
 use crate::fs::bio::Buf;
+use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::mm::kalloc::kalloc;
+use crate::param::VIRTIO0;
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::fill_raw;
 use crate::sync::spinlock::SpinLock;
 
-const VIRTIO0: usize = 0x1000_1000;
 const NUM: usize = 8;
-const BSIZE: usize = 1024;
+const BSIZE: usize = BSIZE_U32 as usize;
 
 const VIRTIO_MMIO_MAGIC_VALUE: usize = 0x000;
 const VIRTIO_MMIO_VERSION: usize = 0x004;
@@ -221,11 +222,6 @@ unsafe fn read_reg(reg: usize) -> u32 {
 #[inline]
 unsafe fn write_reg(reg: usize, value: u32) {
     unsafe { write_volatile((VIRTIO0 + reg) as *mut u32, value) };
-}
-
-#[inline]
-unsafe fn io_fence() {
-    unsafe { asm!("fence iorw, iorw", options(nostack)) };
 }
 
 #[no_mangle]

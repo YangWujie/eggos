@@ -6,6 +6,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{devsw, Devsw};
@@ -21,8 +22,6 @@ const CTRL_D: c_int = b'D' as c_int - b'@' as c_int;
 const CTRL_H: c_int = b'H' as c_int - b'@' as c_int;
 const CTRL_P: c_int = b'P' as c_int - b'@' as c_int;
 const CTRL_U: c_int = b'U' as c_int - b'@' as c_int;
-
-const CONSOLE: usize = 1;
 
 struct ConsoleData {
     buf: [u8; INPUT_BUF_SIZE],
@@ -192,7 +191,11 @@ pub(crate) unsafe fn consoleinit() {
     // CONS is statically initialized.
     unsafe { uartinit() };
 
-    let entry = unsafe { ptr::addr_of_mut!(devsw).cast::<Devsw>().add(CONSOLE) };
+    let entry = unsafe {
+        ptr::addr_of_mut!(devsw)
+            .cast::<Devsw>()
+            .add(CONSOLE as usize)
+    };
     unsafe {
         (*entry).read = Some(consoleread);
         (*entry).write = Some(consolewrite);

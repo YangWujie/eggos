@@ -1,32 +1,21 @@
 //! Trap handling: user/kernel traps, timer ticks, and device interrupts.
 
-use core::arch::asm;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};
+use crate::arch::riscv::{
+    intr_get, intr_off, intr_on, make_satp, r_satp, r_scause, r_sepc, r_sstatus, r_stval, r_time,
+    r_tp, w_sepc, w_sstatus, w_stimecmp, w_stvec, PGSIZE, SSTATUS_SPIE, SSTATUS_SPP,
+};
 use crate::arch::uart::uartintr;
 use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::kprintln;
 use crate::mm::vm::vmfault;
+use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
 use crate::proc::process::{cpuid, exit, killed, myproc, setkilled, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
 use crate::syscall::dispatch::syscall;
-
-const PGSIZE: u64 = 4096;
-const MAXVA: u64 = 1 << 38;
-const TRAMPOLINE: u64 = MAXVA - PGSIZE;
-
-const SSTATUS_SPP: u64 = 1 << 8;
-const SSTATUS_SPIE: u64 = 1 << 5;
-const SSTATUS_SIE: u64 = 1 << 1;
-
-const SATP_SV39: u64 = 8 << 60;
-
-const UART0_IRQ: c_int = 10;
-const VIRTIO0_IRQ: c_int = 1;
-
-type PageTable = *mut u64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DevIntr {
@@ -46,95 +35,6 @@ extern "C" {
     static uservec: u8;
 
     fn kernelvec();
-}
-
-#[inline(always)]
-unsafe fn r_sstatus() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, sstatus", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_sstatus(x: u64) {
-    unsafe { asm!("csrw sstatus, {}", in(reg) x, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn r_sepc() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, sepc", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_sepc(x: u64) {
-    unsafe { asm!("csrw sepc, {}", in(reg) x, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn r_scause() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, scause", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn r_stval() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, stval", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn r_satp() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, satp", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn r_tp() -> u64 {
-    let x: u64;
-    unsafe { asm!("mv {}, tp", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn r_time() -> u64 {
-    let x: u64;
-    unsafe { asm!("csrr {}, time", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_stimecmp(x: u64) {
-    unsafe { asm!("csrw 0x14d, {}", in(reg) x, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn w_stvec(x: u64) {
-    unsafe { asm!("csrw stvec, {}", in(reg) x, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn intr_on() {
-    unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn intr_off() {
-    unsafe { asm!("csrc sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
-}
-
-#[inline(always)]
-unsafe fn intr_get() -> bool {
-    unsafe { r_sstatus() & SSTATUS_SIE != 0 }
-}
-
-#[inline]
-fn make_satp(pagetable: PageTable) -> u64 {
-    SATP_SV39 | ((pagetable as u64) >> 12)
 }
 
 #[inline]

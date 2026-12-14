@@ -7,10 +7,9 @@ use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, fileclose, File, FD_PIPE};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{copyin, copyout};
+use crate::param::PIPESIZE;
 use crate::proc::process::{killed, myproc, sleep, sleep_prepare, wakeup};
 use crate::sync::spinlock::SpinLock;
-
-const PIPESIZE: usize = 512;
 
 pub struct Pipe {
     lock: SpinLock,

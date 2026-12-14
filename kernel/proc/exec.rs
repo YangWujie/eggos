@@ -3,21 +3,17 @@
 use core::ffi::{c_char, c_int};
 use core::ptr;
 
+use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei, readi, Inode, InodeGuard};
 use crate::mm::vm::{copyout, uvmalloc, uvmclear, walkaddr};
+use crate::param::{MAXARG, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
 use crate::string::{c_str_len_raw, copy_cstr_raw};
 
 const ELF_MAGIC: u32 = 0x464c_457f;
 const ELF_PROG_LOAD: u32 = 1;
-const PGSIZE: u64 = 4096;
-const MAXARG: usize = 32;
-const USERSTACK: u64 = 1;
-
-const PTE_W: u64 = 1 << 2;
-const PTE_X: u64 = 1 << 3;
 
 const A1_INDEX: usize = 10;
 const SP_INDEX: usize = 1;
@@ -57,11 +53,6 @@ struct Proghdr {
 
 const _: () = assert!(core::mem::size_of::<Elfhdr>() == 64);
 const _: () = assert!(core::mem::size_of::<Proghdr>() == 56);
-
-#[inline]
-fn pg_round_up_checked(x: u64) -> Option<u64> {
-    x.checked_add(PGSIZE - 1).map(|v| v & !(PGSIZE - 1))
-}
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn flags2perm(flags: c_int) -> c_int {

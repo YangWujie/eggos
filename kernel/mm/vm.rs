@@ -1,34 +1,20 @@
 //! Virtual memory: Sv39 page tables, user mappings, and user/kernel copies.
 
-use core::arch::asm;
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
 
+use crate::arch::riscv::{
+    make_satp, pa2pte, pg_round_down, pg_round_up, pte2pa, pte_flags, px, sfence_vma, w_satp,
+    MAXVA, PGSIZE, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X,
+};
 use crate::error::{Errno, KResult};
 use crate::mm::kalloc::{kalloc, kfree};
+use crate::param::{KERNBASE, PHYSTOP, PLIC, TRAMPOLINE, UART0, VIRTIO0};
 use crate::proc::process::proc_mapstacks;
 use crate::string::{copy_raw, fill_raw};
 
 type Pte = u64;
 type PageTable = *mut Pte;
-
-const PGSIZE: u64 = 4096;
-const MAXVA: u64 = 1 << 38;
-const TRAMPOLINE: u64 = MAXVA - PGSIZE;
-
-const KERNBASE: u64 = 0x8000_0000;
-const PHYSTOP: u64 = KERNBASE + 128 * 1024 * 1024;
-const UART0: u64 = 0x1000_0000;
-const VIRTIO0: u64 = 0x1000_1000;
-const PLIC: u64 = 0x0c00_0000;
-
-const PTE_V: u64 = 1 << 0;
-const PTE_R: u64 = 1 << 1;
-const PTE_W: u64 = 1 << 2;
-const PTE_X: u64 = 1 << 3;
-const PTE_U: u64 = 1 << 4;
-
-const SATP_SV39: u64 = 8 << 60;
 
 static mut KERNEL_PAGETABLE: PageTable = ptr::null_mut();
 
@@ -37,48 +23,8 @@ extern "C" {
     static trampoline: u8;
 }
 
-#[inline]
-fn pg_round_up(x: u64) -> u64 {
-    (x + PGSIZE - 1) & !(PGSIZE - 1)
-}
-
-#[inline]
-fn pg_round_down(x: u64) -> u64 {
-    x & !(PGSIZE - 1)
-}
-
-#[inline]
-fn pa2pte(pa: u64) -> u64 {
-    (pa >> 12) << 10
-}
-
-#[inline]
-fn pte2pa(pte: u64) -> u64 {
-    (pte >> 10) << 12
-}
-
-#[inline]
-fn pte_flags(pte: u64) -> u64 {
-    pte & 0x3ff
-}
-
-#[inline]
-fn px(level: u32, va: u64) -> usize {
-    ((va >> (12 + 9 * level)) & 0x1ff) as usize
-}
-
 fn fail(msg: &'static str) -> ! {
     panic!("{}", msg);
-}
-
-#[inline]
-unsafe fn sfence_vma() {
-    unsafe { asm!("sfence.vma zero, zero", options(nostack)) };
-}
-
-#[inline]
-unsafe fn w_satp(x: u64) {
-    unsafe { asm!("csrw satp, {}", in(reg) x, options(nostack)) };
 }
 
 unsafe fn kvmmake() -> PageTable {
@@ -89,9 +35,27 @@ unsafe fn kvmmake() -> PageTable {
     unsafe { fill_raw(kpgtbl.cast::<u8>(), 0, PGSIZE as usize) };
 
     unsafe {
-        kvmmap(kpgtbl, UART0, UART0, PGSIZE, (PTE_R | PTE_W) as c_int);
-        kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, (PTE_R | PTE_W) as c_int);
-        kvmmap(kpgtbl, PLIC, PLIC, 0x400_0000, (PTE_R | PTE_W) as c_int);
+        kvmmap(
+            kpgtbl,
+            UART0 as u64,
+            UART0 as u64,
+            PGSIZE,
+            (PTE_R | PTE_W) as c_int,
+        );
+        kvmmap(
+            kpgtbl,
+            VIRTIO0 as u64,
+            VIRTIO0 as u64,
+            PGSIZE,
+            (PTE_R | PTE_W) as c_int,
+        );
+        kvmmap(
+            kpgtbl,
+            PLIC as u64,
+            PLIC as u64,
+            0x400_0000,
+            (PTE_R | PTE_W) as c_int,
+        );
 
         let etext_addr = ptr::addr_of!(etext) as u64;
         kvmmap(
@@ -140,8 +104,8 @@ pub(crate) unsafe extern "C" fn kvminit() {
 pub(crate) unsafe extern "C" fn kvminithart() {
     unsafe { sfence_vma() };
 
-    let pa = unsafe { KERNEL_PAGETABLE } as u64;
-    unsafe { w_satp(SATP_SV39 | (pa >> 12)) };
+    let pt = unsafe { KERNEL_PAGETABLE };
+    unsafe { w_satp(make_satp(pt)) };
 
     unsafe { sfence_vma() };
 }

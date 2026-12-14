@@ -3,6 +3,11 @@
 use core::ffi::c_int;
 use core::ptr;
 
+use crate::abi::{
+    SYS_CHDIR, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT, SYS_FORK, SYS_FSTAT, SYS_GETPID, SYS_KILL,
+    SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE, SYS_PIPE, SYS_READ, SYS_SBRK, SYS_SYNC,
+    SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
+};
 use crate::error::{Errno, KResult};
 use crate::kprintln;
 use crate::mm::vm::{copyin, copyinstr};
@@ -11,29 +16,6 @@ use crate::string::cstr_as_str;
 
 const A0_INDEX: usize = 9;
 const A7_INDEX: usize = 16;
-
-const SYS_FORK: usize = 1;
-const SYS_EXIT: usize = 2;
-const SYS_WAIT: usize = 3;
-const SYS_PIPE: usize = 4;
-const SYS_READ: usize = 5;
-const SYS_KILL: usize = 6;
-const SYS_EXEC: usize = 7;
-const SYS_FSTAT: usize = 8;
-const SYS_CHDIR: usize = 9;
-const SYS_DUP: usize = 10;
-const SYS_GETPID: usize = 11;
-const SYS_SBRK: usize = 12;
-const SYS_PAUSE: usize = 13;
-const SYS_UPTIME: usize = 14;
-const SYS_OPEN: usize = 15;
-const SYS_WRITE: usize = 16;
-const SYS_MKNOD: usize = 17;
-const SYS_UNLINK: usize = 18;
-const SYS_LINK: usize = 19;
-const SYS_MKDIR: usize = 20;
-const SYS_CLOSE: usize = 21;
-const SYS_SYNC: usize = 22;
 
 type SyscallFn = unsafe fn() -> KResult<u64>;
 

@@ -5,12 +5,13 @@
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
+use crate::arch::riscv::PGSIZE as PGSIZE_U64;
+use crate::param::PHYSTOP as PHYSTOP_U64;
 use crate::string::fill_raw;
 use crate::sync::spinlock::SpinLock;
 
-const PGSIZE: usize = 4096;
-const KERNBASE: usize = 0x8000_0000;
-const PHYSTOP: usize = KERNBASE + 128 * 1024 * 1024;
+const PGSIZE: usize = PGSIZE_U64 as usize;
+const PHYSTOP: usize = PHYSTOP_U64 as usize;
 
 struct Run {
     next: *mut Run,

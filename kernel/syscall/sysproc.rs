@@ -3,17 +3,14 @@
 use core::ffi::{c_int, c_void};
 use core::ptr;
 
+use crate::abi::SBRK_EAGER;
 use crate::arch::trap::{ticks, TICKS_LOCK};
 use crate::error::{Errno, KResult};
+use crate::param::TRAPFRAME;
 use crate::proc::process::{
     exit, fork, growproc, kill, killed, myproc, sleep, sleep_prepare, wait,
 };
 use crate::syscall::dispatch::{argaddr, argint};
-
-const SBRK_EAGER: c_int = 1;
-const MAXVA: u64 = 1 << 38;
-const PGSIZE: u64 = 4096;
-const TRAPFRAME: u64 = MAXVA - 2 * PGSIZE;
 
 #[inline]
 unsafe fn read_ticks() -> u32 {

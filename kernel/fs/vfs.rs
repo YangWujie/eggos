@@ -3,19 +3,20 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::{self, NonNull};
 
+use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
-use crate::fs::file::Stat;
 use crate::fs::log::{initlog, log_write, Txn};
+use crate::fs_layout::{
+    Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ, FSMAGIC, IPB, MAXFILE, NDIRECT, NINDIRECT,
+    ROOTDEV, ROOTINO, T_DIR,
+};
 use crate::kprintln;
+use crate::param::NINODE;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{copy_fixed_raw, copy_raw, fill_raw, strncmp};
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
-
-include!("../../shared/layout.rs");
-
-const NINODE: usize = 50;
 
 pub struct Inode {
     pub(crate) dev: u32,

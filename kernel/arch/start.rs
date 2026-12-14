@@ -2,16 +2,13 @@
 
 use core::arch::asm;
 
+use crate::arch::riscv::{
+    r_mcounteren, r_menvcfg, r_mhartid, r_mstatus, r_sie, r_time, w_mcounteren, w_medeleg,
+    w_menvcfg, w_mepc, w_mideleg, w_mstatus, w_pmpaddr0, w_pmpcfg0, w_satp, w_sie, w_stimecmp,
+    w_tp, MENVCFG_ADUE, MENVCFG_STCE, MSTATUS_MPP_MASK, MSTATUS_MPP_S, PGSIZE, SIE_SEIE, SIE_STIE,
+};
 use crate::kernel_main::main;
-
-const NCPU: usize = 8;
-
-const MSTATUS_MPP_MASK: u64 = 3 << 11;
-const MSTATUS_MPP_S: u64 = 1 << 11;
-const SIE_SEIE: u64 = 1 << 9;
-const SIE_STIE: u64 = 1 << 5;
-const MENVCFG_STCE: u64 = 1 << 63;
-const MENVCFG_ADUE: u64 = 1 << 61;
+use crate::param::NCPU;
 
 /// One 4 KiB stack per possible CPU.
 ///
@@ -19,112 +16,10 @@ const MENVCFG_ADUE: u64 = 1 << 61;
 /// the name `stack0` and remain 16-byte aligned.
 #[repr(align(16))]
 #[allow(dead_code)]
-struct Stack([u8; 4096 * NCPU]);
+struct Stack([u8; PGSIZE as usize * NCPU]);
 
 #[export_name = "stack0"]
-static mut STACK0: Stack = Stack([0; 4096 * NCPU]);
-
-#[inline(always)]
-unsafe fn r_mhartid() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, mhartid", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn r_mstatus() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, mstatus", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_mstatus(x: u64) {
-    unsafe { asm!("csrw mstatus, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_mepc(x: u64) {
-    unsafe { asm!("csrw mepc, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_satp(x: u64) {
-    unsafe { asm!("csrw satp, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_medeleg(x: u64) {
-    unsafe { asm!("csrw medeleg, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_mideleg(x: u64) {
-    unsafe { asm!("csrw mideleg, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn r_sie() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, sie", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_sie(x: u64) {
-    unsafe { asm!("csrw sie, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_pmpaddr0(x: u64) {
-    unsafe { asm!("csrw pmpaddr0, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_pmpcfg0(x: u64) {
-    unsafe { asm!("csrw pmpcfg0, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn r_menvcfg() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, 0x30a", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_menvcfg(x: u64) {
-    unsafe { asm!("csrw 0x30a, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn r_mcounteren() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, mcounteren", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_mcounteren(x: u64) {
-    unsafe { asm!("csrw mcounteren, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn r_time() -> u64 {
-    let x;
-    unsafe { asm!("csrr {}, time", out(reg) x) };
-    x
-}
-
-#[inline(always)]
-unsafe fn w_stimecmp(x: u64) {
-    unsafe { asm!("csrw 0x14d, {}", in(reg) x) };
-}
-
-#[inline(always)]
-unsafe fn w_tp(x: u64) {
-    unsafe { asm!("mv tp, {}", in(reg) x) };
-}
+static mut STACK0: Stack = Stack([0; PGSIZE as usize * NCPU]);
 
 /// Ask each hart to generate timer interrupts.
 fn timerinit() {

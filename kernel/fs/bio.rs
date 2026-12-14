@@ -5,11 +5,12 @@ use core::ffi::c_int;
 use core::ptr;
 
 use crate::dev::virtio_disk::virtio_disk_rw;
+use crate::fs_layout::BSIZE as BSIZE_U32;
+use crate::param::NBUF;
 use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
-const BSIZE: usize = 1024;
-const NBUF: usize = 30;
+const BSIZE: usize = BSIZE_U32 as usize;
 
 /// 8-byte aligned sector buffer so on-disk struct casts (`Dinode`, `u32`,
 /// `Logheader`) are always properly aligned regardless of `Buf` field layout.

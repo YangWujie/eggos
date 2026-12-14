@@ -7,8 +7,15 @@
 //! synchronization, memory management, filesystem, processes, devices, and
 //! syscall entry. C-compatible exports remain only at the assembly boundary.
 
+#[path = "../shared/abi.rs"]
+pub mod abi;
+
+#[path = "../shared/layout.rs"]
+pub mod fs_layout;
+
 pub mod arch {
     pub mod plic;
+    pub mod riscv;
     pub mod start;
     pub mod trap;
     pub mod uart;
@@ -37,6 +44,8 @@ pub mod mm {
     pub mod kalloc;
     pub mod vm;
 }
+
+pub mod param;
 
 pub mod proc {
     pub mod exec;

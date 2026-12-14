@@ -1,0 +1,261 @@
+//! RISC-V Sv39 page-table helpers, CSR constants, and register accessors.
+
+use core::arch::asm;
+
+pub(crate) const PGSIZE: u64 = 4096;
+pub(crate) const MAXVA: u64 = 1 << 38;
+
+pub(crate) const MSTATUS_MPP_MASK: u64 = 3 << 11;
+pub(crate) const MSTATUS_MPP_S: u64 = 1 << 11;
+
+pub(crate) const SSTATUS_SPP: u64 = 1 << 8;
+pub(crate) const SSTATUS_SPIE: u64 = 1 << 5;
+pub(crate) const SSTATUS_SIE: u64 = 1 << 1;
+
+pub(crate) const SIE_SEIE: u64 = 1 << 9;
+pub(crate) const SIE_STIE: u64 = 1 << 5;
+
+pub(crate) const MENVCFG_STCE: u64 = 1 << 63;
+pub(crate) const MENVCFG_ADUE: u64 = 1 << 61;
+
+pub(crate) const SATP_SV39: u64 = 8 << 60;
+
+pub(crate) const PTE_V: u64 = 1 << 0;
+pub(crate) const PTE_R: u64 = 1 << 1;
+pub(crate) const PTE_W: u64 = 1 << 2;
+pub(crate) const PTE_X: u64 = 1 << 3;
+pub(crate) const PTE_U: u64 = 1 << 4;
+
+#[inline]
+pub(crate) const fn pg_round_up(x: u64) -> u64 {
+    (x + PGSIZE - 1) & !(PGSIZE - 1)
+}
+
+#[inline]
+pub(crate) const fn pg_round_up_checked(x: u64) -> Option<u64> {
+    match x.checked_add(PGSIZE - 1) {
+        Some(v) => Some(v & !(PGSIZE - 1)),
+        None => None,
+    }
+}
+
+#[inline]
+pub(crate) const fn pg_round_down(x: u64) -> u64 {
+    x & !(PGSIZE - 1)
+}
+
+#[inline]
+pub(crate) const fn pa2pte(pa: u64) -> u64 {
+    (pa >> 12) << 10
+}
+
+#[inline]
+pub(crate) const fn pte2pa(pte: u64) -> u64 {
+    (pte >> 10) << 12
+}
+
+#[inline]
+pub(crate) const fn pte_flags(pte: u64) -> u64 {
+    pte & 0x3ff
+}
+
+#[inline]
+pub(crate) const fn px(level: u32, va: u64) -> usize {
+    ((va >> (12 + 9 * level)) & 0x1ff) as usize
+}
+
+#[inline]
+pub(crate) fn make_satp(pagetable: *mut u64) -> u64 {
+    SATP_SV39 | ((pagetable as u64) >> 12)
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_mhartid() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, mhartid", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_mstatus() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, mstatus", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_mstatus(x: u64) {
+    unsafe { asm!("csrw mstatus, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_mepc(x: u64) {
+    unsafe { asm!("csrw mepc, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_satp() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, satp", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_satp(x: u64) {
+    unsafe { asm!("csrw satp, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_medeleg(x: u64) {
+    unsafe { asm!("csrw medeleg, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_mideleg(x: u64) {
+    unsafe { asm!("csrw mideleg, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_sie() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, sie", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_sie(x: u64) {
+    unsafe { asm!("csrw sie, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_pmpaddr0(x: u64) {
+    unsafe { asm!("csrw pmpaddr0, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_pmpcfg0(x: u64) {
+    unsafe { asm!("csrw pmpcfg0, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_menvcfg() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, 0x30a", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_menvcfg(x: u64) {
+    unsafe { asm!("csrw 0x30a, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_mcounteren() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, mcounteren", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_mcounteren(x: u64) {
+    unsafe { asm!("csrw mcounteren, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_time() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, time", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_stimecmp(x: u64) {
+    unsafe { asm!("csrw 0x14d, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_sstatus() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, sstatus", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_sstatus(x: u64) {
+    unsafe { asm!("csrw sstatus, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn rc_sstatus(mask: u64) -> u64 {
+    let old: u64;
+    unsafe { asm!("csrrc {}, sstatus, {}", out(reg) old, in(reg) mask, options(nostack)) };
+    old
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_sepc() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, sepc", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_sepc(x: u64) {
+    unsafe { asm!("csrw sepc, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_scause() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, scause", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_stval() -> u64 {
+    let x: u64;
+    unsafe { asm!("csrr {}, stval", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_stvec(x: u64) {
+    unsafe { asm!("csrw stvec, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn r_tp() -> u64 {
+    let x: u64;
+    unsafe { asm!("mv {}, tp", out(reg) x, options(nostack)) };
+    x
+}
+
+#[inline(always)]
+pub(crate) unsafe fn w_tp(x: u64) {
+    unsafe { asm!("mv tp, {}", in(reg) x, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn sfence_vma() {
+    unsafe { asm!("sfence.vma zero, zero", options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn io_fence() {
+    unsafe { asm!("fence iorw, iorw", options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn intr_on() {
+    unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn intr_off() {
+    unsafe { asm!("csrc sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
+}
+
+#[inline(always)]
+pub(crate) unsafe fn intr_get() -> bool {
+    (unsafe { r_sstatus() } & SSTATUS_SIE) != 0
+}

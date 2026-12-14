@@ -4,18 +4,19 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int};
 use core::ptr::{self, NonNull};
 
+use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::pipe::{pipeclose, piperead, pipewrite, Pipe};
 use crate::fs::vfs::{iput, readi, stati, writei, Inode, InodeGuard};
+use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
 use crate::mm::vm::copyout;
+use crate::param::{NDEV, NFILE};
 use crate::proc::process::myproc;
 use crate::sync::spinlock::SpinLock;
 
-const NFILE: usize = 100;
-const NDEV: usize = 10;
-const MAXOPBLOCKS: usize = 10;
-const BSIZE: usize = 1024;
+const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
+const BSIZE: usize = BSIZE_U32 as usize;
 
 pub(crate) const FD_NONE: c_int = 0;
 pub(crate) const FD_PIPE: c_int = 1;
@@ -62,18 +63,6 @@ impl File {
         }
     }
 }
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct Stat {
-    pub(crate) dev: c_int,
-    pub(crate) ino: u32,
-    pub(crate) kind: i16,
-    pub(crate) nlink: i16,
-    pub(crate) size: u64,
-}
-
-const _: () = assert!(core::mem::size_of::<Stat>() == 24);
 
 struct FileTable {
     lock: SpinLock,

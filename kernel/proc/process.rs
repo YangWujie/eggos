@@ -5,29 +5,24 @@ use core::ffi::{c_int, c_void};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::arch::riscv::{
+    intr_get, intr_off, intr_on, make_satp, r_tp, PGSIZE, PTE_R, PTE_W, PTE_X,
+};
 use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{fileclose, filedup, File};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{fsinit, idup, iput, namei, Inode};
+use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::{
     copyin, copyout, kvmmap, mappages, uvmalloc, uvmcopy, uvmcreate, uvmdealloc, uvmfree, uvmunmap,
 };
+use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::load;
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
 use crate::sync::spinlock::{acquire, holding, pop_off, push_off, release, SpinLock};
-
-const NPROC: usize = 64;
-const NCPU: usize = 8;
-const NOFILE: usize = 16;
-const PGSIZE: u64 = 4096;
-const MAXVA: u64 = 1 << 38;
-const TRAMPOLINE: u64 = MAXVA - PGSIZE;
-const TRAPFRAME: u64 = TRAMPOLINE - PGSIZE;
-const ROOTDEV: c_int = 1;
-const SATP_SV39: u64 = 8 << 60;
 
 const UNUSED: c_int = 0;
 const USED: c_int = 1;
@@ -170,40 +165,6 @@ extern "C" {
 }
 
 #[inline]
-fn kstack(i: usize) -> u64 {
-    TRAMPOLINE - ((i as u64) + 1) * 2 * PGSIZE
-}
-
-#[inline]
-fn make_satp(pagetable: *mut u64) -> u64 {
-    SATP_SV39 | ((pagetable as u64) >> 12)
-}
-
-#[inline]
-unsafe fn r_tp() -> u64 {
-    let x: u64;
-    unsafe { asm!("mv {}, tp", out(reg) x, options(nostack)) };
-    x
-}
-
-#[inline]
-unsafe fn intr_on() {
-    unsafe { asm!("csrs sstatus, {}", in(reg) 1u64 << 1, options(nostack)) };
-}
-
-#[inline]
-unsafe fn intr_off() {
-    unsafe { asm!("csrc sstatus, {}", in(reg) 1u64 << 1, options(nostack)) };
-}
-
-#[inline]
-unsafe fn intr_get() -> bool {
-    let x: u64;
-    unsafe { asm!("csrr {}, sstatus", out(reg) x, options(nostack)) };
-    x & (1 << 1) != 0
-}
-
-#[inline]
 unsafe fn lock_proc(p: *mut Proc) {
     unsafe { acquire(ptr::addr_of_mut!((*p).lock)) };
 }
@@ -227,15 +188,7 @@ pub(crate) unsafe extern "C" fn proc_mapstacks(kpgtbl: *mut u64) {
         };
         let pa = pa.as_ptr();
         let va = kstack(i);
-        unsafe {
-            kvmmap(
-                kpgtbl,
-                va,
-                pa as u64,
-                PGSIZE,
-                ((1u64 << 1) | (1u64 << 2)) as c_int,
-            )
-        };
+        unsafe { kvmmap(kpgtbl, va, pa as u64, PGSIZE, (PTE_R | PTE_W) as c_int) };
         i += 1;
     }
 }
@@ -361,7 +314,7 @@ pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
             TRAMPOLINE,
             PGSIZE,
             trampoline_addr,
-            ((1u64 << 1) | (1u64 << 3)) as c_int,
+            (PTE_R | PTE_X) as c_int,
         )
     }
     .is_err()
@@ -420,7 +373,7 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
         if sz + n as u64 > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, (1u64 << 2) as c_int)? };
+        sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, PTE_W as c_int)? };
     } else if n < 0 {
         sz = unsafe { uvmdealloc((*p).pagetable, sz, sz.wrapping_add(n as i64 as u64)) };
     }
@@ -685,7 +638,7 @@ pub(crate) unsafe fn forkret() {
     unsafe { unlock_proc(p) };
 
     if FIRST_FORKRET.swap(false, Ordering::Relaxed) {
-        unsafe { fsinit(ROOTDEV) };
+        unsafe { fsinit(ROOTDEV as c_int) };
 
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];

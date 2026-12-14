@@ -3,6 +3,8 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
+use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+use crate::arch::riscv::PGSIZE as PGSIZE_U64;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{
     filealloc, fileclose, filedup, fileread, filestat, filewrite, File, FD_DEVICE, FD_INODE,
@@ -11,31 +13,17 @@ use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
 use crate::fs::vfs::{
     dirlink, dirlookup, ialloc, iput, itrunc, iupdate, namecmp, namei, nameiparent, readi, writei,
-    Dirent, Inode, InodeGuard,
+    Inode, InodeGuard,
 };
+use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::copyout;
+use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
 use crate::proc::exec::load;
 use crate::proc::process::myproc;
 use crate::syscall::dispatch::{argaddr, argint, argstr, fetchaddr, fetchstr};
 
-const NOFILE: usize = 16;
-const MAXPATH: usize = 128;
-const DIRSIZ: usize = 14;
-const MAXARG: usize = 32;
-const PGSIZE: c_int = 4096;
-const NDEV: c_int = 10;
-const NLINK_MAX: i16 = 32767;
-
-const T_DIR: i16 = 1;
-const T_FILE: i16 = 2;
-const T_DEVICE: i16 = 3;
-
-const O_RDONLY: c_int = 0;
-const O_WRONLY: c_int = 1;
-const O_RDWR: c_int = 2;
-const O_CREATE: c_int = 0x200;
-const O_TRUNC: c_int = 0x400;
+const PGSIZE: c_int = PGSIZE_U64 as c_int;
 
 unsafe fn argfd(n: c_int) -> Option<(c_int, *mut File)> {
     let mut fd = 0 as c_int;
@@ -407,7 +395,7 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let _ilock = unsafe { InodeGuard::from_locked(ip) };
 
     if unsafe { (*ip).kind } == T_DEVICE
-        && (unsafe { (*ip).major } < 0 || unsafe { (*ip).major } as c_int >= NDEV)
+        && (unsafe { (*ip).major } < 0 || unsafe { (*ip).major } as usize >= NDEV)
     {
         drop(_ilock);
         unsafe { iput(ip) };

@@ -3,11 +3,11 @@
 use core::ffi::c_int;
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::param::{PLIC, UART0_IRQ, VIRTIO0_IRQ};
 use crate::proc::process::cpuid;
 
-const PLIC: usize = 0x0c00_0000;
-const UART0_IRQ: usize = 10;
-const VIRTIO0_IRQ: usize = 1;
+const UART0_IRQ_USIZE: usize = UART0_IRQ as usize;
+const VIRTIO0_IRQ_USIZE: usize = VIRTIO0_IRQ as usize;
 
 #[inline]
 fn senable(hart: usize) -> usize {
@@ -27,8 +27,8 @@ fn sclaim(hart: usize) -> usize {
 #[no_mangle]
 pub(crate) unsafe extern "C" fn plicinit() {
     unsafe {
-        write_volatile((PLIC + UART0_IRQ * 4) as *mut u32, 1);
-        write_volatile((PLIC + VIRTIO0_IRQ * 4) as *mut u32, 1);
+        write_volatile((PLIC + UART0_IRQ_USIZE * 4) as *mut u32, 1);
+        write_volatile((PLIC + VIRTIO0_IRQ_USIZE * 4) as *mut u32, 1);
     }
 }
 
@@ -39,7 +39,7 @@ pub(crate) unsafe extern "C" fn plicinithart() {
     unsafe {
         write_volatile(
             senable(hart) as *mut u32,
-            (1u32 << UART0_IRQ) | (1u32 << VIRTIO0_IRQ),
+            (1u32 << UART0_IRQ_USIZE) | (1u32 << VIRTIO0_IRQ_USIZE),
         );
         write_volatile(spriority(hart) as *mut u32, 0);
     }

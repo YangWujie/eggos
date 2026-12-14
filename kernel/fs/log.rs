@@ -5,7 +5,7 @@ use core::ptr;
 
 use crate::error::KResult;
 use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
-use crate::fs::vfs::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
+use crate::fs_layout::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
 use crate::proc::process::{sleep, sleep_prepare, wakeup};
 use crate::string::copy_raw;
