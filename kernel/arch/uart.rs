@@ -1,8 +1,8 @@
 //! Low-level driver for the 16550a UART.
 
 use core::ffi::{c_int, c_void};
-use core::ptr::{read_volatile, write_volatile};
 
+use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
@@ -26,6 +26,8 @@ const LCR_BAUD_LATCH: u8 = 1 << 7;
 const LSR_RX_READY: u8 = 1 << 0;
 const LSR_TX_IDLE: u8 = 1 << 5;
 
+const UART: Mmio = Mmio::new(UART0);
+
 static TX_BUSY: SpinLock<bool> = SpinLock::new_with(b"uart\0", false);
 static TX_CHAN: u8 = 0;
 
@@ -34,37 +36,25 @@ fn tx_chan() -> *mut c_void {
     core::ptr::addr_of!(TX_CHAN) as *mut c_void
 }
 
-#[inline]
-unsafe fn read_reg(reg: usize) -> u8 {
-    unsafe { read_volatile((UART0 + reg) as *const u8) }
-}
-
-#[inline]
-unsafe fn write_reg(reg: usize, value: u8) {
-    unsafe { write_volatile((UART0 + reg) as *mut u8, value) };
-}
-
 pub(crate) unsafe fn uartinit() {
-    unsafe {
-        // Disable interrupts.
-        write_reg(IER, 0x00);
+    // Disable interrupts.
+    UART.write_u8(IER, 0x00);
 
-        // Special mode to set baud rate.
-        write_reg(LCR, LCR_BAUD_LATCH);
+    // Special mode to set baud rate.
+    UART.write_u8(LCR, LCR_BAUD_LATCH);
 
-        // LSB and MSB for a baud rate of 38.4K.
-        write_reg(0, 0x03);
-        write_reg(1, 0x00);
+    // LSB and MSB for a baud rate of 38.4K.
+    UART.write_u8(0, 0x03);
+    UART.write_u8(1, 0x00);
 
-        // Leave set-baud mode and use 8-bit, no-parity words.
-        write_reg(LCR, LCR_EIGHT_BITS);
+    // Leave set-baud mode and use 8-bit, no-parity words.
+    UART.write_u8(LCR, LCR_EIGHT_BITS);
 
-        // Reset and enable the FIFOs.
-        write_reg(FCR, FCR_FIFO_ENABLE | FCR_FIFO_CLEAR);
+    // Reset and enable the FIFOs.
+    UART.write_u8(FCR, FCR_FIFO_ENABLE | FCR_FIFO_CLEAR);
 
-        // Enable transmit and receive interrupts.
-        write_reg(IER, IER_TX_ENABLE | IER_RX_ENABLE);
-    }
+    // Enable transmit and receive interrupts.
+    UART.write_u8(IER, IER_TX_ENABLE | IER_RX_ENABLE);
 
     // TX_LOCK is statically initialized.
 }
@@ -83,7 +73,7 @@ pub(crate) unsafe fn uartwrite(buf: *const u8, n: c_int) {
         }
 
         let c = unsafe { *buf.add(i as usize) };
-        unsafe { write_reg(THR, c) };
+        UART.write_u8(THR, c);
         i += 1;
         *busy = true;
     }
@@ -106,10 +96,10 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
     }
 
     // Wait for the UART's transmit holding register to be empty.
-    while unsafe { read_reg(LSR) } & LSR_TX_IDLE == 0 {
+    while UART.read_u8(LSR) & LSR_TX_IDLE == 0 {
         core::hint::spin_loop();
     }
-    unsafe { write_reg(THR, c as u8) };
+    UART.write_u8(THR, c as u8);
 
     if !panicking {
         unsafe { pop_off() };
@@ -117,9 +107,9 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
 }
 
 /// Read one input byte, or -1 if none is available.
-unsafe fn uartgetc() -> c_int {
-    if unsafe { read_reg(LSR) } & LSR_RX_READY != 0 {
-        unsafe { read_reg(RHR) as c_int }
+fn uartgetc() -> c_int {
+    if UART.read_u8(LSR) & LSR_RX_READY != 0 {
+        UART.read_u8(RHR) as c_int
     } else {
         -1
     }
@@ -128,11 +118,11 @@ unsafe fn uartgetc() -> c_int {
 /// Handle a UART interrupt.
 pub(crate) unsafe fn uartintr() {
     // Acknowledge the interrupt.
-    unsafe { read_reg(ISR) };
+    UART.read_u8(ISR);
 
     {
         let mut busy = TX_BUSY.lock();
-        if unsafe { read_reg(LSR) } & LSR_TX_IDLE != 0 {
+        if UART.read_u8(LSR) & LSR_TX_IDLE != 0 {
             // Transmission finished; wake up a waiting writer.
             *busy = false;
             unsafe { wakeup(tx_chan()) };
@@ -141,7 +131,7 @@ pub(crate) unsafe fn uartintr() {
 
     // Drain and process any incoming characters.
     loop {
-        let c = unsafe { uartgetc() };
+        let c = uartgetc();
         if c == -1 {
             break;
         }

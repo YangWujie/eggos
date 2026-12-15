@@ -4,6 +4,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr::{self, read_volatile, write_volatile, NonNull};
 
+use crate::arch::mmio::Mmio;
 use crate::arch::riscv::io_fence;
 use crate::fs::bio::{DmaBlock, DmaWait};
 use crate::fs_layout::BSIZE as BSIZE_U32;
@@ -15,6 +16,7 @@ use crate::sync::spinlock::SpinLock;
 
 const NUM: usize = 8;
 const BSIZE: usize = BSIZE_U32 as usize;
+const REGS: Mmio = Mmio::new(VIRTIO0);
 
 const VIRTIO_MMIO_MAGIC_VALUE: usize = 0x000;
 const VIRTIO_MMIO_VERSION: usize = 0x004;
@@ -356,41 +358,26 @@ fn free_chan() -> *mut c_void {
     ptr::addr_of!(FREE_CHAN) as *mut c_void
 }
 
-/// MMIO register access confined to this driver.
-struct Mmio;
-
-impl Mmio {
-    #[inline]
-    fn read(reg: usize) -> u32 {
-        unsafe { read_volatile((VIRTIO0 + reg) as *const u32) }
-    }
-
-    #[inline]
-    fn write(reg: usize, value: u32) {
-        unsafe { write_volatile((VIRTIO0 + reg) as *mut u32, value) };
-    }
-}
-
 pub(crate) unsafe fn virtio_disk_init() {
     let mut disk = VIRTIO_DISK.state.lock();
     let mut status = 0u32;
 
-    if Mmio::read(VIRTIO_MMIO_MAGIC_VALUE) != 0x7472_6976
-        || Mmio::read(VIRTIO_MMIO_VERSION) != 2
-        || Mmio::read(VIRTIO_MMIO_DEVICE_ID) != 2
-        || Mmio::read(VIRTIO_MMIO_VENDOR_ID) != 0x554d_4551
+    if REGS.read_u32(VIRTIO_MMIO_MAGIC_VALUE) != 0x7472_6976
+        || REGS.read_u32(VIRTIO_MMIO_VERSION) != 2
+        || REGS.read_u32(VIRTIO_MMIO_DEVICE_ID) != 2
+        || REGS.read_u32(VIRTIO_MMIO_VENDOR_ID) != 0x554d_4551
     {
         panic!("could not find virtio disk");
     }
 
-    Mmio::write(VIRTIO_MMIO_STATUS, status);
+    REGS.write_u32(VIRTIO_MMIO_STATUS, status);
 
     status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
-    Mmio::write(VIRTIO_MMIO_STATUS, status);
+    REGS.write_u32(VIRTIO_MMIO_STATUS, status);
     status |= VIRTIO_CONFIG_S_DRIVER;
-    Mmio::write(VIRTIO_MMIO_STATUS, status);
+    REGS.write_u32(VIRTIO_MMIO_STATUS, status);
 
-    let mut features = Mmio::read(VIRTIO_MMIO_DEVICE_FEATURES) as u64;
+    let mut features = REGS.read_u32(VIRTIO_MMIO_DEVICE_FEATURES) as u64;
     features &= !(1 << 5);
     features &= !(1 << 7);
     features &= !(1 << 9);
@@ -399,22 +386,22 @@ pub(crate) unsafe fn virtio_disk_init() {
     features &= !(1 << 27);
     features &= !(1 << 28);
     features &= !(1 << 29);
-    Mmio::write(VIRTIO_MMIO_DRIVER_FEATURES, features as u32);
+    REGS.write_u32(VIRTIO_MMIO_DRIVER_FEATURES, features as u32);
 
     status |= VIRTIO_CONFIG_S_FEATURES_OK;
-    Mmio::write(VIRTIO_MMIO_STATUS, status);
+    REGS.write_u32(VIRTIO_MMIO_STATUS, status);
 
-    status = Mmio::read(VIRTIO_MMIO_STATUS);
+    status = REGS.read_u32(VIRTIO_MMIO_STATUS);
     if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 {
         panic!("virtio disk FEATURES_OK unset");
     }
 
-    Mmio::write(VIRTIO_MMIO_QUEUE_SEL, 0);
-    if Mmio::read(VIRTIO_MMIO_QUEUE_READY) != 0 {
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_SEL, 0);
+    if REGS.read_u32(VIRTIO_MMIO_QUEUE_READY) != 0 {
         panic!("virtio disk should not be ready");
     }
 
-    let max = Mmio::read(VIRTIO_MMIO_QUEUE_NUM_MAX);
+    let max = REGS.read_u32(VIRTIO_MMIO_QUEUE_NUM_MAX);
     if max == 0 {
         panic!("virtio disk has no queue 0");
     }
@@ -427,19 +414,19 @@ pub(crate) unsafe fn virtio_disk_init() {
     let avail_addr = queue.avail_addr();
     let used_addr = queue.used_addr();
 
-    Mmio::write(VIRTIO_MMIO_QUEUE_NUM, NUM as u32);
-    Mmio::write(VIRTIO_MMIO_QUEUE_DESC_LOW, desc_addr as u32);
-    Mmio::write(VIRTIO_MMIO_QUEUE_DESC_HIGH, (desc_addr >> 32) as u32);
-    Mmio::write(VIRTIO_MMIO_DRIVER_DESC_LOW, avail_addr as u32);
-    Mmio::write(VIRTIO_MMIO_DRIVER_DESC_HIGH, (avail_addr >> 32) as u32);
-    Mmio::write(VIRTIO_MMIO_DEVICE_DESC_LOW, used_addr as u32);
-    Mmio::write(VIRTIO_MMIO_DEVICE_DESC_HIGH, (used_addr >> 32) as u32);
-    Mmio::write(VIRTIO_MMIO_QUEUE_READY, 1);
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_NUM, NUM as u32);
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_DESC_LOW, desc_addr as u32);
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_DESC_HIGH, (desc_addr >> 32) as u32);
+    REGS.write_u32(VIRTIO_MMIO_DRIVER_DESC_LOW, avail_addr as u32);
+    REGS.write_u32(VIRTIO_MMIO_DRIVER_DESC_HIGH, (avail_addr >> 32) as u32);
+    REGS.write_u32(VIRTIO_MMIO_DEVICE_DESC_LOW, used_addr as u32);
+    REGS.write_u32(VIRTIO_MMIO_DEVICE_DESC_HIGH, (used_addr >> 32) as u32);
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_READY, 1);
 
     disk.queue = Some(queue);
 
     status |= VIRTIO_CONFIG_S_DRIVER_OK;
-    Mmio::write(VIRTIO_MMIO_STATUS, status);
+    REGS.write_u32(VIRTIO_MMIO_STATUS, status);
 }
 
 pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
@@ -500,7 +487,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     disk.inflight[i0] = Some(wait);
 
     disk.queue_mut().publish_avail(i0 as u16);
-    Mmio::write(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    REGS.write_u32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
     while wait.disk_pending() {
         disk = disk.sleep(wait.chan());
@@ -513,8 +500,8 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
 pub(crate) unsafe fn virtio_disk_intr() {
     let mut disk = VIRTIO_DISK.state.lock();
 
-    let status = Mmio::read(VIRTIO_MMIO_INTERRUPT_STATUS);
-    Mmio::write(VIRTIO_MMIO_INTERRUPT_ACK, status & 0x3);
+    let status = REGS.read_u32(VIRTIO_MMIO_INTERRUPT_STATUS);
+    REGS.write_u32(VIRTIO_MMIO_INTERRUPT_ACK, status & 0x3);
     unsafe { io_fence() };
 
     while let Some(elem) = disk.queue_mut().next_used() {

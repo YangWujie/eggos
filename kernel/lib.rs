@@ -12,6 +12,7 @@ pub use xv6_shared::elf;
 pub use xv6_shared::layout as fs_layout;
 
 pub mod arch {
+    pub mod mmio;
     pub mod plic;
     pub mod riscv;
     pub mod start;
