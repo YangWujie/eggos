@@ -70,7 +70,7 @@ impl<T> Sleeplock<T> {
             st = st.sleep(self.chan());
         }
         st.locked = true;
-        st.pid = unsafe { (*myproc()).pid };
+        st.pid = unsafe { myproc() }.pid();
     }
 
     pub(crate) unsafe fn release_raw(&self) {
@@ -82,7 +82,7 @@ impl<T> Sleeplock<T> {
 
     pub(crate) unsafe fn is_holding(&self) -> bool {
         let st = self.state.lock();
-        st.locked && st.pid == unsafe { (*myproc()).pid }
+        st.locked && st.pid == unsafe { myproc() }.pid()
     }
 }
 

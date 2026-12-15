@@ -4,27 +4,16 @@ use core::ffi::{c_int, c_void};
 use core::ptr;
 
 use crate::error::KResult;
-use crate::fs::bio::{bpin, bread, bunpin, bwrite, Buf};
-use crate::fs_layout::{Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
+use crate::fs::bio::{bread, BufGuard};
+use crate::fs_layout::{Logheader, Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
 use crate::proc::process::wakeup;
 use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Logheader {
-    n: c_int,
-    block: [c_int; LOGBLOCKS as usize],
-}
-
-impl Logheader {
-    const fn empty() -> Self {
-        Self {
-            n: 0,
-            block: [0; LOGBLOCKS as usize],
-        }
-    }
+fn header_len(lh: &Logheader) -> usize {
+    lh.checked_len()
+        .unwrap_or_else(|| panic!("invalid log header count {}", lh.n))
 }
 
 struct LogState {
@@ -61,15 +50,16 @@ fn log_chan() -> *mut c_void {
 }
 
 unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool) {
-    let mut tail = 0 as c_int;
+    let count = header_len(lh);
+    let mut tail = 0usize;
 
-    while tail < lh.n {
-        let dst_block = lh.block[tail as usize];
+    while tail < count {
+        let dst_block = lh.block[tail];
         if recovering {
             kprintln!("recovering tail {} dst {}", tail, dst_block);
         }
 
-        let lbuf = bread(dev, (start + tail + 1) as u32);
+        let lbuf = bread(dev, (start + tail as c_int + 1) as u32);
         let mut dbuf = bread(dev, dst_block as u32);
 
         unsafe {
@@ -78,9 +68,9 @@ unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool
                 lbuf.data().as_ptr(),
                 BSIZE as usize,
             );
-            bwrite(dbuf.as_ptr());
+            dbuf.write();
             if !recovering {
-                bunpin(dbuf.as_ptr());
+                dbuf.unpin();
             }
         }
         drop(lbuf);
@@ -90,34 +80,37 @@ unsafe fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool
     }
 }
 
-unsafe fn read_head(dev: u32, start: c_int) -> Logheader {
+unsafe fn read_head(dev: u32, start: c_int, max_blocks: u32) -> Logheader {
     let buf = bread(dev, start as u32);
     let src = buf.data().as_ptr().cast::<Logheader>();
     let mut out = Logheader::empty();
 
     out.n = unsafe { (*src).n };
-    for i in 0..(out.n as usize) {
+    let count = header_len(&out);
+    for i in 0..count {
         out.block[i] = unsafe { (*src).block[i] };
+    }
+    if !out.validate(max_blocks) {
+        panic!("initlog: invalid log header block");
     }
     out
 }
 
 unsafe fn write_head(dev: u32, start: c_int, lh: &Logheader) {
+    let count = header_len(lh);
     let mut buf = bread(dev, start as u32);
     let hb = buf.data_mut().as_mut_ptr().cast::<Logheader>();
 
     unsafe { (*hb).n = lh.n };
-    for i in 0..(lh.n as usize) {
+    for i in 0..count {
         unsafe { (*hb).block[i] = lh.block[i] };
     }
 
-    unsafe {
-        bwrite(buf.as_ptr());
-    }
+    buf.write();
 }
 
-unsafe fn recover_from_log(dev: u32, start: c_int) {
-    let lh = unsafe { read_head(dev, start) };
+unsafe fn recover_from_log(dev: u32, start: c_int, max_blocks: u32) {
+    let lh = unsafe { read_head(dev, start, max_blocks) };
     unsafe { install_trans(dev, start, &lh, true) };
     let empty = Logheader::empty();
     unsafe { write_head(dev, start, &empty) };
@@ -129,6 +122,7 @@ pub(crate) unsafe fn initlog(dev: c_int, sb: *mut Superblock) {
     }
 
     let start = unsafe { (*sb).logstart as c_int };
+    let max_blocks = unsafe { (*sb).size };
     let dev = dev as u32;
     {
         let mut log = LOG.lock();
@@ -136,7 +130,7 @@ pub(crate) unsafe fn initlog(dev: c_int, sb: *mut Superblock) {
         log.dev = dev;
     }
 
-    unsafe { recover_from_log(dev, start) };
+    unsafe { recover_from_log(dev, start, max_blocks) };
 }
 
 pub(crate) unsafe fn begin_op() {
@@ -144,7 +138,8 @@ pub(crate) unsafe fn begin_op() {
 
     loop {
         if log.committing
-            || log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS as c_int > LOGBLOCKS as c_int
+            || header_len(&log.lh) as c_int + (log.outstanding + 1) * MAXOPBLOCKS as c_int
+                > LOGBLOCKS as c_int
         {
             log = log.sleep(log_chan());
         } else {
@@ -202,11 +197,12 @@ impl Drop for Txn {
 }
 
 unsafe fn write_log(dev: u32, start: c_int, lh: &Logheader) {
-    let mut tail = 0 as c_int;
+    let count = header_len(lh);
+    let mut tail = 0usize;
 
-    while tail < lh.n {
-        let mut to = bread(dev, (start + tail + 1) as u32);
-        let from = bread(dev, lh.block[tail as usize] as u32);
+    while tail < count {
+        let mut to = bread(dev, (start + tail as c_int + 1) as u32);
+        let from = bread(dev, lh.block[tail] as u32);
 
         unsafe {
             copy_raw(
@@ -214,7 +210,7 @@ unsafe fn write_log(dev: u32, start: c_int, lh: &Logheader) {
                 from.data().as_ptr(),
                 BSIZE as usize,
             );
-            bwrite(to.as_ptr());
+            to.write();
         }
 
         tail += 1;
@@ -222,7 +218,7 @@ unsafe fn write_log(dev: u32, start: c_int, lh: &Logheader) {
 }
 
 unsafe fn commit(dev: u32, start: c_int, lh: &Logheader) {
-    if lh.n > 0 {
+    if header_len(lh) > 0 {
         unsafe { write_log(dev, start, lh) };
         unsafe { write_head(dev, start, lh) };
         unsafe { install_trans(dev, start, lh, false) };
@@ -231,28 +227,29 @@ unsafe fn commit(dev: u32, start: c_int, lh: &Logheader) {
     }
 }
 
-pub(crate) unsafe fn log_write(b: *mut Buf) {
+pub(crate) fn log_write(bp: &mut BufGuard) {
     let mut log = LOG.lock();
 
-    if log.lh.n >= LOGBLOCKS as c_int {
+    let count = header_len(&log.lh);
+    if count >= LOGBLOCKS as usize {
         panic!("too big a transaction");
     }
     if log.outstanding < 1 {
         panic!("log_write outside of trans");
     }
 
-    let blockno = unsafe { (*b).blockno };
-    let mut i = 0 as c_int;
-    while i < log.lh.n {
-        if log.lh.block[i as usize] == blockno as c_int {
+    let blockno = bp.blockno();
+    let mut i = 0usize;
+    while i < count {
+        if log.lh.block[i] == blockno as c_int {
             break;
         }
         i += 1;
     }
 
-    log.lh.block[i as usize] = blockno as c_int;
-    if i == log.lh.n {
-        unsafe { bpin(b) };
+    log.lh.block[i] = blockno as c_int;
+    if i == count {
+        bp.pin();
         log.lh.n += 1;
     }
 }

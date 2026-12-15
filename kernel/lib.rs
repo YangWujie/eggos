@@ -8,6 +8,7 @@
 //! syscall entry. C-compatible exports remain only at the assembly boundary.
 
 pub use xv6_shared::abi;
+pub use xv6_shared::elf;
 pub use xv6_shared::layout as fs_layout;
 
 pub mod arch {

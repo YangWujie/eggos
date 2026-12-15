@@ -5,7 +5,7 @@ use core::ffi::c_void;
 use core::ptr::{self, read_volatile, write_volatile};
 
 use crate::arch::riscv::io_fence;
-use crate::fs::bio::Buf;
+use crate::fs::bio::DmaBlock;
 use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::mm::kalloc::kalloc;
 use crate::param::VIRTIO0;
@@ -118,11 +118,11 @@ struct DiskState {
     used: *mut VirtqUsed,
     free: [bool; NUM],
     used_idx: u16,
-    inflight: [*mut Buf; NUM],
+    inflight: [Option<DmaBlock>; NUM],
 }
 
 // SAFETY: `DiskState` is only accessed while holding `DISK`; the virtqueue
-// pages and `Buf` pointers are physical kernel addresses valid across harts.
+// pages and DMA handles are physical kernel addresses valid across harts.
 unsafe impl Send for DiskState {}
 
 impl DiskState {
@@ -133,7 +133,7 @@ impl DiskState {
             used: ptr::null_mut(),
             free: [false; NUM],
             used_idx: 0,
-            inflight: [ptr::null_mut(); NUM],
+            inflight: [None; NUM],
         }
     }
 
@@ -309,8 +309,8 @@ pub(crate) unsafe fn virtio_disk_init() {
     unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
 }
 
-pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: bool) {
-    let sector = unsafe { (*b).blockno as u64 * (BSIZE as u64 / 512) };
+pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
+    let sector = b.sector();
     let mut disk = DISK.lock();
 
     let [i0, i1, i2] = loop {
@@ -350,7 +350,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: bool) {
         write_volatile(
             disk.desc.add(i1),
             VirtqDesc {
-                addr: (*b).data_ptr() as u64,
+                addr: b.data_addr(),
                 len: BSIZE as u32,
                 flags: if write { 0 } else { VRING_DESC_F_WRITE } | VRING_DESC_F_NEXT,
                 next: i2 as u16,
@@ -368,8 +368,8 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: bool) {
             },
         );
 
-        write_volatile(ptr::addr_of_mut!((*b).disk), true);
-        disk.inflight[i0] = b;
+        b.mark_disk(true);
+        disk.inflight[i0] = Some(b);
 
         let avail = disk.avail;
         let avail_idx = read_volatile(ptr::addr_of!((*avail).idx));
@@ -383,11 +383,11 @@ pub(crate) unsafe fn virtio_disk_rw(b: *mut Buf, write: bool) {
         io_fence();
         write_reg(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
-        while read_volatile(ptr::addr_of!((*b).disk)) {
-            disk = disk.sleep(b.cast::<c_void>());
+        while b.disk_pending() {
+            disk = disk.sleep(b.chan());
         }
 
-        disk.inflight[i0] = ptr::null_mut();
+        disk.inflight[i0] = None;
         disk.free_chain(i0);
     }
 }
@@ -416,9 +416,11 @@ pub(crate) unsafe fn virtio_disk_intr() {
                 panic!("virtio_disk_intr status");
             }
 
-            let b = disk.inflight[id];
-            write_volatile(ptr::addr_of_mut!((*b).disk), false);
-            wakeup(b.cast::<c_void>());
+            let Some(b) = disk.inflight[id] else {
+                panic!("virtio_disk_intr inflight");
+            };
+            b.mark_disk(false);
+            wakeup(b.chan());
 
             disk.used_idx = disk.used_idx.wrapping_add(1);
         }

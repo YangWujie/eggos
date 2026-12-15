@@ -4,52 +4,14 @@ use core::ffi::{c_char, c_int};
 use core::ptr;
 
 use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
+use crate::elf::{validate_elf_header, validate_load_segment, Elfhdr, Proghdr, ELF_PROG_LOAD};
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{namei, readi, Inode};
+use crate::fs::vfs::{namei, LockedInode};
 use crate::mm::vm::{copyout, uvmalloc, uvmclear, walkaddr};
-use crate::param::{MAXARG, USERSTACK};
+use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
-use crate::string::{c_str_len_raw, copy_cstr_raw};
-
-const ELF_MAGIC: u32 = 0x464c_457f;
-const ELF_PROG_LOAD: u32 = 1;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Elfhdr {
-    magic: u32,
-    elf: [u8; 12],
-    kind: u16,
-    machine: u16,
-    version: u32,
-    entry: u64,
-    phoff: u64,
-    shoff: u64,
-    flags: u32,
-    ehsize: u16,
-    phentsize: u16,
-    phnum: u16,
-    shentsize: u16,
-    shnum: u16,
-    shstrndx: u16,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Proghdr {
-    kind: u32,
-    flags: u32,
-    off: u64,
-    vaddr: u64,
-    paddr: u64,
-    filesz: u64,
-    memsz: u64,
-    align: u64,
-}
-
-const _: () = assert!(core::mem::size_of::<Elfhdr>() == 64);
-const _: () = assert!(core::mem::size_of::<Proghdr>() == 56);
+use crate::string::c_str_len_raw;
 
 pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
     let mut perm = 0u64;
@@ -62,30 +24,31 @@ pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
     perm as c_int
 }
 
-unsafe fn loadseg(pagetable: *mut u64, va: u64, ip: *mut Inode, offset: u32, sz: u32) -> c_int {
+unsafe fn loadseg(
+    pagetable: *mut u64,
+    va: u64,
+    ip: &mut LockedInode<'_>,
+    offset: u32,
+    sz: u32,
+) -> KResult<()> {
     let mut i = 0u32;
     while i < sz {
-        let pa = match unsafe { walkaddr(pagetable, va + i as u64) } {
-            Some(pa) => pa,
-            None => panic!("loadseg: address should exist"),
-        };
+        let va = va.checked_add(i as u64).ok_or(Errno::Fault)?;
+        let pa = unsafe { walkaddr(pagetable, va) }.ok_or(Errno::Fault)?;
+        let n = core::cmp::min(sz - i, PGSIZE as u32);
+        let off = offset.checked_add(i).ok_or(Errno::Fault)?;
 
-        let n = if sz - i < PGSIZE as u32 {
-            sz - i
-        } else {
-            PGSIZE as u32
-        };
-
-        if unsafe { readi(ip, false, pa, offset.wrapping_add(i), n) } != Ok(n) {
-            return -1;
+        if unsafe { ip.read(false, pa, off, n) }? != n {
+            return Err(Errno::Fault);
         }
-        i += PGSIZE as u32;
+        i = i.checked_add(PGSIZE as u32).ok_or(Errno::Fault)?;
     }
 
-    0
+    Ok(())
 }
 
 pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KResult<c_int> {
+    let mut p = unsafe { myproc() };
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
 
@@ -97,11 +60,9 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             let Some(ip_ref) = (unsafe { namei(path) }) else {
                 break 'body -1;
             };
-            let _ilock = ip_ref.lock();
-            let ip = ip_ref.as_ptr();
+            let mut ilock = ip_ref.lock();
             if unsafe {
-                readi(
-                    ip,
+                ilock.read(
                     false,
                     &mut elf as *mut Elfhdr as u64,
                     0,
@@ -112,12 +73,11 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                 break 'body -1;
             }
 
-            if elf.magic != ELF_MAGIC {
+            if validate_elf_header(&elf).is_err() {
                 break 'body -1;
             }
 
-            let p = unsafe { myproc() };
-            pagetable = match unsafe { proc_pagetable(p) } {
+            pagetable = match unsafe { proc_pagetable(p.as_ptr()) } {
                 Some(pt) => pt.as_ptr(),
                 None => break 'body -1,
             };
@@ -129,8 +89,7 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             while i < elf.phnum {
                 let mut ph = Proghdr::default();
                 if unsafe {
-                    readi(
-                        ip,
+                    ilock.read(
                         false,
                         &mut ph as *mut Proghdr as u64,
                         off,
@@ -142,35 +101,29 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
                 }
 
                 if ph.kind == ELF_PROG_LOAD {
-                    if ph.memsz < ph.filesz {
-                        break 'body -1;
-                    }
-
-                    let end = match ph.vaddr.checked_add(ph.memsz) {
-                        Some(end) => end,
-                        None => break 'body -1,
-                    };
-
-                    if ph.vaddr % PGSIZE != 0 {
-                        break 'body -1;
-                    }
-
-                    let Ok(ph_off) = u32::try_from(ph.off) else {
-                        break 'body -1;
-                    };
-                    let Ok(ph_filesz) = u32::try_from(ph.filesz) else {
+                    let Ok(seg) = validate_load_segment(&ph, TRAPFRAME, PGSIZE) else {
                         break 'body -1;
                     };
 
                     let sz1 = match unsafe {
-                        uvmalloc(pagetable, sz, end, flags2perm(ph.flags as c_int))
+                        uvmalloc(pagetable, sz, seg.end, flags2perm(ph.flags as c_int))
                     } {
                         Ok(sz) => sz,
                         Err(_) => break 'body -1,
                     };
                     sz = sz1;
 
-                    if unsafe { loadseg(pagetable, ph.vaddr, ip, ph_off, ph_filesz) } < 0 {
+                    if unsafe {
+                        loadseg(
+                            pagetable,
+                            seg.vaddr,
+                            &mut ilock,
+                            seg.file_off,
+                            seg.file_size,
+                        )
+                    }
+                    .is_err()
+                    {
                         break 'body -1;
                     }
                 }
@@ -183,8 +136,7 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             }
         }
 
-        let p = unsafe { myproc() };
-        let oldsz = unsafe { (*p).sz };
+        let oldsz = p.sz();
 
         let Some(rounded_sz) = pg_round_up_checked(sz) else {
             break 'body -1;
@@ -193,6 +145,9 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
         let Some(stack_end) = sz.checked_add((USERSTACK + 1) * PGSIZE) else {
             break 'body -1;
         };
+        if stack_end > TRAPFRAME {
+            break 'body -1;
+        }
         let sz1 = match unsafe { uvmalloc(pagetable, sz, stack_end, PTE_W as c_int) } {
             Ok(sz) => sz,
             Err(_) => break 'body -1,
@@ -206,12 +161,12 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
         let mut argc = 0usize;
 
         loop {
+            if argc >= MAXARG {
+                break 'body -1;
+            }
             let arg = unsafe { *argv.add(argc) };
             if arg.is_null() {
                 break;
-            }
-            if argc >= MAXARG {
-                break 'body -1;
             }
 
             let len = unsafe { c_str_len_raw(arg) } as u64;
@@ -258,7 +213,7 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             break 'body -1;
         }
 
-        unsafe { (*(*p).trapframe).a1 = sp };
+        unsafe { (*p.trapframe()).a1 = sp };
 
         let mut last = path;
         let mut s = path;
@@ -268,14 +223,14 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             }
             s = unsafe { s.add(1) };
         }
-        unsafe { copy_cstr_raw((*p).name.as_mut_ptr(), last, 16) };
+        p.set_name(last);
 
-        let oldpagetable = unsafe { (*p).pagetable };
+        let oldpagetable = p.pagetable();
+        p.set_pagetable(pagetable);
+        p.set_sz(sz);
         unsafe {
-            (*p).pagetable = pagetable;
-            (*p).sz = sz;
-            (*(*p).trapframe).epc = elf.entry;
-            (*(*p).trapframe).sp = sp;
+            (*p.trapframe()).epc = elf.entry;
+            (*p.trapframe()).sp = sp;
             proc_freepagetable(oldpagetable, oldsz);
         }
 

@@ -125,23 +125,6 @@ impl<T> Drop for SpinGuard<'_, T> {
     }
 }
 
-/// Acquire the lock, spinning until it is available.
-pub(crate) unsafe fn acquire<T>(lk: *const SpinLock<T>) {
-    unsafe { (*lk).acquire_raw() };
-}
-
-/// Release the lock.
-pub(crate) unsafe fn release<T>(lk: *const SpinLock<T>) {
-    unsafe { (*lk).release_raw() };
-}
-
-/// Check whether this CPU is holding the lock.
-///
-/// Interrupts must be off.
-pub(crate) unsafe fn holding<T>(lk: *const SpinLock<T>) -> bool {
-    unsafe { (*lk).is_holding() }
-}
-
 /// Disable interrupts, tracking nested calls.
 pub(crate) unsafe fn push_off() {
     let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;

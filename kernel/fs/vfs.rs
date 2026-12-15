@@ -20,17 +20,17 @@ use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock
 use crate::sync::spinlock::SpinLock;
 
 pub struct Inode {
-    pub(crate) dev: u32,
-    pub(crate) inum: u32,
-    pub(crate) refs: c_int,
-    pub(crate) lock: Sleeplock,
-    pub(crate) valid: bool,
-    pub(crate) kind: i16,
-    pub(crate) major: i16,
-    pub(crate) minor: i16,
-    pub(crate) nlink: i16,
-    pub(crate) size: u32,
-    pub(crate) addrs: [u32; NDIRECT + 1],
+    dev: u32,
+    inum: u32,
+    refs: c_int,
+    lock: Sleeplock,
+    valid: bool,
+    kind: i16,
+    major: i16,
+    minor: i16,
+    nlink: i16,
+    size: u32,
+    addrs: [u32; NDIRECT + 1],
 }
 
 impl Inode {
@@ -117,7 +117,7 @@ unsafe fn bzero(dev: u32, bno: u32) {
     let mut bp = bread(dev, bno);
     unsafe {
         fill_raw(bp.data_mut().as_mut_ptr(), 0, BSIZE as usize);
-        log_write(bp.as_ptr());
+        log_write(&mut bp);
     }
 }
 
@@ -134,10 +134,8 @@ unsafe fn balloc(dev: u32) -> Option<u32> {
             let idx = (bi / 8) as usize;
 
             if bp.data()[idx] & m == 0 {
-                unsafe {
-                    bp.data_mut()[idx] |= m;
-                    log_write(bp.as_ptr());
-                }
+                bp.data_mut()[idx] |= m;
+                log_write(&mut bp);
                 drop(bp);
                 unsafe { bzero(dev, b + bi) };
                 return Some(b + bi);
@@ -162,10 +160,8 @@ unsafe fn bfree(dev: u32, b: u32) {
         panic!("freeing free block");
     }
 
-    unsafe {
-        bp.data_mut()[idx] &= !m;
-        log_write(bp.as_ptr());
-    }
+    bp.data_mut()[idx] &= !m;
+    log_write(&mut bp);
 }
 
 unsafe fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
@@ -215,7 +211,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
             unsafe {
                 fill_raw(dip.cast::<u8>(), 0, core::mem::size_of::<Dinode>());
                 (*dip).kind = kind;
-                log_write(bp.as_ptr());
+                log_write(&mut bp);
             }
             drop(bp);
             return unsafe { iget(dev, inum) };
@@ -228,7 +224,7 @@ pub(crate) unsafe fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     None
 }
 
-pub(crate) unsafe fn iupdate(ip: *mut Inode) {
+unsafe fn iupdate_raw(ip: *mut Inode) {
     let mut bp = bread(unsafe { (*ip).dev }, iblock(unsafe { (*ip).inum }));
     let dip = unsafe {
         bp.data_mut()
@@ -248,7 +244,7 @@ pub(crate) unsafe fn iupdate(ip: *mut Inode) {
             (*ip).addrs.as_ptr().cast::<u8>(),
             core::mem::size_of_val(&(*ip).addrs),
         );
-        log_write(bp.as_ptr());
+        log_write(&mut bp);
     }
 }
 
@@ -341,8 +337,22 @@ impl InodeRef {
         }
     }
 
-    /// Transfer ownership of the inode reference to a raw pointer (e.g. `File.ip`
-    /// or `Proc.cwd`) without calling `iput`.
+    /// Lock this inode while transferring ownership of the reference to the
+    /// returned guard.
+    pub(crate) fn lock_owned(self) -> LockedInodeRef {
+        let ip = self.as_ptr();
+        unsafe { ilock(ip) };
+        LockedInodeRef {
+            lock: LockedInode {
+                ip,
+                _borrow: core::marker::PhantomData,
+            },
+            ip: self,
+        }
+    }
+
+    /// Transfer ownership of the inode reference to a raw pointer (e.g.
+    /// `Proc.cwd`) without calling `iput`.
     pub(crate) fn into_raw(self) -> *mut Inode {
         let ip = self.ip.as_ptr();
         core::mem::forget(self);
@@ -363,24 +373,260 @@ pub(crate) struct LockedInode<'a> {
     _borrow: core::marker::PhantomData<&'a Inode>,
 }
 
-impl LockedInode<'static> {
-    /// Lock an inode owned elsewhere (such as `File.ip`) and unlock it on drop.
-    ///
-    /// # Safety
-    ///
-    /// `ip` must remain referenced for the lifetime of the returned guard.
-    pub(crate) unsafe fn lock_raw(ip: *mut Inode) -> Self {
-        unsafe { ilock(ip) };
-        Self {
-            ip,
-            _borrow: core::marker::PhantomData,
+impl<'a> LockedInode<'a> {
+    #[inline]
+    pub(crate) fn dev(&self) -> u32 {
+        unsafe { (*self.ip).dev }
+    }
+
+    #[inline]
+    pub(crate) fn inum(&self) -> u32 {
+        unsafe { (*self.ip).inum }
+    }
+
+    #[inline]
+    pub(crate) fn kind(&self) -> i16 {
+        unsafe { (*self.ip).kind }
+    }
+
+    #[inline]
+    pub(crate) fn major(&self) -> i16 {
+        unsafe { (*self.ip).major }
+    }
+
+    #[inline]
+    pub(crate) fn nlink(&self) -> i16 {
+        unsafe { (*self.ip).nlink }
+    }
+
+    #[inline]
+    pub(crate) fn size(&self) -> u32 {
+        unsafe { (*self.ip).size }
+    }
+
+    #[inline]
+    pub(crate) fn set_nlink(&mut self, nlink: i16) {
+        unsafe { (*self.ip).nlink = nlink };
+    }
+
+    #[inline]
+    pub(crate) fn set_device(&mut self, major: i16, minor: i16) {
+        unsafe {
+            (*self.ip).major = major;
+            (*self.ip).minor = minor;
         }
+    }
+
+    pub(crate) fn update(&self) {
+        unsafe { iupdate_raw(self.ip) };
+    }
+
+    pub(crate) fn truncate(&mut self) {
+        unsafe { itrunc_raw(self.ip) };
+    }
+
+    pub(crate) fn stat(&self, st: &mut Stat) {
+        st.dev = self.dev() as c_int;
+        st.ino = self.inum();
+        st.kind = self.kind();
+        st.nlink = self.nlink();
+        st.size = self.size() as u64;
+    }
+
+    pub(crate) unsafe fn read(
+        &mut self,
+        user_dst: bool,
+        mut dst: u64,
+        mut off: u32,
+        mut n: u32,
+    ) -> KResult<u32> {
+        let size = self.size();
+        let end = match off.checked_add(n) {
+            Some(end) => end,
+            None => return Ok(0),
+        };
+        if off > size {
+            return Ok(0);
+        }
+        if end > size {
+            n = size - off;
+        }
+
+        let mut tot = 0u32;
+        while tot < n {
+            let Some(addr) = (unsafe { bmap(self.ip, off / BSIZE) }) else {
+                break;
+            };
+            let bp = bread(self.dev(), addr);
+            let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
+            let src = unsafe {
+                bp.data()
+                    .as_ptr()
+                    .add((off % BSIZE) as usize)
+                    .cast::<c_void>()
+                    .cast_mut()
+            };
+
+            if unsafe { either_copyout(user_dst, dst, src, m as u64) }.is_err() {
+                return Err(Errno::Fault);
+            }
+
+            tot += m;
+            off += m;
+            dst += m as u64;
+        }
+
+        Ok(tot)
+    }
+
+    pub(crate) unsafe fn write(
+        &mut self,
+        user_src: bool,
+        mut src: u64,
+        mut off: u32,
+        n: u32,
+    ) -> KResult<u32> {
+        let size = self.size();
+        let end = match off.checked_add(n) {
+            Some(end) => end,
+            None => return Err(Errno::Inval),
+        };
+        if off > size || end > MAXFILE * BSIZE {
+            return Err(Errno::Inval);
+        }
+
+        let mut tot = 0u32;
+        while tot < n {
+            let Some(addr) = (unsafe { bmap(self.ip, off / BSIZE) }) else {
+                break;
+            };
+            let mut bp = bread(self.dev(), addr);
+            let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
+            let dst = unsafe {
+                bp.data_mut()
+                    .as_mut_ptr()
+                    .add((off % BSIZE) as usize)
+                    .cast::<c_void>()
+            };
+
+            if unsafe { either_copyin(dst, user_src, src, m as u64) }.is_err() {
+                log_write(&mut bp);
+                break;
+            }
+
+            log_write(&mut bp);
+            tot += m;
+            off += m;
+            src += m as u64;
+        }
+
+        if off > self.size() {
+            unsafe { (*self.ip).size = off };
+        }
+        self.update();
+
+        Ok(tot)
+    }
+
+    pub(crate) unsafe fn lookup(
+        &mut self,
+        name: *const c_char,
+        poff: *mut u32,
+    ) -> Option<InodeRef> {
+        if self.kind() != T_DIR {
+            panic!("dirlookup not DIR");
+        }
+
+        let size = self.size();
+        let mut off = 0u32;
+        while off < size {
+            let mut de = Dirent::default();
+            let n = core::mem::size_of::<Dirent>() as u32;
+            if unsafe { self.read(false, &mut de as *mut Dirent as u64, off, n) } != Ok(n) {
+                panic!("dirlookup read");
+            }
+
+            if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) }.is_eq() {
+                if !poff.is_null() {
+                    unsafe { *poff = off };
+                }
+                return unsafe { iget(self.dev(), de.inum as u32) };
+            }
+
+            off += n;
+        }
+
+        None
+    }
+
+    pub(crate) unsafe fn link(&mut self, name: *const c_char, inum: u32) -> KResult<()> {
+        if unsafe { self.lookup(name, ptr::null_mut()) }.is_some() {
+            return Err(Errno::Fault);
+        }
+
+        let mut de = Dirent::default();
+        let mut off = 0u32;
+        let size = self.size();
+        let n = core::mem::size_of::<Dirent>() as u32;
+        while off < size {
+            if unsafe { self.read(false, &mut de as *mut Dirent as u64, off, n) } != Ok(n) {
+                panic!("dirlink read");
+            }
+            if de.inum == 0 {
+                break;
+            }
+            off += n;
+        }
+
+        unsafe {
+            copy_fixed_raw(de.name.as_mut_ptr(), name.cast::<u8>(), DIRSIZ);
+            de.inum = inum as u16;
+        }
+
+        if unsafe { self.write(false, &de as *const Dirent as u64, off, n) } != Ok(n) {
+            return Err(Errno::Fault);
+        }
+
+        Ok(())
     }
 }
 
 impl Drop for LockedInode<'_> {
     fn drop(&mut self) {
         unsafe { iunlock(self.ip) };
+    }
+}
+
+/// An owned inode reference that remains locked until dropped.
+///
+/// The field order matters: `lock` is dropped first (unlocking the inode),
+/// then `ip` releases the reference.
+pub(crate) struct LockedInodeRef {
+    lock: LockedInode<'static>,
+    ip: InodeRef,
+}
+
+impl core::ops::Deref for LockedInodeRef {
+    type Target = LockedInode<'static>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.lock
+    }
+}
+
+impl core::ops::DerefMut for LockedInodeRef {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.lock
+    }
+}
+
+impl LockedInodeRef {
+    /// Unlock the inode and return its owned reference without releasing it.
+    pub(crate) fn into_inode_ref(self) -> InodeRef {
+        let this = core::mem::ManuallyDrop::new(self);
+        let ip = this.ip.as_ptr();
+        unsafe { iunlock(ip) };
+        unsafe { ptr::read(&this.ip) }
     }
 }
 
@@ -394,7 +640,7 @@ unsafe fn ifree(dev: u32, inum: u32) {
     };
     unsafe {
         (*dip).kind = 0;
-        log_write(bp.as_ptr());
+        log_write(&mut bp);
     }
 }
 
@@ -410,7 +656,7 @@ pub(crate) unsafe fn iput(ip: *mut Inode) {
         drop(guard);
 
         unsafe {
-            itrunc(ip);
+            itrunc_raw(ip);
             (*ip).valid = false;
             releasesleep(ptr::addr_of_mut!((*ip).lock));
         }
@@ -487,7 +733,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
             addr = new_addr;
             unsafe {
                 *a.add(bn as usize) = addr;
-                log_write(bp.as_ptr());
+                log_write(&mut bp);
             }
         }
         return Some(addr);
@@ -496,7 +742,7 @@ unsafe fn bmap(ip: *mut Inode, bn: u32) -> Option<u32> {
     panic!("bmap: out of range");
 }
 
-pub(crate) unsafe fn itrunc(ip: *mut Inode) {
+unsafe fn itrunc_raw(ip: *mut Inode) {
     for i in 0..NDIRECT {
         let addr = unsafe { (*ip).addrs[i] };
         if addr != 0 {
@@ -528,202 +774,12 @@ pub(crate) unsafe fn itrunc(ip: *mut Inode) {
 
     unsafe {
         (*ip).size = 0;
-        iupdate(ip);
+        iupdate_raw(ip);
     }
-}
-
-pub(crate) unsafe fn stati(ip: *mut Inode, st: *mut Stat) {
-    unsafe {
-        (*st).dev = (*ip).dev as c_int;
-        (*st).ino = (*ip).inum;
-        (*st).kind = (*ip).kind;
-        (*st).nlink = (*ip).nlink;
-        (*st).size = (*ip).size as u64;
-    }
-}
-
-pub(crate) unsafe fn readi(
-    ip: *mut Inode,
-    user_dst: bool,
-    mut dst: u64,
-    mut off: u32,
-    mut n: u32,
-) -> KResult<u32> {
-    let size = unsafe { (*ip).size };
-    let end = match off.checked_add(n) {
-        Some(end) => end,
-        None => return Ok(0),
-    };
-    if off > size {
-        return Ok(0);
-    }
-    if end > size {
-        n = size - off;
-    }
-
-    let mut tot = 0u32;
-    while tot < n {
-        let Some(addr) = (unsafe { bmap(ip, off / BSIZE) }) else {
-            break;
-        };
-        let bp = bread(unsafe { (*ip).dev }, addr);
-        let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
-        let src = unsafe {
-            bp.data()
-                .as_ptr()
-                .add((off % BSIZE) as usize)
-                .cast::<c_void>()
-                .cast_mut()
-        };
-
-        if unsafe { either_copyout(user_dst, dst, src, m as u64) }.is_err() {
-            return Err(Errno::Fault);
-        }
-
-        tot += m;
-        off += m;
-        dst += m as u64;
-    }
-
-    Ok(tot)
-}
-
-pub(crate) unsafe fn writei(
-    ip: *mut Inode,
-    user_src: bool,
-    mut src: u64,
-    mut off: u32,
-    n: u32,
-) -> KResult<u32> {
-    let size = unsafe { (*ip).size };
-    let end = match off.checked_add(n) {
-        Some(end) => end,
-        None => return Err(Errno::Inval),
-    };
-    if off > size || end > MAXFILE * BSIZE {
-        return Err(Errno::Inval);
-    }
-
-    let mut tot = 0u32;
-    while tot < n {
-        let Some(addr) = (unsafe { bmap(ip, off / BSIZE) }) else {
-            break;
-        };
-        let mut bp = bread(unsafe { (*ip).dev }, addr);
-        let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
-        let dst = unsafe {
-            bp.data_mut()
-                .as_mut_ptr()
-                .add((off % BSIZE) as usize)
-                .cast::<c_void>()
-        };
-
-        if unsafe { either_copyin(dst, user_src, src, m as u64) }.is_err() {
-            unsafe { log_write(bp.as_ptr()) };
-            break;
-        }
-
-        unsafe { log_write(bp.as_ptr()) };
-        tot += m;
-        off += m;
-        src += m as u64;
-    }
-
-    if off > unsafe { (*ip).size } {
-        unsafe { (*ip).size = off };
-    }
-    unsafe { iupdate(ip) };
-
-    Ok(tot)
 }
 
 pub(crate) unsafe fn namecmp(s: *const c_char, t: *const c_char) -> core::cmp::Ordering {
     unsafe { compare_cstr_raw(s.cast::<u8>(), t.cast::<u8>(), DIRSIZ) }.cmp(&0)
-}
-
-pub(crate) unsafe fn dirlookup(
-    dp: *mut Inode,
-    name: *const c_char,
-    poff: *mut u32,
-) -> Option<InodeRef> {
-    if unsafe { (*dp).kind } != T_DIR {
-        panic!("dirlookup not DIR");
-    }
-
-    let mut off = 0u32;
-    while off < unsafe { (*dp).size } {
-        let mut de = Dirent::default();
-        if unsafe {
-            readi(
-                dp,
-                false,
-                &mut de as *mut Dirent as u64,
-                off,
-                core::mem::size_of::<Dirent>() as u32,
-            )
-        } != Ok(core::mem::size_of::<Dirent>() as u32)
-        {
-            panic!("dirlookup read");
-        }
-
-        if de.inum != 0 && unsafe { namecmp(name, de.name.as_ptr().cast::<c_char>()) }.is_eq() {
-            if !poff.is_null() {
-                unsafe { *poff = off };
-            }
-            return unsafe { iget((*dp).dev, de.inum as u32) };
-        }
-
-        off += core::mem::size_of::<Dirent>() as u32;
-    }
-
-    None
-}
-
-pub(crate) unsafe fn dirlink(dp: *mut Inode, name: *const c_char, inum: u32) -> KResult<()> {
-    if unsafe { dirlookup(dp, name, ptr::null_mut()) }.is_some() {
-        return Err(Errno::Fault);
-    }
-
-    let mut de = Dirent::default();
-    let mut off = 0u32;
-    while off < unsafe { (*dp).size } {
-        if unsafe {
-            readi(
-                dp,
-                false,
-                &mut de as *mut Dirent as u64,
-                off,
-                core::mem::size_of::<Dirent>() as u32,
-            )
-        } != Ok(core::mem::size_of::<Dirent>() as u32)
-        {
-            panic!("dirlink read");
-        }
-        if de.inum == 0 {
-            break;
-        }
-        off += core::mem::size_of::<Dirent>() as u32;
-    }
-
-    unsafe {
-        copy_fixed_raw(de.name.as_mut_ptr(), name.cast::<u8>(), DIRSIZ);
-        de.inum = inum as u16;
-    }
-
-    if unsafe {
-        writei(
-            dp,
-            false,
-            &de as *const Dirent as u64,
-            off,
-            core::mem::size_of::<Dirent>() as u32,
-        )
-    } != Ok(core::mem::size_of::<Dirent>() as u32)
-    {
-        return Err(Errno::Fault);
-    }
-
-    Ok(())
 }
 
 unsafe fn skipelem(path: *const c_char, name: *mut c_char) -> *const c_char {
@@ -762,7 +818,7 @@ unsafe fn namex(path: *const c_char, nameiparent: bool, name: *mut c_char) -> Op
     let mut ip = if unsafe { *path } == b'/' as c_char {
         unsafe { iget(ROOTDEV, ROOTINO) }?
     } else {
-        unsafe { InodeRef::dup((*myproc()).cwd) }
+        unsafe { InodeRef::dup(myproc().cwd()) }
     };
 
     loop {
@@ -771,8 +827,8 @@ unsafe fn namex(path: *const c_char, nameiparent: bool, name: *mut c_char) -> Op
             break;
         }
 
-        let ilock = ip.lock();
-        if unsafe { (*ip.as_ptr()).kind } != T_DIR || unsafe { (*ip.as_ptr()).nlink } == 0 {
+        let mut ilock = ip.lock();
+        if ilock.kind() != T_DIR || ilock.nlink() == 0 {
             return None;
         }
         if nameiparent && unsafe { *path } == 0 {
@@ -780,7 +836,7 @@ unsafe fn namex(path: *const c_char, nameiparent: bool, name: *mut c_char) -> Op
             return Some(ip);
         }
 
-        let next = unsafe { dirlookup(ip.as_ptr(), name, ptr::null_mut()) }?;
+        let next = unsafe { ilock.lookup(name, ptr::null_mut()) }?;
         drop(ilock);
         ip = next;
     }

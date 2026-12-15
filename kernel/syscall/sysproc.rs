@@ -4,7 +4,7 @@ use crate::abi::SBRK_EAGER;
 use crate::arch::trap::{ticks_chan, TICKS};
 use crate::error::{Errno, KResult};
 use crate::param::TRAPFRAME;
-use crate::proc::process::{exit, fork, growproc, kill, killed, myproc, wait};
+use crate::proc::process::{exit, fork, growproc, kill, myproc, wait};
 use crate::syscall::dispatch::{arg_addr, arg_i32};
 
 pub(crate) unsafe fn sys_exit() -> KResult<u64> {
@@ -13,7 +13,7 @@ pub(crate) unsafe fn sys_exit() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_getpid() -> KResult<u64> {
-    Ok(unsafe { (*myproc()).pid as u64 })
+    Ok(unsafe { myproc() }.pid() as u64)
 }
 
 pub(crate) unsafe fn sys_fork() -> KResult<u64> {
@@ -29,8 +29,8 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
     let n = unsafe { arg_i32(0) };
     let t = unsafe { arg_i32(1) };
 
-    let p = unsafe { myproc() };
-    let addr = unsafe { (*p).sz };
+    let mut p = unsafe { myproc() };
+    let addr = p.sz();
 
     if t == SBRK_EAGER || n < 0 {
         unsafe { growproc(n)? };
@@ -39,7 +39,7 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
         if new < addr || new > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        unsafe { (*p).sz = new };
+        p.set_sz(new);
     }
 
     Ok(addr)
@@ -52,7 +52,7 @@ pub(crate) unsafe fn sys_pause() -> KResult<u64> {
     let ticks0 = *ticks;
 
     while ticks.wrapping_sub(ticks0) < n as u32 {
-        if unsafe { killed(myproc()) } {
+        if unsafe { myproc() }.killed() {
             return Err(Errno::Fault);
         }
 

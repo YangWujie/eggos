@@ -1,7 +1,8 @@
 //! Buffer cache.
 
 use core::cell::UnsafeCell;
-use core::ptr;
+use core::ffi::c_void;
+use core::ptr::{self, read_volatile, write_volatile};
 
 use crate::dev::virtio_disk::virtio_disk_rw;
 use crate::fs_layout::BSIZE as BSIZE_U32;
@@ -15,16 +16,16 @@ const HEAD: usize = NBUF;
 /// 8-byte aligned sector buffer so on-disk struct casts (`Dinode`, `u32`,
 /// `Logheader`) are always properly aligned regardless of `Buf` field layout.
 #[repr(align(8))]
-pub(crate) struct BlockData(pub(crate) [u8; BSIZE]);
+struct BlockData([u8; BSIZE]);
 
-pub struct Buf {
+struct Buf {
     idx: usize,
-    pub(crate) valid: bool,
-    pub(crate) disk: bool,
-    pub(crate) dev: u32,
-    pub(crate) blockno: u32,
-    pub(crate) lock: Sleeplock,
-    pub(crate) data: UnsafeCell<BlockData>,
+    valid: bool,
+    disk: bool,
+    dev: u32,
+    blockno: u32,
+    lock: Sleeplock,
+    data: UnsafeCell<BlockData>,
 }
 
 impl Buf {
@@ -40,9 +41,8 @@ impl Buf {
         }
     }
 
-    /// Raw pointer to the 8-byte-aligned block data buffer.
     #[inline]
-    pub(crate) fn data_ptr(&self) -> *mut u8 {
+    fn data_ptr(&self) -> *mut u8 {
         self.data.get().cast::<u8>()
     }
 }
@@ -82,30 +82,36 @@ impl BcacheMeta {
     }
 }
 
-struct BufPool([UnsafeCell<Buf>; NBUF]);
+struct BufCache {
+    meta: SpinLock<BcacheMeta>,
+    bufs: [UnsafeCell<Buf>; NBUF],
+}
 
-// SAFETY: slot identity/refcount/LRU state is protected by `BCACHE_META`, and
-// each buffer's contents (`valid`, `disk`, `data`) are serialized by its
-// per-buffer `Sleeplock`.
-unsafe impl Sync for BufPool {}
+// SAFETY: slot identity/refcount/LRU state is protected by `meta`, and each
+// buffer's contents (`valid`, `disk`, `data`) are serialized by its per-buffer
+// `Sleeplock`.
+unsafe impl Sync for BufCache {}
 
-static BCACHE_META: SpinLock<BcacheMeta> = SpinLock::new_with(b"bcache\0", BcacheMeta::new());
-static BUFS: BufPool = BufPool([const { UnsafeCell::new(Buf::new()) }; NBUF]);
+static BCACHE: BufCache = BufCache {
+    meta: SpinLock::new_with(b"bcache\0", BcacheMeta::new()),
+    bufs: [const { UnsafeCell::new(Buf::new()) }; NBUF],
+};
 
 pub(crate) unsafe fn binit() {
-    let mut meta = BCACHE_META.lock();
+    let mut meta = BCACHE.meta.lock();
     meta.prev[HEAD] = HEAD;
     meta.next[HEAD] = HEAD;
 
     for i in 0..NBUF {
-        unsafe { (*BUFS.0[i].get()).idx = i };
+        let b = BCACHE.bufs[i].get();
+        unsafe { (*b).idx = i };
         meta.insert_after_head(i);
     }
 }
 
 unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
     let idx = {
-        let mut meta = BCACHE_META.lock();
+        let mut meta = BCACHE.meta.lock();
 
         // Is the block already cached?
         let mut i = meta.next[HEAD];
@@ -130,7 +136,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
                     meta.dev[i] = dev;
                     meta.blockno[i] = blockno;
                     meta.refcnt[i] = 1;
-                    let b = BUFS.0[i].get();
+                    let b = BCACHE.bufs[i].get();
                     unsafe {
                         (*b).dev = dev;
                         (*b).blockno = blockno;
@@ -152,15 +158,15 @@ unsafe fn bget(dev: u32, blockno: u32) -> *mut Buf {
         }
     };
 
-    let b = BUFS.0[idx].get();
+    let b = BCACHE.bufs[idx].get();
     unsafe { acquiresleep(ptr::addr_of!((*b).lock)) };
     b
 }
 
 /// A locked buffer returned by [`bread`].
 ///
-/// Only exposes the sleeplock-protected block data (never `&mut Buf`), so
-/// concurrent `bcache` metadata updates under `BCACHE_META` never alias.
+/// Only exposes the sleeplock-protected block data and cache operations, so
+/// concurrent metadata updates under the cache lock never alias.
 /// The buffer is released automatically when the guard is dropped.
 #[must_use = "the buffer is released when the guard is dropped"]
 pub(crate) struct BufGuard {
@@ -168,8 +174,9 @@ pub(crate) struct BufGuard {
 }
 
 impl BufGuard {
-    pub(crate) fn as_ptr(&self) -> *mut Buf {
-        self.b
+    #[inline]
+    fn dma_handle(&self) -> DmaBlock {
+        DmaBlock { b: self.b }
     }
 
     /// Borrow the 8-byte-aligned block payload.
@@ -183,6 +190,40 @@ impl BufGuard {
     pub(crate) fn data_mut(&mut self) -> &mut [u8; BSIZE] {
         unsafe { &mut (*(*self.b).data.get()).0 }
     }
+
+    #[inline]
+    pub(crate) fn blockno(&self) -> u32 {
+        unsafe { (*self.b).blockno }
+    }
+
+    /// Pin this buffer in the cache (used by the write-ahead log).
+    pub(crate) fn pin(&mut self) {
+        let idx = unsafe { (*self.b).idx };
+        let mut meta = BCACHE.meta.lock();
+        meta.refcnt[idx] += 1;
+    }
+
+    /// Drop a pin previously acquired with [`BufGuard::pin`].
+    pub(crate) fn unpin(&mut self) {
+        let idx = unsafe { (*self.b).idx };
+        let mut meta = BCACHE.meta.lock();
+        if meta.refcnt[idx] == 0 {
+            panic!("bunpin");
+        }
+        meta.refcnt[idx] -= 1;
+    }
+
+    /// Write the block payload to the disk.
+    pub(crate) fn write(&mut self) {
+        unsafe { virtio_disk_rw(self.dma_handle(), true) };
+    }
+
+    fn ensure_loaded(&mut self) {
+        if !unsafe { (*self.b).valid } {
+            unsafe { virtio_disk_rw(self.dma_handle(), false) };
+            unsafe { (*self.b).valid = true };
+        }
+    }
 }
 
 impl Drop for BufGuard {
@@ -193,21 +234,48 @@ impl Drop for BufGuard {
 
 pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
     let b = unsafe { bget(dev, blockno) };
-    if !unsafe { (*b).valid } {
-        unsafe { virtio_disk_rw(b, false) };
-        unsafe { (*b).valid = true };
-    }
-    BufGuard { b }
+    let mut guard = BufGuard { b };
+    guard.ensure_loaded();
+    guard
 }
 
-pub(crate) unsafe fn bwrite(b: *mut Buf) {
-    if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
-        panic!("bwrite");
-    }
-    unsafe { virtio_disk_rw(b, true) };
+/// A DMA-capable handle to a locked buffer payload.
+///
+/// The handle is only created by the buffer cache while the buffer's sleep
+/// lock is held, and is consumed by the VirtIO driver for one request.
+#[derive(Clone, Copy)]
+pub(crate) struct DmaBlock {
+    b: *mut Buf,
 }
 
-pub(crate) unsafe fn brelse(b: *mut Buf) {
+impl DmaBlock {
+    #[inline]
+    pub(crate) fn data_addr(&self) -> u64 {
+        unsafe { (*self.b).data_ptr() as u64 }
+    }
+
+    #[inline]
+    pub(crate) fn sector(&self) -> u64 {
+        unsafe { (*self.b).blockno as u64 * (BSIZE as u64 / 512) }
+    }
+
+    #[inline]
+    pub(crate) fn chan(&self) -> *mut c_void {
+        self.b.cast()
+    }
+
+    #[inline]
+    pub(crate) fn mark_disk(&self, pending: bool) {
+        unsafe { write_volatile(ptr::addr_of_mut!((*self.b).disk), pending) };
+    }
+
+    #[inline]
+    pub(crate) fn disk_pending(&self) -> bool {
+        unsafe { read_volatile(ptr::addr_of!((*self.b).disk)) }
+    }
+}
+
+unsafe fn brelse(b: *mut Buf) {
     if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
         panic!("brelse");
     }
@@ -215,22 +283,10 @@ pub(crate) unsafe fn brelse(b: *mut Buf) {
     let idx = unsafe { (*b).idx };
     unsafe { releasesleep(ptr::addr_of!((*b).lock)) };
 
-    let mut meta = BCACHE_META.lock();
+    let mut meta = BCACHE.meta.lock();
     meta.refcnt[idx] -= 1;
     if meta.refcnt[idx] == 0 {
         meta.unlink(idx);
         meta.insert_after_head(idx);
     }
-}
-
-pub(crate) unsafe fn bpin(b: *mut Buf) {
-    let idx = unsafe { (*b).idx };
-    let mut meta = BCACHE_META.lock();
-    meta.refcnt[idx] += 1;
-}
-
-pub(crate) unsafe fn bunpin(b: *mut Buf) {
-    let idx = unsafe { (*b).idx };
-    let mut meta = BCACHE_META.lock();
-    meta.refcnt[idx] -= 1;
 }

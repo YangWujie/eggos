@@ -10,7 +10,7 @@ use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{register_dev, Devsw};
-use crate::proc::process::{either_copyin, either_copyout, killed, myproc, procdump, wakeup};
+use crate::proc::process::{either_copyin, either_copyout, myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
 
 const INPUT_BUF_SIZE: usize = 128;
@@ -98,7 +98,7 @@ pub(crate) unsafe fn consoleread(user_dst: bool, mut dst: u64, n: c_int) -> KRes
 
     while remaining > 0 {
         while cons.r == cons.w {
-            if unsafe { killed(myproc()) } {
+            if unsafe { myproc() }.killed() {
                 return Err(Errno::Fault);
             }
 

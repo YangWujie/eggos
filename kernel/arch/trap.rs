@@ -13,7 +13,7 @@ use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::kprintln;
 use crate::mm::vm::vmfault;
 use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
-use crate::proc::process::{cpuid, exit, killed, myproc, setkilled, wakeup, yield_now};
+use crate::proc::process::{cpuid, exit, myproc, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
 use crate::syscall::dispatch::syscall;
 
@@ -56,7 +56,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     unsafe { w_stvec(kernelvec_addr()) };
 
     let p = unsafe { myproc() };
-    let trapframe = unsafe { (*p).trapframe };
+    let trapframe = p.trapframe();
 
     unsafe { (*trapframe).epc = r_sepc() };
 
@@ -65,7 +65,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
     if scause == 8 {
         // System call.
-        if unsafe { killed(p) } {
+        if p.killed() {
             unsafe { exit(-1) };
         }
 
@@ -80,26 +80,26 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         which_dev = unsafe { devintr() };
         if which_dev == DevIntr::None {
             if (scause == 15 || scause == 13)
-                && unsafe { vmfault((*p).pagetable, (*p).sz, r_stval(), scause == 13) }.is_some()
+                && unsafe { vmfault(p.pagetable(), p.sz(), r_stval(), scause == 13) }.is_some()
             {
                 // Lazily allocated page.
             } else {
                 kprintln!(
                     "usertrap(): unexpected scause 0x{:x} pid={}",
                     scause,
-                    unsafe { (*p).pid }
+                    p.pid()
                 );
                 kprintln!(
                     "            sepc=0x{:x} stval=0x{:x}",
                     unsafe { r_sepc() },
                     unsafe { r_stval() }
                 );
-                unsafe { setkilled(p) };
+                p.set_killed();
             }
         }
     }
 
-    if unsafe { killed(p) } {
+    if p.killed() {
         unsafe { exit(-1) };
     }
 
@@ -109,12 +109,12 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
     unsafe { prepare_return() };
 
-    make_satp(unsafe { (*p).pagetable })
+    make_satp(p.pagetable())
 }
 
 pub(crate) unsafe fn prepare_return() {
     let p = unsafe { myproc() };
-    let trapframe = unsafe { (*p).trapframe };
+    let trapframe = p.trapframe();
 
     unsafe { intr_off() };
 
@@ -125,7 +125,7 @@ pub(crate) unsafe fn prepare_return() {
 
     unsafe {
         (*trapframe).kernel_satp = r_satp();
-        (*trapframe).kernel_sp = (*p).kstack + PGSIZE;
+        (*trapframe).kernel_sp = p.kstack() + PGSIZE;
         (*trapframe).kernel_trap = usertrap as *const () as u64;
         (*trapframe).kernel_hartid = r_tp();
     }
@@ -163,7 +163,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
         panic!("kerneltrap");
     }
 
-    if which_dev == DevIntr::Timer && !unsafe { myproc() }.is_null() {
+    if which_dev == DevIntr::Timer && !(unsafe { myproc() }).is_null() {
         unsafe { yield_now() };
     }
 

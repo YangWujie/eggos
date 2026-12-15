@@ -2,13 +2,13 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use core::ptr::NonNull;
+use core::ptr::{self, NonNull};
 
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
-use crate::fs::pipe::{pipeclose, piperead, pipewrite, Pipe};
-use crate::fs::vfs::{iput, readi, stati, writei, Inode, LockedInode};
+use crate::fs::pipe::PipeEnd;
+use crate::fs::vfs::InodeRef;
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
 use crate::mm::vm::copyout;
 use crate::param::{NDEV, NFILE};
@@ -54,20 +54,19 @@ fn get_dev(major: i16) -> Option<Devsw> {
     Some(unsafe { *DEVSW.0[major as usize].get() })
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum FileKind {
     None,
-    Pipe(*mut Pipe),
-    Inode { ip: *mut Inode, off: u32 },
-    Device { ip: *mut Inode, major: i16 },
+    Pipe(PipeEnd),
+    Inode(InodeRef),
+    Device { ip: InodeRef, major: i16 },
 }
 
-#[derive(Clone, Copy)]
-pub struct File {
-    pub(crate) kind: FileKind,
-    pub(crate) refs: c_int,
-    pub(crate) readable: bool,
-    pub(crate) writable: bool,
+struct File {
+    kind: FileKind,
+    refs: c_int,
+    readable: bool,
+    writable: bool,
+    off: u32,
 }
 
 impl File {
@@ -77,8 +76,14 @@ impl File {
             refs: 0,
             readable: false,
             writable: false,
+            off: 0,
         }
     }
+}
+
+/// An owned reference to an open file-table slot.
+pub(crate) struct FileRef {
+    f: NonNull<File>,
 }
 
 struct FileTable {
@@ -96,176 +101,195 @@ static FTABLE: FileTable = FileTable {
     slots: [const { UnsafeCell::new(File::new()) }; NFILE],
 };
 
-pub(crate) unsafe fn filealloc() -> Option<NonNull<File>> {
+pub(crate) unsafe fn filealloc() -> Option<FileRef> {
     let _guard = FTABLE.lock.lock();
     for slot in &FTABLE.slots {
         let f = slot.get();
         if unsafe { (*f).refs } == 0 {
-            unsafe { (*f).refs = 1 };
-            return NonNull::new(f);
+            unsafe {
+                (*f).kind = FileKind::None;
+                (*f).refs = 1;
+                (*f).readable = false;
+                (*f).writable = false;
+                (*f).off = 0;
+            }
+            return NonNull::new(f).map(|f| FileRef { f });
         }
     }
 
     None
 }
 
-pub(crate) unsafe fn filedup(f: *mut File) -> *mut File {
-    let _guard = FTABLE.lock.lock();
-    if unsafe { (*f).refs } < 1 {
-        panic!("filedup");
-    }
-    unsafe { (*f).refs += 1 };
-    f
-}
-
-pub(crate) unsafe fn fileclose(f: *mut File) {
-    let guard = FTABLE.lock.lock();
-
-    if unsafe { (*f).refs } < 1 {
-        panic!("fileclose");
-    }
-
-    unsafe { (*f).refs -= 1 };
-    if unsafe { (*f).refs } > 0 {
-        drop(guard);
-        return;
-    }
-
-    let ff = unsafe { *f };
-    unsafe {
-        (*f).refs = 0;
-        (*f).kind = FileKind::None;
-    }
-    drop(guard);
-
-    match ff.kind {
-        FileKind::Pipe(pi) => unsafe { pipeclose(pi, ff.writable) },
-        FileKind::Inode { ip, .. } | FileKind::Device { ip, .. } => {
-            let _txn = Txn::begin();
-            unsafe { iput(ip) };
+impl FileRef {
+    /// Give this file one extra reference to the same open-file slot.
+    pub(crate) fn dup(&self) -> Self {
+        let _guard = FTABLE.lock.lock();
+        let f = self.f.as_ptr();
+        if unsafe { (*f).refs } < 1 {
+            panic!("filedup");
         }
-        FileKind::None => {}
-    }
-}
-
-pub(crate) unsafe fn filestat(f: *mut File, addr: u64) -> KResult<()> {
-    let p = unsafe { myproc() };
-
-    let ip = match unsafe { (*f).kind } {
-        FileKind::Inode { ip, .. } | FileKind::Device { ip, .. } => ip,
-        FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
-    };
-
-    let mut st = Stat::default();
-    unsafe {
-        let _ilock = LockedInode::lock_raw(ip);
-        stati(ip, &mut st);
+        unsafe { (*f).refs += 1 };
+        Self { f: self.f }
     }
 
-    if unsafe {
-        copyout(
-            (*p).pagetable,
-            (*p).sz,
-            addr,
-            &st as *const Stat as *const u8,
-            core::mem::size_of::<Stat>() as u64,
-        )
-    }
-    .is_err()
-    {
-        return Err(Errno::Fault);
-    }
-
-    Ok(())
-}
-
-pub(crate) unsafe fn fileread(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
-    if !unsafe { (*f).readable } || n < 0 {
-        return Err(Errno::BadFd);
-    }
-
-    match unsafe { (*f).kind } {
-        FileKind::Pipe(pi) => unsafe { piperead(pi, addr, n) },
-        FileKind::Device { major, .. } => {
-            let Some(dev) = get_dev(major) else {
-                return Err(Errno::Inval);
-            };
-            match dev.read {
-                Some(read) => unsafe { read(true, addr, n) },
-                None => Err(Errno::Inval),
-            }
+    /// Initialize a freshly allocated file slot with its resource.
+    pub(crate) fn init(&mut self, kind: FileKind, readable: bool, writable: bool) {
+        let f = self.f.as_ptr();
+        let _guard = FTABLE.lock.lock();
+        if unsafe { (*f).refs } != 1 || !matches!(unsafe { &(*f).kind }, FileKind::None) {
+            panic!("FileRef::init");
         }
-        FileKind::Inode { ip, .. } => unsafe {
-            let _ilock = LockedInode::lock_raw(ip);
-            let off = match (*f).kind {
-                FileKind::Inode { off, .. } => off,
-                _ => unreachable!(),
-            };
-            let r = readi(ip, true, addr, off, n as u32)?;
-            if r > 0 {
-                if let FileKind::Inode { ref mut off, .. } = (*f).kind {
-                    *off += r;
-                }
-            }
-            Ok(r as c_int)
-        },
-        FileKind::None => panic!("fileread"),
-    }
-}
-
-pub(crate) unsafe fn filewrite(f: *mut File, addr: u64, n: c_int) -> KResult<c_int> {
-    if !unsafe { (*f).writable } || n < 0 {
-        return Err(Errno::BadFd);
-    }
-
-    match unsafe { (*f).kind } {
-        FileKind::Pipe(pi) => unsafe { pipewrite(pi, addr, n) },
-        FileKind::Device { major, .. } => {
-            let Some(dev) = get_dev(major) else {
-                return Err(Errno::Inval);
-            };
-            match dev.write {
-                Some(write) => unsafe { write(true, addr, n) },
-                None => Err(Errno::Inval),
-            }
+        unsafe {
+            (*f).kind = kind;
+            (*f).readable = readable;
+            (*f).writable = writable;
+            (*f).off = 0;
         }
-        FileKind::Inode { ip, .. } => {
-            let max = ((MAXOPBLOCKS - 4) / 2) * BSIZE;
-            let mut i = 0 as c_int;
+    }
 
-            while i < n {
-                let mut n1 = n - i;
-                if n1 > max as c_int {
-                    n1 = max as c_int;
-                }
+    pub(crate) unsafe fn stat(&self, addr: u64) -> KResult<()> {
+        let p = unsafe { myproc() };
+        let f = self.f.as_ptr();
+        let mut st = Stat::default();
 
-                let _txn = Txn::begin();
-                let _ilock = unsafe { LockedInode::lock_raw(ip) };
-                let off = match unsafe { (*f).kind } {
-                    FileKind::Inode { off, .. } => off,
-                    _ => unreachable!(),
+        match unsafe { &(*f).kind } {
+            FileKind::Inode(ip) | FileKind::Device { ip, .. } => {
+                let ilock = ip.lock();
+                ilock.stat(&mut st);
+            }
+            FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
+        }
+
+        if unsafe {
+            copyout(
+                p.pagetable(),
+                p.sz(),
+                addr,
+                &st as *const Stat as *const u8,
+                core::mem::size_of::<Stat>() as u64,
+            )
+        }
+        .is_err()
+        {
+            return Err(Errno::Fault);
+        }
+
+        Ok(())
+    }
+
+    pub(crate) unsafe fn read(&self, addr: u64, n: c_int) -> KResult<c_int> {
+        let f = self.f.as_ptr();
+        if !unsafe { (*f).readable } || n < 0 {
+            return Err(Errno::BadFd);
+        }
+
+        match unsafe { &(*f).kind } {
+            FileKind::Pipe(end) => unsafe { end.read(addr, n) },
+            FileKind::Device { major, .. } => {
+                let Some(dev) = get_dev(*major) else {
+                    return Err(Errno::Inval);
                 };
-                let r = unsafe { writei(ip, true, addr.wrapping_add(i as u64), off, n1 as u32)? };
+                match dev.read {
+                    Some(read) => unsafe { read(true, addr, n) },
+                    None => Err(Errno::Inval),
+                }
+            }
+            FileKind::Inode(ip) => unsafe {
+                let mut ilock = ip.lock();
+                let off = (*f).off;
+                let r = ilock.read(true, addr, off, n as u32)?;
                 if r > 0 {
-                    unsafe {
-                        if let FileKind::Inode { ref mut off, .. } = (*f).kind {
-                            *off += r;
+                    (*f).off = off + r;
+                }
+                Ok(r as c_int)
+            },
+            FileKind::None => panic!("fileread"),
+        }
+    }
+
+    pub(crate) unsafe fn write(&self, addr: u64, n: c_int) -> KResult<c_int> {
+        let f = self.f.as_ptr();
+        if !unsafe { (*f).writable } || n < 0 {
+            return Err(Errno::BadFd);
+        }
+
+        match unsafe { &(*f).kind } {
+            FileKind::Pipe(end) => unsafe { end.write(addr, n) },
+            FileKind::Device { major, .. } => {
+                let Some(dev) = get_dev(*major) else {
+                    return Err(Errno::Inval);
+                };
+                match dev.write {
+                    Some(write) => unsafe { write(true, addr, n) },
+                    None => Err(Errno::Inval),
+                }
+            }
+            FileKind::Inode(ip) => {
+                let max = ((MAXOPBLOCKS - 4) / 2) * BSIZE;
+                let mut i = 0 as c_int;
+
+                while i < n {
+                    let mut n1 = n - i;
+                    if n1 > max as c_int {
+                        n1 = max as c_int;
+                    }
+
+                    let _txn = Txn::begin();
+                    let mut ilock = ip.lock();
+                    let off = unsafe { (*f).off };
+                    let r =
+                        unsafe { ilock.write(true, addr.wrapping_add(i as u64), off, n1 as u32) }?;
+                    if r > 0 {
+                        unsafe {
+                            (*f).off = off + r;
                         }
                     }
+
+                    if r != n1 as u32 {
+                        break;
+                    }
+                    i += r as c_int;
                 }
 
-                if r != n1 as u32 {
-                    break;
+                if i == n {
+                    Ok(n)
+                } else {
+                    Err(Errno::Fault)
                 }
-                i += r as c_int;
             }
-
-            if i == n {
-                Ok(n)
-            } else {
-                Err(Errno::Fault)
-            }
+            FileKind::None => panic!("filewrite"),
         }
-        FileKind::None => panic!("filewrite"),
+    }
+}
+
+impl Drop for FileRef {
+    fn drop(&mut self) {
+        let f = self.f.as_ptr();
+        let guard = FTABLE.lock.lock();
+
+        let refs = unsafe { (*f).refs };
+        if refs < 1 {
+            panic!("fileclose");
+        }
+        unsafe { (*f).refs = refs - 1 };
+        if refs > 1 {
+            drop(guard);
+            return;
+        }
+
+        let kind = unsafe { ptr::replace(ptr::addr_of_mut!((*f).kind), FileKind::None) };
+        unsafe {
+            (*f).readable = false;
+            (*f).writable = false;
+            (*f).off = 0;
+        }
+        drop(guard);
+
+        if matches!(&kind, FileKind::Inode(_) | FileKind::Device { .. }) {
+            let _txn = Txn::begin();
+            drop(kind);
+        } else {
+            drop(kind);
+        }
     }
 }

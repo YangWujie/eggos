@@ -53,7 +53,7 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
 
 pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
     let p = unsafe { myproc() };
-    let sz = unsafe { (*p).sz };
+    let sz = p.sz();
 
     if addr >= sz || addr.checked_add(8).is_none_or(|end| end > sz) {
         return Err(Errno::Fault);
@@ -62,7 +62,7 @@ pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
     let mut value = 0u64;
     unsafe {
         copyin(
-            (*p).pagetable,
+            p.pagetable(),
             sz,
             &mut value as *mut u64 as *mut u8,
             addr,
@@ -74,15 +74,15 @@ pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
 
 pub(crate) unsafe fn fetchstr(addr: u64, buf: *mut u8, max: usize) -> KResult<()> {
     let p = unsafe { myproc() };
-    let sz = unsafe { (*p).sz };
+    let sz = p.sz();
 
-    unsafe { copyinstr((*p).pagetable, sz, buf, addr, max as u64)? };
+    unsafe { copyinstr(p.pagetable(), sz, buf, addr, max as u64)? };
     Ok(())
 }
 
 unsafe fn argraw(n: usize) -> u64 {
     let p = unsafe { myproc() };
-    let tf = unsafe { &*(*p).trapframe };
+    let tf = unsafe { &*p.trapframe() };
 
     match n {
         0 => tf.a0,
@@ -110,7 +110,7 @@ pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
 
 pub(crate) unsafe fn syscall() {
     let p = unsafe { myproc() };
-    let tf = unsafe { (*p).trapframe };
+    let tf = p.trapframe();
     let num = unsafe { (*tf).a7 } as c_int;
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
@@ -123,8 +123,8 @@ pub(crate) unsafe fn syscall() {
 
     kprintln!(
         "{} {}: unknown sys call {}",
-        unsafe { (*p).pid },
-        cstr_as_str(unsafe { &(*p).name }),
+        p.pid(),
+        cstr_as_str(p.name()),
         num
     );
     unsafe { (*tf).a0 = u64::MAX };

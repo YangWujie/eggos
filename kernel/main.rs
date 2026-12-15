@@ -15,7 +15,9 @@ use crate::proc::process::{cpuid, procinit, scheduler, userinit};
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) unsafe extern "C" fn main() -> ! {
-    if unsafe { cpuid() } == 0 {
+    let hart = unsafe { cpuid() };
+
+    if hart == 0 {
         unsafe {
             consoleinit();
         }

@@ -1,7 +1,9 @@
 // On-disk xv6 filesystem layout.
 //
-// This file is included by both the kernel VFS and the host `mkfs` tool, so
-// the on-disk structures and constants have a single definition.
+// Used by the kernel VFS and log, the userspace runtime, and the host `mkfs`
+// tool, so the on-disk structures and constants have a single definition.
+
+use core::ffi::c_int;
 
 pub const BSIZE: u32 = 1024;
 pub const FSSIZE: u32 = 2000;
@@ -76,3 +78,38 @@ pub const DINODE_SIZE: usize = core::mem::size_of::<Dinode>();
 pub const DIRENT_SIZE: usize = core::mem::size_of::<Dirent>();
 pub const IPB: u32 = (BSIZE as usize / DINODE_SIZE) as u32;
 pub const BPB: u32 = BSIZE * 8;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Logheader {
+    pub n: c_int,
+    pub block: [c_int; LOGBLOCKS as usize],
+}
+
+impl Logheader {
+    pub const fn empty() -> Self {
+        Self {
+            n: 0,
+            block: [0; LOGBLOCKS as usize],
+        }
+    }
+
+    /// Number of log entries if the on-disk count is within bounds.
+    pub fn checked_len(&self) -> Option<usize> {
+        if self.n < 0 || self.n > LOGBLOCKS as c_int {
+            None
+        } else {
+            Some(self.n as usize)
+        }
+    }
+
+    /// Validate the entry count and every referenced block number.
+    pub fn validate(&self, max_blocks: u32) -> bool {
+        let Some(count) = self.checked_len() else {
+            return false;
+        };
+        self.block[..count]
+            .iter()
+            .all(|&block| block >= 0 && (block as u32) < max_blocks)
+    }
+}
