@@ -243,7 +243,6 @@ pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
 ///
 /// The handle is only created by the buffer cache while the buffer's sleep
 /// lock is held, and is consumed by the VirtIO driver for one request.
-#[derive(Clone, Copy)]
 pub(crate) struct DmaBlock {
     b: *mut Buf,
 }
@@ -259,6 +258,19 @@ impl DmaBlock {
         unsafe { (*self.b).blockno as u64 * (BSIZE as u64 / 512) }
     }
 
+    #[inline]
+    pub(crate) fn into_wait(self) -> DmaWait {
+        DmaWait { b: self.b }
+    }
+}
+
+/// A copyable wait token for a buffer with an outstanding DMA request.
+#[derive(Clone, Copy)]
+pub(crate) struct DmaWait {
+    b: *mut Buf,
+}
+
+impl DmaWait {
     #[inline]
     pub(crate) fn chan(&self) -> *mut c_void {
         self.b.cast()

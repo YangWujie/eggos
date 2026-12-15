@@ -2,10 +2,10 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::ptr::{self, read_volatile, write_volatile};
+use core::ptr::{self, read_volatile, write_volatile, NonNull};
 
 use crate::arch::riscv::io_fence;
-use crate::fs::bio::DmaBlock;
+use crate::fs::bio::{DmaBlock, DmaWait};
 use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::mm::kalloc::kalloc;
 use crate::param::VIRTIO0;
@@ -96,45 +96,112 @@ struct DmaSlots {
     status: [UnsafeCell<u8>; NUM],
 }
 
-// SAFETY: slot ownership is serialized by `DISK` (a slot is written by the
-// driver only before notifying the device and read after completion), and
-// DMA-shared fields are accessed with volatile operations.
+// SAFETY: slot ownership is serialized by the VirtIO disk lock (a slot is
+// written by the driver only before notifying the device and read after
+// completion), and DMA-shared fields are accessed with volatile operations.
 unsafe impl Sync for DmaSlots {}
 
-static DMA_SLOTS: DmaSlots = DmaSlots {
-    ops: [const {
-        UnsafeCell::new(VirtioBlkReq {
-            kind: 0,
-            reserved: 0,
-            sector: 0,
-        })
-    }; NUM],
-    status: [const { UnsafeCell::new(0) }; NUM],
-};
-
-struct DiskState {
-    desc: *mut VirtqDesc,
-    avail: *mut VirtqAvail,
-    used: *mut VirtqUsed,
-    free: [bool; NUM],
-    used_idx: u16,
-    inflight: [Option<DmaBlock>; NUM],
-}
-
-// SAFETY: `DiskState` is only accessed while holding `DISK`; the virtqueue
-// pages and DMA handles are physical kernel addresses valid across harts.
-unsafe impl Send for DiskState {}
-
-impl DiskState {
+impl DmaSlots {
     const fn new() -> Self {
         Self {
-            desc: ptr::null_mut(),
-            avail: ptr::null_mut(),
-            used: ptr::null_mut(),
-            free: [false; NUM],
-            used_idx: 0,
-            inflight: [None; NUM],
+            ops: [const {
+                UnsafeCell::new(VirtioBlkReq {
+                    kind: 0,
+                    reserved: 0,
+                    sector: 0,
+                })
+            }; NUM],
+            status: [const { UnsafeCell::new(0) }; NUM],
         }
+    }
+
+    #[inline]
+    fn write_request(&self, slot: usize, kind: u32, sector: u64) {
+        unsafe {
+            write_volatile(
+                self.ops[slot].get(),
+                VirtioBlkReq {
+                    kind,
+                    reserved: 0,
+                    sector,
+                },
+            );
+        }
+    }
+
+    #[inline]
+    fn request_addr(&self, slot: usize) -> u64 {
+        self.ops[slot].get() as u64
+    }
+
+    #[inline]
+    fn clear_status(&self, slot: usize) {
+        unsafe { write_volatile(self.status[slot].get(), 0xff) };
+    }
+
+    #[inline]
+    fn status_addr(&self, slot: usize) -> u64 {
+        self.status[slot].get() as u64
+    }
+
+    #[inline]
+    fn read_status(&self, slot: usize) -> u8 {
+        unsafe { read_volatile(self.status[slot].get()) }
+    }
+}
+
+/// Owned virtqueue pages and descriptor-ring state.
+///
+/// All methods require exclusive access through the disk lock guard, which is
+/// enforced by keeping this type private to the driver and inside `DiskState`.
+struct Virtqueue {
+    desc: NonNull<VirtqDesc>,
+    avail: NonNull<VirtqAvail>,
+    used: NonNull<VirtqUsed>,
+    free: [bool; NUM],
+    used_idx: u16,
+}
+
+impl Virtqueue {
+    fn allocate() -> Self {
+        let Some(desc) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqDesc>()) else {
+            panic!("virtio disk kalloc");
+        };
+        let Some(avail) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqAvail>()) else {
+            panic!("virtio disk kalloc");
+        };
+        let Some(used) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqUsed>()) else {
+            panic!("virtio disk kalloc");
+        };
+
+        unsafe {
+            fill_raw(desc.as_ptr().cast::<u8>(), 0, 4096);
+            fill_raw(avail.as_ptr().cast::<u8>(), 0, 4096);
+            fill_raw(used.as_ptr().cast::<u8>(), 0, 4096);
+        }
+
+        Self {
+            desc,
+            avail,
+            used,
+            free: [true; NUM],
+            used_idx: 0,
+        }
+    }
+
+    #[inline]
+    fn desc_addr(&self) -> u64 {
+        self.desc.as_ptr() as u64
+    }
+
+    #[inline]
+    fn avail_addr(&self) -> u64 {
+        self.avail.as_ptr() as u64
+    }
+
+    #[inline]
+    fn used_addr(&self) -> u64 {
+        self.used.as_ptr() as u64
     }
 
     fn alloc_desc(&mut self) -> Option<usize> {
@@ -147,7 +214,21 @@ impl DiskState {
         None
     }
 
-    unsafe fn free_desc(&mut self, i: usize) {
+    fn write_desc(&mut self, i: usize, desc: VirtqDesc) {
+        if i >= NUM {
+            panic!("virtio desc index");
+        }
+        unsafe { write_volatile(self.desc.as_ptr().add(i), desc) };
+    }
+
+    fn read_desc(&self, i: usize) -> VirtqDesc {
+        if i >= NUM {
+            panic!("virtio desc index");
+        }
+        unsafe { read_volatile(self.desc.as_ptr().add(i)) }
+    }
+
+    fn free_desc(&mut self, i: usize) {
         if i >= NUM {
             panic!("free_desc 1");
         }
@@ -155,26 +236,23 @@ impl DiskState {
             panic!("free_desc 2");
         }
 
-        let desc = unsafe { self.desc.add(i) };
-        unsafe {
-            write_volatile(
-                desc,
-                VirtqDesc {
-                    addr: 0,
-                    len: 0,
-                    flags: 0,
-                    next: 0,
-                },
-            );
-            self.free[i] = true;
-            wakeup(free_chan());
-        }
+        self.write_desc(
+            i,
+            VirtqDesc {
+                addr: 0,
+                len: 0,
+                flags: 0,
+                next: 0,
+            },
+        );
+        self.free[i] = true;
+        unsafe { wakeup(free_chan()) };
     }
 
-    unsafe fn free_chain(&mut self, mut i: usize) {
+    fn free_chain(&mut self, mut i: usize) {
         loop {
-            let desc = unsafe { read_volatile(self.desc.add(i)) };
-            unsafe { self.free_desc(i) };
+            let desc = self.read_desc(i);
+            self.free_desc(i);
             if desc.flags & VRING_DESC_F_NEXT != 0 {
                 i = desc.next as usize;
             } else {
@@ -183,7 +261,7 @@ impl DiskState {
         }
     }
 
-    unsafe fn alloc3_desc(&mut self) -> Option<[usize; 3]> {
+    fn alloc3_desc(&mut self) -> Option<[usize; 3]> {
         let mut idx = [0usize; 3];
         let mut i = 0usize;
         while i < 3 {
@@ -191,7 +269,7 @@ impl DiskState {
                 Some(id) => idx[i] = id,
                 None => {
                     for &prev in &idx[..i] {
-                        unsafe { self.free_desc(prev) };
+                        self.free_desc(prev);
                     }
                     return None;
                 }
@@ -200,9 +278,77 @@ impl DiskState {
         }
         Some(idx)
     }
+
+    fn publish_avail(&mut self, head: u16) {
+        if head as usize >= NUM {
+            panic!("virtio avail head");
+        }
+        unsafe {
+            let avail = self.avail.as_ptr();
+            let avail_idx = read_volatile(ptr::addr_of!((*avail).idx));
+            let slot = (avail_idx as usize) % NUM;
+            write_volatile(
+                ptr::addr_of_mut!((*avail).ring).cast::<u16>().add(slot),
+                head,
+            );
+            io_fence();
+            write_volatile(ptr::addr_of_mut!((*avail).idx), avail_idx.wrapping_add(1));
+            io_fence();
+        }
+    }
+
+    fn next_used(&mut self) -> Option<VirtqUsedElem> {
+        unsafe {
+            let used = self.used.as_ptr();
+            if self.used_idx == read_volatile(ptr::addr_of!((*used).idx)) {
+                return None;
+            }
+            io_fence();
+            let slot = (self.used_idx as usize) % NUM;
+            let elem = read_volatile(
+                ptr::addr_of!((*used).ring)
+                    .cast::<VirtqUsedElem>()
+                    .add(slot),
+            );
+            self.used_idx = self.used_idx.wrapping_add(1);
+            Some(elem)
+        }
+    }
 }
 
-static DISK: SpinLock<DiskState> = SpinLock::new_with(b"virtio_disk\0", DiskState::new());
+struct DiskState {
+    queue: Option<Virtqueue>,
+    inflight: [Option<DmaWait>; NUM],
+}
+
+// SAFETY: `DiskState` is only accessed while holding the VirtIO disk lock;
+// the virtqueue pages and DMA wait tokens refer to kernel physical addresses
+// valid across harts.
+unsafe impl Send for DiskState {}
+
+impl DiskState {
+    const fn new() -> Self {
+        Self {
+            queue: None,
+            inflight: [None; NUM],
+        }
+    }
+
+    fn queue_mut(&mut self) -> &mut Virtqueue {
+        self.queue.as_mut().expect("virtio disk queue")
+    }
+}
+
+struct VirtioDisk {
+    dma: DmaSlots,
+    state: SpinLock<DiskState>,
+}
+
+static VIRTIO_DISK: VirtioDisk = VirtioDisk {
+    dma: DmaSlots::new(),
+    state: SpinLock::new_with(b"virtio_disk\0", DiskState::new()),
+};
+
 static FREE_CHAN: u8 = 0;
 
 #[inline]
@@ -210,36 +356,41 @@ fn free_chan() -> *mut c_void {
     ptr::addr_of!(FREE_CHAN) as *mut c_void
 }
 
-#[inline]
-unsafe fn read_reg(reg: usize) -> u32 {
-    unsafe { read_volatile((VIRTIO0 + reg) as *const u32) }
-}
+/// MMIO register access confined to this driver.
+struct Mmio;
 
-#[inline]
-unsafe fn write_reg(reg: usize, value: u32) {
-    unsafe { write_volatile((VIRTIO0 + reg) as *mut u32, value) };
+impl Mmio {
+    #[inline]
+    fn read(reg: usize) -> u32 {
+        unsafe { read_volatile((VIRTIO0 + reg) as *const u32) }
+    }
+
+    #[inline]
+    fn write(reg: usize, value: u32) {
+        unsafe { write_volatile((VIRTIO0 + reg) as *mut u32, value) };
+    }
 }
 
 pub(crate) unsafe fn virtio_disk_init() {
-    let mut disk = DISK.lock();
+    let mut disk = VIRTIO_DISK.state.lock();
     let mut status = 0u32;
 
-    if unsafe { read_reg(VIRTIO_MMIO_MAGIC_VALUE) } != 0x7472_6976
-        || unsafe { read_reg(VIRTIO_MMIO_VERSION) } != 2
-        || unsafe { read_reg(VIRTIO_MMIO_DEVICE_ID) } != 2
-        || unsafe { read_reg(VIRTIO_MMIO_VENDOR_ID) } != 0x554d_4551
+    if Mmio::read(VIRTIO_MMIO_MAGIC_VALUE) != 0x7472_6976
+        || Mmio::read(VIRTIO_MMIO_VERSION) != 2
+        || Mmio::read(VIRTIO_MMIO_DEVICE_ID) != 2
+        || Mmio::read(VIRTIO_MMIO_VENDOR_ID) != 0x554d_4551
     {
         panic!("could not find virtio disk");
     }
 
-    unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
+    Mmio::write(VIRTIO_MMIO_STATUS, status);
 
     status |= VIRTIO_CONFIG_S_ACKNOWLEDGE;
-    unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
+    Mmio::write(VIRTIO_MMIO_STATUS, status);
     status |= VIRTIO_CONFIG_S_DRIVER;
-    unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
+    Mmio::write(VIRTIO_MMIO_STATUS, status);
 
-    let mut features = unsafe { read_reg(VIRTIO_MMIO_DEVICE_FEATURES) } as u64;
+    let mut features = Mmio::read(VIRTIO_MMIO_DEVICE_FEATURES) as u64;
     features &= !(1 << 5);
     features &= !(1 << 7);
     features &= !(1 << 9);
@@ -248,22 +399,22 @@ pub(crate) unsafe fn virtio_disk_init() {
     features &= !(1 << 27);
     features &= !(1 << 28);
     features &= !(1 << 29);
-    unsafe { write_reg(VIRTIO_MMIO_DRIVER_FEATURES, features as u32) };
+    Mmio::write(VIRTIO_MMIO_DRIVER_FEATURES, features as u32);
 
     status |= VIRTIO_CONFIG_S_FEATURES_OK;
-    unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
+    Mmio::write(VIRTIO_MMIO_STATUS, status);
 
-    status = unsafe { read_reg(VIRTIO_MMIO_STATUS) };
+    status = Mmio::read(VIRTIO_MMIO_STATUS);
     if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 {
         panic!("virtio disk FEATURES_OK unset");
     }
 
-    unsafe { write_reg(VIRTIO_MMIO_QUEUE_SEL, 0) };
-    if unsafe { read_reg(VIRTIO_MMIO_QUEUE_READY) } != 0 {
+    Mmio::write(VIRTIO_MMIO_QUEUE_SEL, 0);
+    if Mmio::read(VIRTIO_MMIO_QUEUE_READY) != 0 {
         panic!("virtio disk should not be ready");
     }
 
-    let max = unsafe { read_reg(VIRTIO_MMIO_QUEUE_NUM_MAX) };
+    let max = Mmio::read(VIRTIO_MMIO_QUEUE_NUM_MAX);
     if max == 0 {
         panic!("virtio disk has no queue 0");
     }
@@ -271,158 +422,115 @@ pub(crate) unsafe fn virtio_disk_init() {
         panic!("virtio disk max queue too short");
     }
 
-    let Some(desc) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqDesc>()) else {
-        panic!("virtio disk kalloc");
-    };
-    let Some(avail) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqAvail>()) else {
-        panic!("virtio disk kalloc");
-    };
-    let Some(used) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqUsed>()) else {
-        panic!("virtio disk kalloc");
-    };
-    let desc = desc.as_ptr();
-    let avail = avail.as_ptr();
-    let used = used.as_ptr();
-    unsafe {
-        fill_raw(desc.cast::<u8>(), 0, 4096);
-        fill_raw(avail.cast::<u8>(), 0, 4096);
-        fill_raw(used.cast::<u8>(), 0, 4096);
-    }
-    disk.desc = desc;
-    disk.avail = avail;
-    disk.used = used;
+    let queue = Virtqueue::allocate();
+    let desc_addr = queue.desc_addr();
+    let avail_addr = queue.avail_addr();
+    let used_addr = queue.used_addr();
 
-    unsafe { write_reg(VIRTIO_MMIO_QUEUE_NUM, NUM as u32) };
-    unsafe {
-        write_reg(VIRTIO_MMIO_QUEUE_DESC_LOW, desc as u64 as u32);
-        write_reg(VIRTIO_MMIO_QUEUE_DESC_HIGH, (desc as u64 >> 32) as u32);
-        write_reg(VIRTIO_MMIO_DRIVER_DESC_LOW, avail as u64 as u32);
-        write_reg(VIRTIO_MMIO_DRIVER_DESC_HIGH, (avail as u64 >> 32) as u32);
-        write_reg(VIRTIO_MMIO_DEVICE_DESC_LOW, used as u64 as u32);
-        write_reg(VIRTIO_MMIO_DEVICE_DESC_HIGH, (used as u64 >> 32) as u32);
-        write_reg(VIRTIO_MMIO_QUEUE_READY, 1);
-    }
+    Mmio::write(VIRTIO_MMIO_QUEUE_NUM, NUM as u32);
+    Mmio::write(VIRTIO_MMIO_QUEUE_DESC_LOW, desc_addr as u32);
+    Mmio::write(VIRTIO_MMIO_QUEUE_DESC_HIGH, (desc_addr >> 32) as u32);
+    Mmio::write(VIRTIO_MMIO_DRIVER_DESC_LOW, avail_addr as u32);
+    Mmio::write(VIRTIO_MMIO_DRIVER_DESC_HIGH, (avail_addr >> 32) as u32);
+    Mmio::write(VIRTIO_MMIO_DEVICE_DESC_LOW, used_addr as u32);
+    Mmio::write(VIRTIO_MMIO_DEVICE_DESC_HIGH, (used_addr >> 32) as u32);
+    Mmio::write(VIRTIO_MMIO_QUEUE_READY, 1);
 
-    disk.free = [true; NUM];
+    disk.queue = Some(queue);
 
     status |= VIRTIO_CONFIG_S_DRIVER_OK;
-    unsafe { write_reg(VIRTIO_MMIO_STATUS, status) };
+    Mmio::write(VIRTIO_MMIO_STATUS, status);
 }
 
 pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     let sector = b.sector();
-    let mut disk = DISK.lock();
+    let data_addr = b.data_addr();
+    let wait = b.into_wait();
+    let mut disk = VIRTIO_DISK.state.lock();
 
     let [i0, i1, i2] = loop {
-        if let Some(idx) = unsafe { disk.alloc3_desc() } {
+        if let Some(idx) = disk.queue_mut().alloc3_desc() {
             break idx;
         }
         disk = disk.sleep(free_chan());
     };
 
-    let req_ptr = DMA_SLOTS.ops[i0].get();
-    let status_ptr = DMA_SLOTS.status[i0].get();
+    let request_kind = if write {
+        VIRTIO_BLK_T_OUT
+    } else {
+        VIRTIO_BLK_T_IN
+    };
+    VIRTIO_DISK.dma.write_request(i0, request_kind, sector);
+    let req_addr = VIRTIO_DISK.dma.request_addr(i0);
+    let status_addr = VIRTIO_DISK.dma.status_addr(i0);
+    VIRTIO_DISK.dma.clear_status(i0);
 
-    unsafe {
-        write_volatile(
-            req_ptr,
-            VirtioBlkReq {
-                kind: if write {
-                    VIRTIO_BLK_T_OUT
-                } else {
-                    VIRTIO_BLK_T_IN
-                },
-                reserved: 0,
-                sector,
-            },
-        );
-
-        write_volatile(
-            disk.desc.add(i0),
+    {
+        let queue = disk.queue_mut();
+        queue.write_desc(
+            i0,
             VirtqDesc {
-                addr: req_ptr as u64,
+                addr: req_addr,
                 len: core::mem::size_of::<VirtioBlkReq>() as u32,
                 flags: VRING_DESC_F_NEXT,
                 next: i1 as u16,
             },
         );
-
-        write_volatile(
-            disk.desc.add(i1),
+        queue.write_desc(
+            i1,
             VirtqDesc {
-                addr: b.data_addr(),
+                addr: data_addr,
                 len: BSIZE as u32,
                 flags: if write { 0 } else { VRING_DESC_F_WRITE } | VRING_DESC_F_NEXT,
                 next: i2 as u16,
             },
         );
-
-        write_volatile(status_ptr, 0xff);
-        write_volatile(
-            disk.desc.add(i2),
+        queue.write_desc(
+            i2,
             VirtqDesc {
-                addr: status_ptr as u64,
+                addr: status_addr,
                 len: 1,
                 flags: VRING_DESC_F_WRITE,
                 next: 0,
             },
         );
-
-        b.mark_disk(true);
-        disk.inflight[i0] = Some(b);
-
-        let avail = disk.avail;
-        let avail_idx = read_volatile(ptr::addr_of!((*avail).idx));
-        let slot = (avail_idx as usize) % NUM;
-        write_volatile(
-            ptr::addr_of_mut!((*avail).ring).cast::<u16>().add(slot),
-            i0 as u16,
-        );
-        io_fence();
-        write_volatile(ptr::addr_of_mut!((*avail).idx), avail_idx.wrapping_add(1));
-        io_fence();
-        write_reg(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
-
-        while b.disk_pending() {
-            disk = disk.sleep(b.chan());
-        }
-
-        disk.inflight[i0] = None;
-        disk.free_chain(i0);
     }
+
+    wait.mark_disk(true);
+    disk.inflight[i0] = Some(wait);
+
+    disk.queue_mut().publish_avail(i0 as u16);
+    Mmio::write(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+
+    while wait.disk_pending() {
+        disk = disk.sleep(wait.chan());
+    }
+
+    disk.inflight[i0] = None;
+    disk.queue_mut().free_chain(i0);
 }
 
 pub(crate) unsafe fn virtio_disk_intr() {
-    let mut disk = DISK.lock();
+    let mut disk = VIRTIO_DISK.state.lock();
 
-    unsafe {
-        let status = read_reg(VIRTIO_MMIO_INTERRUPT_STATUS);
-        write_reg(VIRTIO_MMIO_INTERRUPT_ACK, status & 0x3);
-        io_fence();
+    let status = Mmio::read(VIRTIO_MMIO_INTERRUPT_STATUS);
+    Mmio::write(VIRTIO_MMIO_INTERRUPT_ACK, status & 0x3);
+    unsafe { io_fence() };
 
-        let used = disk.used;
-        while disk.used_idx != read_volatile(ptr::addr_of!((*used).idx)) {
-            io_fence();
-            let slot = (disk.used_idx as usize) % NUM;
-            let elem = read_volatile(
-                ptr::addr_of!((*used).ring)
-                    .cast::<VirtqUsedElem>()
-                    .add(slot),
-            );
-            let id = elem.id as usize;
-            let status_byte = read_volatile(DMA_SLOTS.status[id].get());
-
-            if status_byte != 0 {
-                panic!("virtio_disk_intr status");
-            }
-
-            let Some(b) = disk.inflight[id] else {
-                panic!("virtio_disk_intr inflight");
-            };
-            b.mark_disk(false);
-            wakeup(b.chan());
-
-            disk.used_idx = disk.used_idx.wrapping_add(1);
+    while let Some(elem) = disk.queue_mut().next_used() {
+        let id = elem.id as usize;
+        if id >= NUM {
+            panic!("virtio_disk_intr id");
         }
+        let status_byte = VIRTIO_DISK.dma.read_status(id);
+        if status_byte != 0 {
+            panic!("virtio_disk_intr status");
+        }
+
+        let Some(wait) = disk.inflight[id] else {
+            panic!("virtio_disk_intr inflight");
+        };
+        wait.mark_disk(false);
+        unsafe { wakeup(wait.chan()) };
     }
 }
