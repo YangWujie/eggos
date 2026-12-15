@@ -4,10 +4,12 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::marker::PhantomData;
-use core::ptr;
+use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
-use crate::arch::riscv::{intr_get, intr_off, intr_on, r_tp, PGSIZE, PTE_R, PTE_W, PTE_X};
+use crate::arch::riscv::{
+    intr_get, intr_off, intr_on, r_tp, rc_sstatus, PGSIZE, PTE_R, PTE_W, PTE_X, SSTATUS_SIE,
+};
 use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{FileKind, FileRef};
@@ -20,7 +22,7 @@ use crate::mm::vm::PageTable;
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::load;
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
-use crate::sync::spinlock::{pop_off, push_off, SpinLock};
+use crate::sync::spinlock::SpinLock;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcState {
@@ -175,25 +177,17 @@ impl Proc {
 /// fields remain behind `ProcGuard`.
 #[derive(Clone, Copy)]
 pub(crate) struct CurrentProc {
-    p: *mut Proc,
+    p: Option<NonNull<Proc>>,
 }
 
 impl CurrentProc {
     fn ptr(&self) -> *mut Proc {
-        if self.p.is_null() {
-            panic!("myproc: no current process");
-        }
-        self.p
+        self.p.expect("myproc: no current process").as_ptr()
     }
 
     #[inline]
     pub(crate) fn is_null(&self) -> bool {
-        self.p.is_null()
-    }
-
-    #[inline]
-    pub(crate) fn as_ptr(&self) -> *mut Proc {
-        self.ptr()
+        self.p.is_none()
     }
 
     #[inline]
@@ -259,22 +253,22 @@ impl CurrentProc {
     }
 
     pub(crate) fn killed(&self) -> bool {
-        let guard = ProcGuard::lock(self.ptr());
+        let guard = ProcGuard::lock(self.p.expect("myproc: no current process"));
         guard.killed()
     }
 
     pub(crate) fn set_killed(&self) {
-        let mut guard = ProcGuard::lock(self.ptr());
+        let mut guard = ProcGuard::lock(self.p.expect("myproc: no current process"));
         guard.set_killed(true);
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Cpu {
+struct Cpu {
     proc: *mut Proc,
     context: Context,
-    pub(crate) noff: c_int,
-    pub(crate) intena: bool,
+    noff: c_int,
+    intena: bool,
 }
 
 impl Cpu {
@@ -284,6 +278,47 @@ impl Cpu {
             context: Context::new(),
             noff: 0,
             intena: false,
+        }
+    }
+
+    #[inline]
+    fn noff(&self) -> c_int {
+        self.noff
+    }
+
+    #[inline]
+    fn intena(&self) -> bool {
+        self.intena
+    }
+
+    #[inline]
+    fn set_intena(&mut self, intena: bool) {
+        self.intena = intena;
+    }
+
+    /// Disable interrupts, tracking nested calls on this hart.
+    #[inline]
+    fn push_off(&mut self) {
+        let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
+        if self.noff == 0 {
+            self.intena = old;
+        }
+        self.noff += 1;
+    }
+
+    /// Re-enable interrupts when the outermost nested disable is undone.
+    #[inline]
+    fn pop_off(&mut self) {
+        if unsafe { intr_get() } {
+            panic!("pop_off - interruptible");
+        }
+        if self.noff < 1 {
+            panic!("pop_off");
+        }
+
+        self.noff -= 1;
+        if self.noff == 0 && self.intena {
+            unsafe { intr_on() };
         }
     }
 }
@@ -303,8 +338,10 @@ struct ProcTable([UnsafeCell<Proc>; NPROC]);
 unsafe impl Sync for ProcTable {}
 
 impl ProcTable {
-    fn iter(&self) -> impl Iterator<Item = *mut Proc> + '_ {
-        self.0.iter().map(|slot| slot.get())
+    fn iter(&self) -> impl Iterator<Item = NonNull<Proc>> + '_ {
+        self.0
+            .iter()
+            .map(|slot| NonNull::new(slot.get()).expect("proc slot"))
     }
 }
 
@@ -316,11 +353,11 @@ struct CpuTable([UnsafeCell<Cpu>; NCPU]);
 unsafe impl Sync for CpuTable {}
 
 impl CpuTable {
-    fn get(&self, id: usize) -> *mut Cpu {
+    fn get(&self, id: usize) -> NonNull<Cpu> {
         if id >= NCPU {
             panic!("cpuid out of range");
         }
-        self.0[id].get()
+        NonNull::new(self.0[id].get()).expect("cpu slot")
     }
 }
 
@@ -348,27 +385,21 @@ fn proc_lock_ptr(p: *mut Proc) -> *mut SpinLock {
 /// The lock can be explicitly disarmed across a context switch; the receiving
 /// context then reconstructs the guard with `assume_locked`.
 struct ProcGuard {
-    p: *mut Proc,
+    p: NonNull<Proc>,
     _not_send: PhantomData<*mut ()>,
 }
 
 impl ProcGuard {
-    fn lock(p: *mut Proc) -> Self {
-        if p.is_null() {
-            panic!("ProcGuard::lock: null proc");
-        }
-        unsafe { (*proc_lock_ptr(p)).acquire_raw() };
+    fn lock(p: NonNull<Proc>) -> Self {
+        unsafe { (*proc_lock_ptr(p.as_ptr())).acquire_raw() };
         Self {
             p,
             _not_send: PhantomData,
         }
     }
 
-    unsafe fn assume_locked(p: *mut Proc) -> Self {
-        if p.is_null() {
-            panic!("ProcGuard::assume_locked: null proc");
-        }
-        if !unsafe { (*proc_lock_ptr(p)).is_holding() } {
+    unsafe fn assume_locked(p: NonNull<Proc>) -> Self {
+        if !unsafe { (*proc_lock_ptr(p.as_ptr())).is_holding() } {
             panic!("ProcGuard::assume_locked: lock not held");
         }
         Self {
@@ -379,81 +410,86 @@ impl ProcGuard {
 
     /// Give up the guard without unlocking for the handoff across `swtch`.
     fn disarm(self) {
-        if !unsafe { (*proc_lock_ptr(self.p)).is_holding() } {
+        if !unsafe { (*proc_lock_ptr(self.p.as_ptr())).is_holding() } {
             panic!("ProcGuard::disarm: lock not held");
         }
         core::mem::forget(self);
     }
 
     #[inline]
+    fn raw(&self) -> *mut Proc {
+        self.p.as_ptr()
+    }
+
+    #[inline]
     fn ptr(&self) -> *mut Proc {
-        self.p
+        self.p.as_ptr()
     }
 
     #[inline]
     fn state(&self) -> ProcState {
-        unsafe { (*self.p).state }
+        unsafe { (*self.raw()).state }
     }
 
     #[inline]
     fn set_state(&mut self, state: ProcState) {
-        unsafe { (*self.p).state = state };
+        unsafe { (*self.raw()).state = state };
     }
 
     #[inline]
     fn chan(&self) -> *mut c_void {
-        unsafe { (*self.p).chan }
+        unsafe { (*self.raw()).chan }
     }
 
     #[inline]
     fn set_chan(&mut self, chan: *mut c_void) {
-        unsafe { (*self.p).chan = chan };
+        unsafe { (*self.raw()).chan = chan };
     }
 
     #[inline]
     fn killed(&self) -> bool {
-        unsafe { (*self.p).killed }
+        unsafe { (*self.raw()).killed }
     }
 
     #[inline]
     fn set_killed(&mut self, killed: bool) {
-        unsafe { (*self.p).killed = killed };
+        unsafe { (*self.raw()).killed = killed };
     }
 
     #[inline]
     fn xstate(&self) -> c_int {
-        unsafe { (*self.p).xstate }
+        unsafe { (*self.raw()).xstate }
     }
 
     #[inline]
     fn set_xstate(&mut self, xstate: c_int) {
-        unsafe { (*self.p).xstate = xstate };
+        unsafe { (*self.raw()).xstate = xstate };
     }
 
     #[inline]
     fn pid(&self) -> c_int {
-        unsafe { (*self.p).pid }
+        unsafe { (*self.raw()).pid }
     }
 
     #[inline]
     fn set_pid(&mut self, pid: c_int) {
-        unsafe { (*self.p).pid = pid };
+        unsafe { (*self.raw()).pid = pid };
     }
 
     #[inline]
     fn parent(&self) -> *mut Proc {
-        unsafe { (*self.p).parent }
+        unsafe { (*self.raw()).parent }
     }
 
     #[inline]
     fn set_parent(&mut self, parent: *mut Proc) {
-        unsafe { (*self.p).parent = parent };
+        unsafe { (*self.raw()).parent = parent };
     }
 }
 
 impl Drop for ProcGuard {
     fn drop(&mut self) {
-        unsafe { (*proc_lock_ptr(self.p)).release_raw() };
+        unsafe { (*proc_lock_ptr(self.p.as_ptr())).release_raw() };
     }
 }
 
@@ -472,6 +508,7 @@ pub(crate) unsafe fn proc_mapstacks(kpgtbl: PageTable) {
 
 pub(crate) unsafe fn procinit() {
     for (i, p) in PROCS.iter().enumerate() {
+        let p = p.as_ptr();
         unsafe {
             (*p).state = ProcState::Unused;
             (*p).kstack = kstack(i);
@@ -483,21 +520,31 @@ pub(crate) unsafe fn cpuid() -> c_int {
     unsafe { r_tp() as c_int }
 }
 
-pub(crate) unsafe fn mycpu() -> *mut Cpu {
+unsafe fn mycpu() -> NonNull<Cpu> {
     let id = unsafe { cpuid() } as usize;
     CPUS.get(id)
 }
 
+pub(crate) unsafe fn push_off() {
+    let cpu = unsafe { &mut *mycpu().as_ptr() };
+    cpu.push_off();
+}
+
+pub(crate) unsafe fn pop_off() {
+    let cpu = unsafe { &mut *mycpu().as_ptr() };
+    cpu.pop_off();
+}
+
 unsafe fn myproc_ptr() -> *mut Proc {
     unsafe { push_off() };
-    let p = unsafe { (*mycpu()).proc };
+    let p = unsafe { (*mycpu().as_ptr()).proc };
     unsafe { pop_off() };
     p
 }
 
 pub(crate) unsafe fn myproc() -> CurrentProc {
     CurrentProc {
-        p: unsafe { myproc_ptr() },
+        p: NonNull::new(unsafe { myproc_ptr() }),
     }
 }
 
@@ -548,7 +595,8 @@ fn allocpid() -> c_int {
 
 unsafe fn allocproc() -> Option<ProcGuard> {
     for p in PROCS.iter() {
-        let mut guard = ProcGuard::lock(p);
+        let p = p.as_ptr();
+        let mut guard = ProcGuard::lock(NonNull::new(p).expect("proc slot"));
         if guard.state() != ProcState::Unused {
             continue;
         }
@@ -563,7 +611,7 @@ unsafe fn allocproc() -> Option<ProcGuard> {
         let tf = tf.as_ptr();
         unsafe { (*p).trapframe = tf };
 
-        let Some(pt) = (unsafe { proc_pagetable(p) }) else {
+        let Some(pt) = (unsafe { proc_pagetable(tf) }) else {
             unsafe { freeproc(&mut guard) };
             return None;
         };
@@ -603,7 +651,7 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
     guard.set_state(ProcState::Unused);
 }
 
-pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<PageTable> {
+pub(crate) unsafe fn proc_pagetable(trapframe: *mut Trapframe) -> Option<PageTable> {
     let pagetable = unsafe { PageTable::create() }?;
 
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
@@ -624,7 +672,7 @@ pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<PageTable> {
     if unsafe {
         pagetable.map(
             TRAPFRAME,
-            (*p).trapframe as u64,
+            trapframe as u64,
             PGSIZE,
             ((1u64 << 1) | (1u64 << 2)) as c_int,
         )
@@ -722,7 +770,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
 
     {
         let _wait = WAIT_LOCK.lock();
-        let mut guard = ProcGuard::lock(np);
+        let mut guard = ProcGuard::lock(NonNull::new(np).expect("child proc"));
         guard.set_parent(p);
         guard.set_state(ProcState::Runnable);
     }
@@ -762,16 +810,17 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
         drop(cwd);
     }
 
+    let p_slot = NonNull::new(p).expect("current proc");
     let wait_guard = WAIT_LOCK.lock();
     unsafe { reparent(p) };
     let parent = {
-        let guard = ProcGuard::lock(p);
+        let guard = ProcGuard::lock(p_slot);
         guard.parent()
     };
     unsafe { wakeup(parent.cast::<c_void>()) };
 
     let pguard = {
-        let mut guard = ProcGuard::lock(p);
+        let mut guard = ProcGuard::lock(p_slot);
         guard.set_xstate(status);
         guard.set_state(ProcState::Zombie);
         guard
@@ -833,7 +882,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
 }
 
 pub(crate) unsafe fn scheduler() -> ! {
-    let c = unsafe { mycpu() };
+    let c = unsafe { mycpu().as_ptr() };
     unsafe { (*c).proc = ptr::null_mut() };
 
     loop {
@@ -845,20 +894,24 @@ pub(crate) unsafe fn scheduler() -> ! {
         let mut found = false;
 
         for p in PROCS.iter() {
+            let p_ptr = p.as_ptr();
             let mut guard = ProcGuard::lock(p);
             if guard.state() != ProcState::Runnable {
                 continue;
             }
 
             guard.set_state(ProcState::Running);
-            unsafe { (*c).proc = p };
+            unsafe { (*c).proc = p_ptr };
             guard.disarm();
             unsafe {
-                swtch(ptr::addr_of_mut!((*c).context), ptr::addr_of!((*p).context));
+                swtch(
+                    ptr::addr_of_mut!((*c).context),
+                    ptr::addr_of!((*p_ptr).context),
+                );
             }
             let guard = unsafe { ProcGuard::assume_locked(p) };
             unsafe {
-                (*c).intena = false;
+                (*c).set_intena(false);
                 (*c).proc = ptr::null_mut();
             }
             drop(guard);
@@ -873,12 +926,13 @@ pub(crate) unsafe fn scheduler() -> ! {
 
 unsafe fn sched(guard: ProcGuard) -> ProcGuard {
     let p = guard.ptr();
-    let c = unsafe { mycpu() };
+    let p_slot = NonNull::new(p).expect("scheduled proc");
+    let c = unsafe { mycpu().as_ptr() };
 
     if !unsafe { (*proc_lock_ptr(p)).is_holding() } {
         panic!("sched p->lock");
     }
-    if unsafe { (*c).noff } != 1 {
+    if unsafe { (*c).noff() } != 1 {
         panic!("sched locks");
     }
     if guard.state() == ProcState::Running {
@@ -888,20 +942,20 @@ unsafe fn sched(guard: ProcGuard) -> ProcGuard {
         panic!("sched interruptible");
     }
 
-    let intena = unsafe { (*c).intena };
+    let intena = unsafe { (*c).intena() };
     guard.disarm();
     unsafe {
         swtch(ptr::addr_of_mut!((*p).context), ptr::addr_of!((*c).context));
-        let guard = ProcGuard::assume_locked(p);
+        let guard = ProcGuard::assume_locked(p_slot);
         // A process can resume on a different hart after a context switch.
-        (*mycpu()).intena = intena;
+        (*mycpu().as_ptr()).set_intena(intena);
         guard
     }
 }
 
 pub(crate) unsafe fn yield_now() {
     let p = unsafe { myproc_ptr() };
-    let mut guard = ProcGuard::lock(p);
+    let mut guard = ProcGuard::lock(NonNull::new(p).expect("current proc"));
     guard.set_state(ProcState::Runnable);
     let guard = unsafe { sched(guard) };
     drop(guard);
@@ -912,7 +966,7 @@ pub(crate) unsafe fn forkret() {
 
     // The scheduler transferred ownership of p->lock across swtch.
     {
-        let guard = unsafe { ProcGuard::assume_locked(p) };
+        let guard = unsafe { ProcGuard::assume_locked(NonNull::new(p).expect("forkret proc")) };
         drop(guard);
     }
 
@@ -941,7 +995,7 @@ pub(crate) unsafe fn forkret() {
 
 pub(crate) unsafe fn sleep_prepare(chan: *mut c_void) {
     let p = unsafe { myproc_ptr() };
-    let mut guard = ProcGuard::lock(p);
+    let mut guard = ProcGuard::lock(NonNull::new(p).expect("current proc"));
     if chan.is_null() {
         panic!("sleep_prepare: zero chan");
     }
@@ -950,7 +1004,7 @@ pub(crate) unsafe fn sleep_prepare(chan: *mut c_void) {
 
 pub(crate) unsafe fn sleep() {
     let p = unsafe { myproc_ptr() };
-    let mut guard = ProcGuard::lock(p);
+    let mut guard = ProcGuard::lock(NonNull::new(p).expect("current proc"));
     if guard.chan().is_null() {
         return;
     }
@@ -991,7 +1045,7 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
 }
 
 unsafe fn killed(p: *mut Proc) -> bool {
-    let guard = ProcGuard::lock(p);
+    let guard = ProcGuard::lock(NonNull::new(p).expect("proc"));
     guard.killed()
 }
 
@@ -1031,6 +1085,7 @@ pub(crate) unsafe fn procdump() {
     kprintln!();
 
     for p in PROCS.iter() {
+        let p = p.as_ptr();
         let state = unsafe { (*p).state };
         if state == ProcState::Unused {
             continue;

@@ -3,11 +3,9 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::marker::PhantomData;
-use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use crate::arch::riscv::{intr_get, intr_on, rc_sstatus, SSTATUS_SIE};
-use crate::proc::process::{mycpu, sleep, sleep_prepare, Cpu};
+use crate::proc::process::{cpuid, pop_off, push_off, sleep, sleep_prepare};
 
 /// A spin lock, optionally protecting a value.
 ///
@@ -17,7 +15,7 @@ pub struct SpinLock<T = ()> {
     locked: AtomicU32,
     #[allow(dead_code)]
     name: &'static [u8],
-    cpu: AtomicPtr<Cpu>,
+    owner: AtomicUsize,
     data: UnsafeCell<T>,
 }
 
@@ -38,7 +36,7 @@ impl<T> SpinLock<T> {
         Self {
             locked: AtomicU32::new(0),
             name,
-            cpu: AtomicPtr::new(ptr::null_mut()),
+            owner: AtomicUsize::new(0),
             data: UnsafeCell::new(data),
         }
     }
@@ -65,7 +63,8 @@ impl<T> SpinLock<T> {
             core::hint::spin_loop();
         }
 
-        self.cpu.store(unsafe { mycpu() }, Ordering::Relaxed);
+        self.owner
+            .store(unsafe { cpuid() } as usize + 1, Ordering::Relaxed);
     }
 
     /// Release a lock previously acquired with `acquire_raw`.
@@ -74,7 +73,7 @@ impl<T> SpinLock<T> {
             panic!("release");
         }
 
-        self.cpu.store(ptr::null_mut(), Ordering::Relaxed);
+        self.owner.store(0, Ordering::Relaxed);
         self.locked.store(0, Ordering::Release);
 
         unsafe { pop_off() };
@@ -83,7 +82,7 @@ impl<T> SpinLock<T> {
     /// Check whether this CPU is holding the lock. Interrupts must be off.
     pub(crate) unsafe fn is_holding(&self) -> bool {
         self.locked.load(Ordering::Relaxed) != 0
-            && self.cpu.load(Ordering::Relaxed) == unsafe { mycpu() }
+            && self.owner.load(Ordering::Relaxed) == unsafe { cpuid() } as usize + 1
     }
 }
 
@@ -122,33 +121,5 @@ impl<T> core::ops::DerefMut for SpinGuard<'_, T> {
 impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
         unsafe { self.lock.release_raw() };
-    }
-}
-
-/// Disable interrupts, tracking nested calls.
-pub(crate) unsafe fn push_off() {
-    let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
-    let cpu = unsafe { &mut *mycpu() };
-
-    if cpu.noff == 0 {
-        cpu.intena = old;
-    }
-    cpu.noff += 1;
-}
-
-/// Re-enable interrupts when the outermost `push_off` is undone.
-pub(crate) unsafe fn pop_off() {
-    let cpu = unsafe { &mut *mycpu() };
-
-    if unsafe { intr_get() } {
-        panic!("pop_off - interruptible");
-    }
-    if cpu.noff < 1 {
-        panic!("pop_off");
-    }
-
-    cpu.noff -= 1;
-    if cpu.noff == 0 && cpu.intena {
-        unsafe { intr_on() };
     }
 }

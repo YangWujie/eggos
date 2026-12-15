@@ -77,7 +77,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
                 break 'body -1;
             }
 
-            let pt = match unsafe { proc_pagetable(p.as_ptr()) } {
+            let pt = match unsafe { proc_pagetable(p.trapframe()) } {
                 Some(pt) => pt,
                 None => break 'body -1,
             };

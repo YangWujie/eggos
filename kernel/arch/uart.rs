@@ -6,8 +6,8 @@ use core::ptr::{read_volatile, write_volatile};
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
-use crate::proc::process::wakeup;
-use crate::sync::spinlock::{pop_off, push_off, SpinLock};
+use crate::proc::process::{pop_off, push_off, wakeup};
+use crate::sync::spinlock::SpinLock;
 
 const RHR: usize = 0; // receive holding register
 const THR: usize = 0; // transmit holding register
