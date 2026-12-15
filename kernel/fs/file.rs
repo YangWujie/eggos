@@ -10,7 +10,6 @@ use crate::fs::log::Txn;
 use crate::fs::pipe::PipeEnd;
 use crate::fs::vfs::InodeRef;
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
-use crate::mm::vm::copyout;
 use crate::param::{NDEV, NFILE};
 use crate::proc::process::myproc;
 use crate::sync::spinlock::SpinLock;
@@ -161,8 +160,7 @@ impl FileRef {
         }
 
         if unsafe {
-            copyout(
-                p.pagetable(),
+            p.pagetable().copyout(
                 p.sz(),
                 addr,
                 &st as *const Stat as *const u8,

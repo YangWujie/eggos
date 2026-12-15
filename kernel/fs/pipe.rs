@@ -6,7 +6,6 @@ use core::ptr::{self, NonNull};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind, FileRef};
 use crate::mm::kalloc::{kalloc, kfree};
-use crate::mm::vm::{copyin, copyout};
 use crate::param::PIPESIZE;
 use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
@@ -127,13 +126,8 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
         } else {
             let mut ch = 0u8;
             if unsafe {
-                copyin(
-                    pr.pagetable(),
-                    pr.sz(),
-                    &mut ch,
-                    addr.wrapping_add(i as u64),
-                    1,
-                )
+                pr.pagetable()
+                    .copyin(pr.sz(), &mut ch, addr.wrapping_add(i as u64), 1)
             }
             .is_err()
             {
@@ -184,7 +178,11 @@ unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
             (*pi).data[index]
         };
 
-        if unsafe { copyout(pr.pagetable(), pr.sz(), addr.wrapping_add(i as u64), &ch, 1) }.is_err()
+        if unsafe {
+            pr.pagetable()
+                .copyout(pr.sz(), addr.wrapping_add(i as u64), &ch, 1)
+        }
+        .is_err()
         {
             if i == 0 {
                 return Err(Errno::Fault);

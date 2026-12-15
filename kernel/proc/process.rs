@@ -4,12 +4,10 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::marker::PhantomData;
-use core::ptr::{self, NonNull};
+use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
-use crate::arch::riscv::{
-    intr_get, intr_off, intr_on, make_satp, r_tp, PGSIZE, PTE_R, PTE_W, PTE_X,
-};
+use crate::arch::riscv::{intr_get, intr_off, intr_on, r_tp, PGSIZE, PTE_R, PTE_W, PTE_X};
 use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{FileKind, FileRef};
@@ -18,9 +16,7 @@ use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::{kalloc, kfree};
-use crate::mm::vm::{
-    copyin, copyout, kvmmap, mappages, uvmalloc, uvmcopy, uvmcreate, uvmdealloc, uvmfree, uvmunmap,
-};
+use crate::mm::vm::PageTable;
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::load;
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
@@ -143,7 +139,7 @@ pub struct Proc {
     parent: *mut Proc,
     kstack: u64,
     sz: u64,
-    pagetable: *mut u64,
+    pagetable: Option<PageTable>,
     trapframe: *mut Trapframe,
     context: Context,
     ofile: [Option<FileRef>; NOFILE],
@@ -163,7 +159,7 @@ impl Proc {
             parent: ptr::null_mut(),
             kstack: 0,
             sz: 0,
-            pagetable: ptr::null_mut(),
+            pagetable: None,
             trapframe: ptr::null_mut(),
             context: Context::new(),
             ofile: [const { None }; NOFILE],
@@ -216,13 +212,13 @@ impl CurrentProc {
     }
 
     #[inline]
-    pub(crate) fn pagetable(&self) -> *mut u64 {
-        unsafe { (*self.ptr()).pagetable }
+    pub(crate) fn pagetable(&self) -> PageTable {
+        unsafe { (*self.ptr()).pagetable.expect("process pagetable") }
     }
 
     #[inline]
-    pub(crate) fn set_pagetable(&mut self, pagetable: *mut u64) {
-        unsafe { (*self.ptr()).pagetable = pagetable };
+    pub(crate) fn replace_pagetable(&mut self, pagetable: PageTable) -> Option<PageTable> {
+        unsafe { (*self.ptr()).pagetable.replace(pagetable) }
     }
 
     #[inline]
@@ -461,7 +457,7 @@ impl Drop for ProcGuard {
     }
 }
 
-pub(crate) unsafe fn proc_mapstacks(kpgtbl: *mut u64) {
+pub(crate) unsafe fn proc_mapstacks(kpgtbl: PageTable) {
     let mut i = 0usize;
     while i < NPROC {
         let Some(pa) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
@@ -469,7 +465,7 @@ pub(crate) unsafe fn proc_mapstacks(kpgtbl: *mut u64) {
         };
         let pa = pa.as_ptr();
         let va = kstack(i);
-        unsafe { kvmmap(kpgtbl, va, pa as u64, PGSIZE, (PTE_R | PTE_W) as c_int) };
+        unsafe { kpgtbl.kvmmap(va, pa as u64, PGSIZE, (PTE_R | PTE_W) as c_int) };
         i += 1;
     }
 }
@@ -571,9 +567,8 @@ unsafe fn allocproc() -> Option<ProcGuard> {
             unsafe { freeproc(&mut guard) };
             return None;
         };
-        let pt = pt.as_ptr();
         unsafe {
-            (*p).pagetable = pt;
+            (*p).pagetable = Some(pt);
             (*p).context = Context::new();
             (*p).context.ra = forkret as *const () as u64;
             (*p).context.sp = (*p).kstack + PGSIZE;
@@ -592,10 +587,10 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
     }
     unsafe { (*p).trapframe = ptr::null_mut() };
 
-    if !unsafe { (*p).pagetable }.is_null() {
-        unsafe { proc_freepagetable((*p).pagetable, (*p).sz) };
+    let sz = unsafe { (*p).sz };
+    if let Some(pagetable) = unsafe { (*p).pagetable.take() } {
+        unsafe { proc_freepagetable(pagetable, sz) };
     }
-    unsafe { (*p).pagetable = ptr::null_mut() };
 
     unsafe {
         (*p).sz = 0;
@@ -608,52 +603,49 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
     guard.set_state(ProcState::Unused);
 }
 
-pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<NonNull<u64>> {
-    let pagetable = (unsafe { uvmcreate() })?;
-    let pagetable = pagetable.as_ptr();
+pub(crate) unsafe fn proc_pagetable(p: *mut Proc) -> Option<PageTable> {
+    let pagetable = unsafe { PageTable::create() }?;
 
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     if unsafe {
-        mappages(
-            pagetable,
+        pagetable.map(
             TRAMPOLINE,
-            PGSIZE,
             trampoline_addr,
+            PGSIZE,
             (PTE_R | PTE_X) as c_int,
         )
     }
     .is_err()
     {
-        unsafe { uvmfree(pagetable, 0) };
+        unsafe { pagetable.uvmfree(0) };
         return None;
     }
 
     if unsafe {
-        mappages(
-            pagetable,
+        pagetable.map(
             TRAPFRAME,
-            PGSIZE,
             (*p).trapframe as u64,
+            PGSIZE,
             ((1u64 << 1) | (1u64 << 2)) as c_int,
         )
     }
     .is_err()
     {
         unsafe {
-            uvmunmap(pagetable, TRAMPOLINE, 1, false);
-            uvmfree(pagetable, 0);
+            pagetable.uvmunmap(TRAMPOLINE, 1, false);
+            pagetable.uvmfree(0);
         }
         return None;
     }
 
-    NonNull::new(pagetable)
+    Some(pagetable)
 }
 
-pub(crate) unsafe fn proc_freepagetable(pagetable: *mut u64, sz: u64) {
+pub(crate) unsafe fn proc_freepagetable(pagetable: PageTable, sz: u64) {
     unsafe {
-        uvmunmap(pagetable, TRAMPOLINE, 1, false);
-        uvmunmap(pagetable, TRAPFRAME, 1, false);
-        uvmfree(pagetable, sz);
+        pagetable.uvmunmap(TRAMPOLINE, 1, false);
+        pagetable.uvmunmap(TRAPFRAME, 1, false);
+        pagetable.uvmfree(sz);
     }
 }
 
@@ -673,14 +665,15 @@ pub(crate) unsafe fn userinit() {
 pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     let p = unsafe { myproc_ptr() };
     let mut sz = unsafe { (*p).sz };
+    let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
 
     if n > 0 {
         if sz + n as u64 > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        sz = unsafe { uvmalloc((*p).pagetable, sz, sz + n as u64, PTE_W as c_int)? };
+        sz = unsafe { pagetable.uvmalloc(sz, sz + n as u64, PTE_W as c_int)? };
     } else if n < 0 {
-        sz = unsafe { uvmdealloc((*p).pagetable, sz, sz.wrapping_add(n as i64 as u64)) };
+        sz = unsafe { pagetable.uvmdealloc(sz, sz.wrapping_add(n as i64 as u64)) };
     }
 
     unsafe { (*p).sz = sz };
@@ -694,7 +687,9 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     };
     let np = np_guard.ptr();
 
-    if unsafe { uvmcopy((*p).pagetable, (*np).pagetable, (*p).sz) }.is_err() {
+    let parent_pt = unsafe { (*p).pagetable.expect("parent pagetable") };
+    let child_pt = unsafe { (*np).pagetable.expect("child pagetable") };
+    if unsafe { parent_pt.uvmcopy(child_pt, (*p).sz) }.is_err() {
         unsafe { freeproc(&mut np_guard) };
         return Err(Errno::NoMem);
     }
@@ -789,6 +784,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
 
 pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
     let p = unsafe { myproc_ptr() };
+    let p_pt = unsafe { (*p).pagetable.expect("process pagetable") };
     let mut wait_guard = WAIT_LOCK.lock();
 
     loop {
@@ -807,8 +803,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
 
                 if addr != 0
                     && unsafe {
-                        copyout(
-                            (*p).pagetable,
+                        p_pt.copyout(
                             (*p).sz,
                             addr,
                             &xstate as *const c_int as *const u8,
@@ -935,7 +930,7 @@ pub(crate) unsafe fn forkret() {
 
     unsafe { prepare_return() };
 
-    let satp = make_satp(unsafe { (*p).pagetable });
+    let satp = unsafe { (*p).pagetable.expect("process pagetable") }.make_satp();
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     let userret_addr = ptr::addr_of!(userret) as u64;
     let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);
@@ -1008,7 +1003,8 @@ pub(crate) unsafe fn either_copyout(
 ) -> KResult<()> {
     let p = unsafe { myproc_ptr() };
     if user_dst {
-        unsafe { copyout((*p).pagetable, (*p).sz, dst, src.cast::<u8>(), len) }
+        let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
+        unsafe { pagetable.copyout((*p).sz, dst, src.cast::<u8>(), len) }
     } else {
         unsafe { copy_raw(dst as *mut u8, src.cast::<u8>(), len as usize) };
         Ok(())
@@ -1023,7 +1019,8 @@ pub(crate) unsafe fn either_copyin(
 ) -> KResult<()> {
     let p = unsafe { myproc_ptr() };
     if user_src {
-        unsafe { copyin((*p).pagetable, (*p).sz, dst.cast::<u8>(), src, len) }
+        let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
+        unsafe { pagetable.copyin((*p).sz, dst.cast::<u8>(), src, len) }
     } else {
         unsafe { copy_raw(dst.cast::<u8>(), src as *const u8, len as usize) };
         Ok(())

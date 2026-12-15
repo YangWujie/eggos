@@ -5,13 +5,12 @@ use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};
 use crate::arch::riscv::{
-    intr_get, intr_off, intr_on, make_satp, r_satp, r_scause, r_sepc, r_sstatus, r_stval, r_time,
-    r_tp, w_sepc, w_sstatus, w_stimecmp, w_stvec, PGSIZE, SSTATUS_SPIE, SSTATUS_SPP,
+    intr_get, intr_off, intr_on, r_satp, r_scause, r_sepc, r_sstatus, r_stval, r_time, r_tp,
+    w_sepc, w_sstatus, w_stimecmp, w_stvec, PGSIZE, SSTATUS_SPIE, SSTATUS_SPP,
 };
 use crate::arch::uart::uartintr;
 use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::kprintln;
-use crate::mm::vm::vmfault;
 use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
 use crate::proc::process::{cpuid, exit, myproc, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
@@ -80,7 +79,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         which_dev = unsafe { devintr() };
         if which_dev == DevIntr::None {
             if (scause == 15 || scause == 13)
-                && unsafe { vmfault(p.pagetable(), p.sz(), r_stval(), scause == 13) }.is_some()
+                && unsafe { p.pagetable().vmfault(p.sz(), r_stval(), scause == 13) }.is_some()
             {
                 // Lazily allocated page.
             } else {
@@ -109,7 +108,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
     unsafe { prepare_return() };
 
-    make_satp(p.pagetable())
+    p.pagetable().make_satp()
 }
 
 pub(crate) unsafe fn prepare_return() {

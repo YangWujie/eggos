@@ -12,7 +12,6 @@ use crate::fs::pipe::pipealloc;
 use crate::fs::vfs::{ialloc, name_eq, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
 use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::{kalloc, kfree};
-use crate::mm::vm::copyout;
 use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
 use crate::proc::exec::load;
 use crate::proc::process::{fd_get, fd_init, fd_install, fd_take, myproc};
@@ -437,18 +436,12 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
     };
 
     if unsafe {
-        copyout(
-            p.pagetable(),
-            p.sz(),
-            fdarray,
-            &fd0 as *const c_int as *const u8,
-            4,
-        )
+        p.pagetable()
+            .copyout(p.sz(), fdarray, &fd0 as *const c_int as *const u8, 4)
     }
     .is_err()
         || unsafe {
-            copyout(
-                p.pagetable(),
+            p.pagetable().copyout(
                 p.sz(),
                 fdarray.wrapping_add(4),
                 &fd1 as *const c_int as *const u8,
