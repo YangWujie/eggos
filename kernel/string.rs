@@ -173,46 +173,6 @@ pub(crate) unsafe fn c_str_len_raw(s: *const u8) -> usize {
     n
 }
 
-/// Compare up to `max` bytes of two C-style strings.
-///
-/// # Safety
-///
-/// Both pointers must be valid for up to `max` bytes or until a NUL byte.
-pub(crate) unsafe fn compare_cstr_raw(a: *const u8, b: *const u8, max: usize) -> i32 {
-    let mut i = 0usize;
-    while i < max {
-        let x = unsafe { read_volatile(a.add(i)) };
-        let y = unsafe { read_volatile(b.add(i)) };
-        if x == 0 || x != y {
-            return x as i32 - y as i32;
-        }
-        i += 1;
-    }
-    0
-}
-
-/// Copy up to `len` bytes with `strncpy` semantics, zero-filling the rest.
-///
-/// # Safety
-///
-/// `dst` must be valid for writes of `len` bytes. `src` must be valid for reads
-/// up to `len` bytes or until a NUL byte.
-pub(crate) unsafe fn copy_fixed_raw(dst: *mut u8, src: *const u8, len: usize) {
-    let mut i = 0usize;
-    while i < len {
-        let c = unsafe { read_volatile(src.add(i)) };
-        unsafe { write_volatile(dst.add(i), c) };
-        i += 1;
-        if c == 0 {
-            break;
-        }
-    }
-    while i < len {
-        unsafe { write_volatile(dst.add(i), 0) };
-        i += 1;
-    }
-}
-
 /// Copy a C-style string with `safestrcpy` semantics.
 ///
 /// # Safety

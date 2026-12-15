@@ -11,7 +11,13 @@ use crate::fs::vfs::{namei, LockedInode};
 use crate::mm::vm::{copyout, uvmalloc, uvmclear, walkaddr};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
-use crate::string::c_str_len_raw;
+use crate::string::{c_str_len, c_str_len_raw};
+
+fn bytes_mut<T>(value: &mut T) -> &mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(value as *mut T as *mut u8, core::mem::size_of::<T>())
+    }
+}
 
 pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
     let mut perm = 0u64;
@@ -37,8 +43,9 @@ unsafe fn loadseg(
         let pa = unsafe { walkaddr(pagetable, va) }.ok_or(Errno::Fault)?;
         let n = core::cmp::min(sz - i, PGSIZE as u32);
         let off = offset.checked_add(i).ok_or(Errno::Fault)?;
+        let page = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, n as usize) };
 
-        if unsafe { ip.read(false, pa, off, n) }? != n {
+        if ip.read_kernel(page, off)? != n {
             return Err(Errno::Fault);
         }
         i = i.checked_add(PGSIZE as u32).ok_or(Errno::Fault)?;
@@ -47,7 +54,8 @@ unsafe fn loadseg(
     Ok(())
 }
 
-pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KResult<c_int> {
+pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_int> {
+    let path = &path[..c_str_len(path)];
     let mut p = unsafe { myproc() };
     let mut pagetable: *mut u64 = ptr::null_mut();
     let mut sz = 0u64;
@@ -57,19 +65,12 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
 
         {
             let _txn = Txn::begin();
-            let Some(ip_ref) = (unsafe { namei(path) }) else {
+            let Some(ip_ref) = namei(path) else {
                 break 'body -1;
             };
             let mut ilock = ip_ref.lock();
-            if unsafe {
-                ilock.read(
-                    false,
-                    &mut elf as *mut Elfhdr as u64,
-                    0,
-                    core::mem::size_of::<Elfhdr>() as u32,
-                )
-            } != Ok(core::mem::size_of::<Elfhdr>() as u32)
-            {
+            let elf_size = core::mem::size_of::<Elfhdr>() as u32;
+            if ilock.read_kernel(bytes_mut(&mut elf), 0)? != elf_size {
                 break 'body -1;
             }
 
@@ -88,15 +89,8 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
             let mut i = 0u16;
             while i < elf.phnum {
                 let mut ph = Proghdr::default();
-                if unsafe {
-                    ilock.read(
-                        false,
-                        &mut ph as *mut Proghdr as u64,
-                        off,
-                        core::mem::size_of::<Proghdr>() as u32,
-                    )
-                } != Ok(core::mem::size_of::<Proghdr>() as u32)
-                {
+                let ph_size = core::mem::size_of::<Proghdr>() as u32;
+                if ilock.read_kernel(bytes_mut(&mut ph), off)? != ph_size {
                     break 'body -1;
                 }
 
@@ -215,14 +209,10 @@ pub(crate) unsafe fn load(path: *const c_char, argv: *const *const c_char) -> KR
 
         unsafe { (*p.trapframe()).a1 = sp };
 
-        let mut last = path;
-        let mut s = path;
-        while unsafe { *s } != 0 {
-            if unsafe { *s } == b'/' {
-                last = unsafe { s.add(1) };
-            }
-            s = unsafe { s.add(1) };
-        }
+        let last = match path.iter().rposition(|&b| b == b'/') {
+            Some(index) => &path[index + 1..],
+            None => path,
+        };
         p.set_name(last);
 
         let oldpagetable = p.pagetable();

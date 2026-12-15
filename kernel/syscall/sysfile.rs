@@ -9,9 +9,7 @@ use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind};
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
-use crate::fs::vfs::{
-    ialloc, iput, namecmp, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef,
-};
+use crate::fs::vfs::{ialloc, name_eq, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
 use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::{kalloc, kfree};
 use crate::mm::vm::copyout;
@@ -119,7 +117,7 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     }
 
     let _txn = Txn::begin();
-    let ip = unsafe { namei(old.as_ptr().cast::<c_char>()) }.ok_or(Errno::Fault)?;
+    let ip = namei(&old).ok_or(Errno::Fault)?;
 
     let (ip_dev, ip_inum) = {
         let mut ilock = ip.lock();
@@ -133,21 +131,13 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
         (ilock.dev(), ilock.inum())
     };
 
-    let Some(dp) = (unsafe {
-        nameiparent(
-            new.as_ptr().cast::<c_char>(),
-            name.as_mut_ptr().cast::<c_char>(),
-        )
-    }) else {
+    let Some(dp) = nameiparent(&new, &mut name) else {
         return rollback_link(&ip);
     };
 
     {
         let mut dlock = dp.lock();
-        if dlock.nlink() == 0
-            || dlock.dev() != ip_dev
-            || unsafe { dlock.link(name.as_ptr().cast::<c_char>(), ip_inum) }.is_err()
-        {
+        if dlock.nlink() == 0 || dlock.dev() != ip_dev || dlock.link(&name, ip_inum).is_err() {
             drop(dlock);
             drop(dp);
             return rollback_link(&ip);
@@ -157,15 +147,15 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     Ok(0)
 }
 
-unsafe fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
+fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
     let n = core::mem::size_of::<Dirent>() as u32;
     let mut off = 2 * n;
     let size = dp.size();
     while off < size {
-        let mut de = Dirent::default();
-        if unsafe { dp.read(false, &mut de as *mut Dirent as u64, off, n) } != Ok(n) {
-            panic!("isdirempty: readi");
-        }
+        let de = match dp.read_dirent(off) {
+            Ok(de) => de,
+            Err(_) => panic!("isdirempty: readi"),
+        };
         if de.inum != 0 {
             return false;
         }
@@ -177,43 +167,29 @@ unsafe fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
 pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
-    let mut de = Dirent::default();
 
     unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
-    let dp = unsafe {
-        nameiparent(
-            path.as_ptr().cast::<c_char>(),
-            name.as_mut_ptr().cast::<c_char>(),
-        )
-    }
-    .ok_or(Errno::Fault)?;
+    let dp = nameiparent(&path, &mut name).ok_or(Errno::Fault)?;
 
     let mut dlock = dp.lock();
 
-    if unsafe { namecmp(name.as_ptr().cast::<c_char>(), c".".as_ptr()) }.is_eq()
-        || unsafe { namecmp(name.as_ptr().cast::<c_char>(), c"..".as_ptr()) }.is_eq()
-    {
+    if name_eq(&name, b".") || name_eq(&name, b"..") {
         return Err(Errno::Fault);
     }
 
-    let mut off = 0u32;
-    let ip =
-        unsafe { dlock.lookup(name.as_ptr().cast::<c_char>(), &mut off) }.ok_or(Errno::Fault)?;
+    let (ip, off) = dlock.lookup(&name).ok_or(Errno::Fault)?;
 
     let mut ilock = ip.lock();
     if ilock.nlink() < 1 {
         panic!("unlink: nlink < 1");
     }
-    if ilock.kind() == T_DIR && !unsafe { isdirempty_inode(&mut ilock) } {
+    if ilock.kind() == T_DIR && !isdirempty_inode(&mut ilock) {
         return Err(Errno::Fault);
     }
 
-    let dirent_size = core::mem::size_of::<Dirent>() as u32;
-    if unsafe { dlock.write(false, &mut de as *mut Dirent as u64, off, dirent_size) }
-        != Ok(dirent_size)
-    {
+    if dlock.write_dirent(&Dirent::default(), off).is_err() {
         panic!("unlink: writei");
     }
 
@@ -231,9 +207,9 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     Ok(0)
 }
 
-unsafe fn create(path: *const c_char, kind: i16, major: i16, minor: i16) -> Option<LockedInodeRef> {
+unsafe fn create(path: &[u8], kind: i16, major: i16, minor: i16) -> Option<LockedInodeRef> {
     let mut name = [0u8; DIRSIZ];
-    let dp = unsafe { nameiparent(path, name.as_mut_ptr().cast::<c_char>()) }?;
+    let dp = nameiparent(path, &mut name)?;
 
     let mut dlock = dp.lock();
     if dlock.nlink() == 0 {
@@ -243,7 +219,7 @@ unsafe fn create(path: *const c_char, kind: i16, major: i16, minor: i16) -> Opti
         return None;
     }
 
-    if let Some(ip) = unsafe { dlock.lookup(name.as_ptr().cast::<c_char>(), ptr::null_mut()) } {
+    if let Some((ip, _)) = dlock.lookup(&name) {
         drop(dlock);
         drop(dp);
         let ilock = ip.lock_owned();
@@ -264,16 +240,14 @@ unsafe fn create(path: *const c_char, kind: i16, major: i16, minor: i16) -> Opti
     if kind == T_DIR {
         let inum = ip.inum();
         let parent_inum = dlock.inum();
-        if unsafe { ip.link(c".".as_ptr(), inum) }.is_err()
-            || unsafe { ip.link(c"..".as_ptr(), parent_inum) }.is_err()
-        {
+        if ip.link(b".", inum).is_err() || ip.link(b"..", parent_inum).is_err() {
             cleanup = true;
         }
     }
 
     if !cleanup {
         let inum = ip.inum();
-        if unsafe { dlock.link(name.as_ptr().cast::<c_char>(), inum) }.is_err() {
+        if dlock.link(&name, inum).is_err() {
             cleanup = true;
         }
     }
@@ -303,11 +277,9 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let _txn = Txn::begin();
 
     let mut ip = if omode & O_CREATE != 0 {
-        unsafe { create(path.as_ptr().cast::<c_char>(), T_FILE, 0, 0) }.ok_or(Errno::Fault)?
+        unsafe { create(&path, T_FILE, 0, 0) }.ok_or(Errno::Fault)?
     } else {
-        unsafe { namei(path.as_ptr().cast::<c_char>()) }
-            .ok_or(Errno::Fault)?
-            .lock_owned()
+        namei(&path).ok_or(Errno::Fault)?.lock_owned()
     };
 
     if omode & O_CREATE == 0 && ip.kind() == T_DIR && omode != O_RDONLY {
@@ -358,7 +330,7 @@ pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
     unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
-    let _ip = unsafe { create(path.as_ptr().cast::<c_char>(), T_DIR, 0, 0) }.ok_or(Errno::Fault)?;
+    let _ip = unsafe { create(&path, T_DIR, 0, 0) }.ok_or(Errno::Fault)?;
     Ok(0)
 }
 
@@ -369,15 +341,7 @@ pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
-    let _ip = unsafe {
-        create(
-            path.as_ptr().cast::<c_char>(),
-            T_DEVICE,
-            major as i16,
-            minor as i16,
-        )
-    }
-    .ok_or(Errno::Fault)?;
+    let _ip = unsafe { create(&path, T_DEVICE, major as i16, minor as i16) }.ok_or(Errno::Fault)?;
     Ok(0)
 }
 
@@ -388,7 +352,7 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
-    let ip = unsafe { namei(path.as_ptr().cast::<c_char>()) }.ok_or(Errno::Fault)?;
+    let ip = namei(&path).ok_or(Errno::Fault)?;
 
     {
         let ilock = ip.lock();
@@ -397,8 +361,7 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
         }
     }
 
-    unsafe { iput(p.cwd()) };
-    p.set_cwd(ip.into_raw());
+    drop(p.replace_cwd(Some(ip)));
     Ok(0)
 }
 
@@ -454,12 +417,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         i += 1;
     }
 
-    let ret = unsafe {
-        load(
-            path.as_ptr().cast::<c_char>(),
-            argv.ptrs.as_ptr() as *const *const c_char,
-        )?
-    };
+    let ret = unsafe { load(&path, argv.ptrs.as_ptr() as *const *const c_char)? };
     Ok(ret as u64)
 }
 

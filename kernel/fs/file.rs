@@ -197,7 +197,7 @@ impl FileRef {
             FileKind::Inode(ip) => unsafe {
                 let mut ilock = ip.lock();
                 let off = (*f).off;
-                let r = ilock.read(true, addr, off, n as u32)?;
+                let r = ilock.read_user(addr, off, n as u32)?;
                 if r > 0 {
                     (*f).off = off + r;
                 }
@@ -237,8 +237,7 @@ impl FileRef {
                     let _txn = Txn::begin();
                     let mut ilock = ip.lock();
                     let off = unsafe { (*f).off };
-                    let r =
-                        unsafe { ilock.write(true, addr.wrapping_add(i as u64), off, n1 as u32) }?;
+                    let r = ilock.write_user(addr.wrapping_add(i as u64), off, n1 as u32)?;
                     if r > 0 {
                         unsafe {
                             (*f).off = off + r;

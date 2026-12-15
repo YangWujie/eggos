@@ -14,7 +14,7 @@ use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{FileKind, FileRef};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{fsinit, idup, iput, namei, Inode, InodeRef};
+use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::{kalloc, kfree};
@@ -147,7 +147,7 @@ pub struct Proc {
     trapframe: *mut Trapframe,
     context: Context,
     ofile: [Option<FileRef>; NOFILE],
-    cwd: *mut Inode,
+    cwd: Option<InodeRef>,
     name: [u8; 16],
 }
 
@@ -167,7 +167,7 @@ impl Proc {
             trapframe: ptr::null_mut(),
             context: Context::new(),
             ofile: [const { None }; NOFILE],
-            cwd: ptr::null_mut(),
+            cwd: None,
             name: [0; 16],
         }
     }
@@ -236,13 +236,18 @@ impl CurrentProc {
     }
 
     #[inline]
-    pub(crate) fn cwd(&self) -> *mut Inode {
-        unsafe { (*self.ptr()).cwd }
+    pub(crate) fn dup_cwd(&self) -> Option<InodeRef> {
+        unsafe { (*self.ptr()).cwd.as_ref().map(InodeRef::dup) }
     }
 
     #[inline]
-    pub(crate) fn set_cwd(&mut self, cwd: *mut Inode) {
-        unsafe { (*self.ptr()).cwd = cwd };
+    pub(crate) fn take_cwd(&mut self) -> Option<InodeRef> {
+        unsafe { (*self.ptr()).cwd.take() }
+    }
+
+    #[inline]
+    pub(crate) fn replace_cwd(&mut self, cwd: Option<InodeRef>) -> Option<InodeRef> {
+        unsafe { core::mem::replace(&mut (*self.ptr()).cwd, cwd) }
     }
 
     #[inline]
@@ -250,8 +255,11 @@ impl CurrentProc {
         unsafe { &(*self.ptr()).name }
     }
 
-    pub(crate) fn set_name(&mut self, src: *const u8) {
-        unsafe { copy_cstr_raw((*self.ptr()).name.as_mut_ptr(), src, 16) };
+    pub(crate) fn set_name(&mut self, name: &[u8]) {
+        let dst = unsafe { &mut (*self.ptr()).name };
+        dst.fill(0);
+        let len = core::cmp::min(name.len(), dst.len() - 1);
+        dst[..len].copy_from_slice(&name[..len]);
     }
 
     pub(crate) fn killed(&self) -> bool {
@@ -657,7 +665,7 @@ pub(crate) unsafe fn userinit() {
     INITPROC.store(p, Ordering::Release);
 
     unsafe {
-        (*p).cwd = namei(c"/".as_ptr()).map_or(ptr::null_mut(), InodeRef::into_raw);
+        (*p).cwd = namei(b"/");
     }
     guard.set_state(ProcState::Runnable);
 }
@@ -708,7 +716,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
         }
         i += 1;
     }
-    unsafe { (*np).cwd = idup((*p).cwd) };
+    unsafe { (*np).cwd = (*p).cwd.as_ref().map(InodeRef::dup) };
 
     unsafe {
         copy_cstr_raw((*np).name.as_mut_ptr(), (*p).name.as_ptr(), 16);
@@ -754,10 +762,9 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
 
     {
         let _txn = Txn::begin();
-        unsafe {
-            iput((*p).cwd);
-            (*p).cwd = ptr::null_mut();
-        }
+        let mut current = unsafe { myproc() };
+        let cwd = current.take_cwd();
+        drop(cwd);
     }
 
     let wait_guard = WAIT_LOCK.lock();
@@ -919,7 +926,7 @@ pub(crate) unsafe fn forkret() {
 
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];
-        let argc = unsafe { load(init.as_ptr(), argv.as_ptr()) }.unwrap_or(-1);
+        let argc = unsafe { load(b"/init", argv.as_ptr()) }.unwrap_or(-1);
         unsafe { (*(*p).trapframe).a0 = argc as u64 };
         if argc == -1 {
             panic!("exec");
