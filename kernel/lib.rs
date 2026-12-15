@@ -56,6 +56,7 @@ pub mod string;
 pub mod sync {
     pub mod sleeplock;
     pub mod spinlock;
+    pub mod wait;
 }
 
 pub mod syscall {

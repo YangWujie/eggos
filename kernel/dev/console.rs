@@ -3,8 +3,7 @@
 //! Reads are line-oriented. Input editing supports backspace, kill-line,
 //! end-of-file, and the `^P` process dump.
 
-use core::ffi::{c_int, c_void};
-use core::ptr;
+use core::ffi::c_int;
 
 use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
@@ -13,6 +12,7 @@ use crate::fs::file::{register_dev, Devsw};
 use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
 use crate::proc::process::{either_copyin, either_copyout, myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 const INPUT_BUF_SIZE: usize = 128;
 const BACKSPACE: c_int = 0x100;
@@ -43,8 +43,8 @@ static CONS: SpinLock<ConsoleData> = SpinLock::new_with(
 static R_CHAN: u8 = 0;
 
 #[inline]
-fn r_chan() -> *mut c_void {
-    ptr::addr_of!(R_CHAN) as *mut c_void
+fn r_chan() -> WaitChannel {
+    WaitChannel::from_ref(&R_CHAN)
 }
 
 /// Send one character to the UART without sleeping or using interrupts.
@@ -168,7 +168,7 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
                     || cons.e.wrapping_sub(cons.r) == INPUT_BUF_SIZE as u32
                 {
                     cons.w = cons.e;
-                    unsafe { wakeup(r_chan()) };
+                    wakeup(r_chan());
                 }
             }
         }

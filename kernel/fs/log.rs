@@ -1,7 +1,6 @@
 //! Simple write-ahead logging for filesystem transactions.
 
-use core::ffi::{c_int, c_void};
-use core::ptr;
+use core::ffi::c_int;
 
 use crate::error::KResult;
 use crate::fs::bio::{bread, BufGuard};
@@ -9,6 +8,7 @@ use crate::fs_layout::{Logheader, Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
 use crate::proc::process::wakeup;
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 fn header_len(lh: &Logheader) -> usize {
     lh.checked_len()
@@ -44,8 +44,8 @@ static LOG: SpinLock<LogState> = SpinLock::new_with(b"log\0", LogState::new());
 static LOG_CHAN: u8 = 0;
 
 #[inline]
-fn log_chan() -> *mut c_void {
-    ptr::addr_of!(LOG_CHAN) as *mut c_void
+fn log_chan() -> WaitChannel {
+    WaitChannel::from_ref(&LOG_CHAN)
 }
 
 fn install_trans(dev: u32, start: c_int, lh: &Logheader, recovering: bool) {
@@ -150,7 +150,7 @@ pub(crate) unsafe fn end_op() {
             log.committing = true;
             Some((log.dev, log.start, log.lh))
         } else {
-            unsafe { wakeup(log_chan()) };
+            wakeup(log_chan());
             None
         }
     };
@@ -161,7 +161,7 @@ pub(crate) unsafe fn end_op() {
         log.lh.n = 0;
         log.committing = false;
         log.ncommit += 1;
-        unsafe { wakeup(log_chan()) };
+        wakeup(log_chan());
     }
 }
 

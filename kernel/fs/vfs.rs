@@ -17,7 +17,7 @@ use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
 use crate::param::NINODE;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::c_str_len;
-use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
+use crate::sync::sleeplock::Sleeplock;
 use crate::sync::spinlock::SpinLock;
 
 pub struct Inode {
@@ -277,7 +277,7 @@ fn ilock(id: InodeId) {
         panic!("ilock");
     }
 
-    unsafe { acquiresleep(ptr::addr_of_mut!((*ip).lock)) };
+    unsafe { (*ip).lock.acquire_raw() };
 
     if !unsafe { (*ip).valid } {
         let (dev, inum) = unsafe { ((*ip).dev, (*ip).inum) };
@@ -302,11 +302,11 @@ fn ilock(id: InodeId) {
 
 fn iunlock(id: InodeId) {
     let ip = id.ptr();
-    if !unsafe { holdingsleep(ptr::addr_of_mut!((*ip).lock)) } || unsafe { (*ip).refs } < 1 {
+    if !unsafe { (*ip).lock.is_holding() } || unsafe { (*ip).refs } < 1 {
         panic!("iunlock");
     }
 
-    unsafe { releasesleep(ptr::addr_of_mut!((*ip).lock)) };
+    unsafe { (*ip).lock.release_raw() };
 }
 
 /// An owned reference to an in-memory inode.
@@ -675,13 +675,13 @@ fn iput(id: InodeId) {
     let (dev, inum) = unsafe { ((*ip).dev, (*ip).inum) };
 
     if last {
-        unsafe { acquiresleep(ptr::addr_of_mut!((*ip).lock)) };
+        unsafe { (*ip).lock.acquire_raw() };
         drop(guard);
 
         itrunc_raw(id);
         unsafe {
             (*ip).valid = false;
-            releasesleep(ptr::addr_of_mut!((*ip).lock));
+            (*ip).lock.release_raw();
         }
 
         guard = ITABLE.lock.lock();

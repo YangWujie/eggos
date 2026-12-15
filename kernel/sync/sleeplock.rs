@@ -1,11 +1,12 @@
 //! Sleeping locks.
 
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::marker::PhantomData;
 
 use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 struct SleepState {
     locked: bool,
@@ -49,8 +50,8 @@ impl<T> Sleeplock<T> {
     }
 
     #[inline]
-    fn chan(&self) -> *mut c_void {
-        self as *const Self as *mut c_void
+    fn chan(&self) -> WaitChannel {
+        WaitChannel::from_ref(self)
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
@@ -77,7 +78,7 @@ impl<T> Sleeplock<T> {
         let mut st = self.state.lock();
         st.locked = false;
         st.pid = 0;
-        unsafe { wakeup(self.chan()) };
+        wakeup(self.chan());
     }
 
     pub(crate) unsafe fn is_holding(&self) -> bool {
@@ -111,16 +112,4 @@ impl<T> Drop for SleepGuard<'_, T> {
     fn drop(&mut self) {
         unsafe { self.lock.release_raw() };
     }
-}
-
-pub(crate) unsafe fn acquiresleep<T>(lk: *const Sleeplock<T>) {
-    unsafe { (*lk).acquire_raw() };
-}
-
-pub(crate) unsafe fn releasesleep<T>(lk: *const Sleeplock<T>) {
-    unsafe { (*lk).release_raw() };
-}
-
-pub(crate) unsafe fn holdingsleep<T>(lk: *const Sleeplock<T>) -> bool {
-    unsafe { (*lk).is_holding() }
 }

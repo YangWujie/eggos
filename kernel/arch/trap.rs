@@ -1,6 +1,5 @@
 //! Trap handling: user/kernel traps, timer ticks, and device interrupts.
 
-use core::ffi::c_void;
 use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};
@@ -14,6 +13,7 @@ use crate::kprintln;
 use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
 use crate::proc::process::{cpuid, exit, myproc, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 use crate::syscall::dispatch::syscall;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,8 +27,8 @@ pub(crate) static TICKS: SpinLock<u32> = SpinLock::new_with(b"time\0", 0);
 static TICKS_CHAN: u8 = 0;
 
 #[inline]
-pub(crate) fn ticks_chan() -> *const c_void {
-    ptr::addr_of!(TICKS_CHAN).cast::<c_void>()
+pub(crate) fn ticks_chan() -> WaitChannel {
+    WaitChannel::from_ref(&TICKS_CHAN)
 }
 
 extern "C" {
@@ -176,7 +176,7 @@ pub(crate) unsafe fn clockintr() {
     if unsafe { cpuid() } == 0 {
         let mut t = TICKS.lock();
         *t = t.wrapping_add(1);
-        unsafe { wakeup(ticks_chan().cast_mut()) };
+        wakeup(ticks_chan());
     }
 
     unsafe { w_stimecmp(r_time() + 1_000_000) };

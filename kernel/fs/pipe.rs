@@ -1,6 +1,6 @@
 //! Pipe implementation.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
@@ -10,6 +10,7 @@ use crate::mm::vm::UserAddr;
 use crate::param::PIPESIZE;
 use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 struct Pipe {
     lock: SpinLock,
@@ -30,6 +31,16 @@ impl Pipe {
             readopen: true,
             writeopen: true,
         }
+    }
+
+    #[inline]
+    fn read_chan(pi: *mut Pipe) -> WaitChannel {
+        WaitChannel::from_raw(unsafe { ptr::addr_of!((*pi).nread) })
+    }
+
+    #[inline]
+    fn write_chan(pi: *mut Pipe) -> WaitChannel {
+        WaitChannel::from_raw(unsafe { ptr::addr_of!((*pi).nwrite) })
     }
 }
 
@@ -92,14 +103,12 @@ pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
 unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     let guard = unsafe { (*pi).lock.lock() };
 
-    unsafe {
-        if writable {
-            (*pi).writeopen = false;
-            wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>());
-        } else {
-            (*pi).readopen = false;
-            wakeup(ptr::addr_of_mut!((*pi).nwrite).cast::<c_void>());
-        }
+    if writable {
+        unsafe { (*pi).writeopen = false };
+        wakeup(Pipe::read_chan(pi));
+    } else {
+        unsafe { (*pi).readopen = false };
+        wakeup(Pipe::write_chan(pi));
     }
 
     let free = unsafe { !(*pi).readopen && !(*pi).writeopen };
@@ -122,8 +131,8 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
         }
 
         if unsafe { (*pi).nwrite == (*pi).nread.wrapping_add(PIPESIZE as u32) } {
-            unsafe { wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>()) };
-            guard = guard.sleep(unsafe { ptr::addr_of!((*pi).nwrite).cast::<c_void>() });
+            wakeup(Pipe::read_chan(pi));
+            guard = guard.sleep(Pipe::write_chan(pi));
         } else {
             let mut buf = [0u8; 1];
             if pr
@@ -147,7 +156,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
         }
     }
 
-    unsafe { wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>()) };
+    wakeup(Pipe::read_chan(pi));
     drop(guard);
     Ok(i)
 }
@@ -165,7 +174,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             return Err(Errno::Fault);
         }
 
-        guard = guard.sleep(unsafe { ptr::addr_of!((*pi).nread).cast::<c_void>() });
+        guard = guard.sleep(Pipe::read_chan(pi));
     }
 
     let mut i = 0 as c_int;
@@ -194,7 +203,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
         i += 1;
     }
 
-    unsafe { wakeup(ptr::addr_of_mut!((*pi).nwrite).cast::<c_void>()) };
+    wakeup(Pipe::write_chan(pi));
     drop(guard);
     Ok(i)
 }

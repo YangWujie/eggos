@@ -1,7 +1,6 @@
 //! Driver for qemu's virtio MMIO disk device.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_void;
 use core::ptr::{self, read_volatile, write_volatile};
 
 use crate::arch::mmio::Mmio;
@@ -12,6 +11,7 @@ use crate::mm::kalloc::PhysPage;
 use crate::param::VIRTIO0;
 use crate::proc::process::wakeup;
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 const NUM: usize = 8;
 const BSIZE: usize = BSIZE_U32 as usize;
@@ -253,7 +253,7 @@ impl Virtqueue {
             },
         );
         self.free[i] = true;
-        unsafe { wakeup(free_chan()) };
+        wakeup(free_chan());
     }
 
     fn free_chain(&mut self, mut i: usize) {
@@ -359,8 +359,8 @@ static VIRTIO_DISK: VirtioDisk = VirtioDisk {
 static FREE_CHAN: u8 = 0;
 
 #[inline]
-fn free_chan() -> *mut c_void {
-    ptr::addr_of!(FREE_CHAN) as *mut c_void
+fn free_chan() -> WaitChannel {
+    WaitChannel::from_ref(&FREE_CHAN)
 }
 
 pub(crate) unsafe fn virtio_disk_init() {
@@ -523,6 +523,6 @@ pub(crate) unsafe fn virtio_disk_intr() {
             panic!("virtio_disk_intr inflight");
         };
         wait.mark_disk(false);
-        unsafe { wakeup(wait.chan()) };
+        wakeup(wait.chan());
     }
 }

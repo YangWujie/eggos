@@ -1,6 +1,6 @@
 //! Low-level driver for the 16550a UART.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
@@ -8,6 +8,7 @@ use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
 use crate::proc::process::{pop_off, push_off, wakeup};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 const RHR: usize = 0; // receive holding register
 const THR: usize = 0; // transmit holding register
@@ -32,8 +33,8 @@ static TX_BUSY: SpinLock<bool> = SpinLock::new_with(b"uart\0", false);
 static TX_CHAN: u8 = 0;
 
 #[inline]
-fn tx_chan() -> *mut c_void {
-    core::ptr::addr_of!(TX_CHAN) as *mut c_void
+fn tx_chan() -> WaitChannel {
+    WaitChannel::from_ref(&TX_CHAN)
 }
 
 pub(crate) unsafe fn uartinit() {
@@ -125,7 +126,7 @@ pub(crate) unsafe fn uartintr() {
         if UART.read_u8(LSR) & LSR_TX_IDLE != 0 {
             // Transmission finished; wake up a waiting writer.
             *busy = false;
-            unsafe { wakeup(tx_chan()) };
+            wakeup(tx_chan());
         }
     }
 

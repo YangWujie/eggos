@@ -1,11 +1,11 @@
 //! Mutual exclusion spin locks.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::proc::process::{cpuid, pop_off, push_off, sleep, sleep_prepare};
+use crate::sync::wait::WaitChannel;
 
 /// A spin lock, optionally protecting a value.
 ///
@@ -95,9 +95,9 @@ pub struct SpinGuard<'a, T = ()> {
 impl<T> SpinGuard<'_, T> {
     /// Atomically release the lock, sleep on `chan`, and re-acquire the lock.
     #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
-    pub fn sleep(self, chan: *const c_void) -> Self {
+    pub(crate) fn sleep(self, chan: WaitChannel) -> Self {
         let lock = self.lock;
-        unsafe { sleep_prepare(chan.cast_mut()) };
+        unsafe { sleep_prepare(chan) };
         drop(self);
         unsafe { sleep() };
         lock.lock()

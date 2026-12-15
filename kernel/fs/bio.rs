@@ -1,14 +1,14 @@
 //! Buffer cache.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_void;
-use core::ptr::{self, read_volatile, write_volatile};
+use core::ptr::{self, read_volatile, write_volatile, NonNull};
 
 use crate::dev::virtio_disk::virtio_disk_rw;
 use crate::fs_layout::{Dinode, Dirent, Logheader, Superblock, BSIZE as BSIZE_U32};
 use crate::param::NBUF;
-use crate::sync::sleeplock::{acquiresleep, holdingsleep, releasesleep, Sleeplock};
+use crate::sync::sleeplock::Sleeplock;
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 const BSIZE: usize = BSIZE_U32 as usize;
 const HEAD: usize = NBUF;
@@ -174,7 +174,7 @@ unsafe fn bget(dev: u32, blockno: u32) -> BufId {
     };
 
     let b = id.ptr();
-    unsafe { acquiresleep(ptr::addr_of!((*b).lock)) };
+    unsafe { (*b).lock.acquire_raw() };
     id
 }
 
@@ -319,8 +319,8 @@ pub(crate) struct DmaWait {
 
 impl DmaWait {
     #[inline]
-    pub(crate) fn chan(&self) -> *mut c_void {
-        self.id.ptr().cast::<c_void>()
+    pub(crate) fn chan(&self) -> WaitChannel {
+        WaitChannel::from_non_null(NonNull::new(self.id.ptr()).expect("buffer"))
     }
 
     #[inline]
@@ -338,11 +338,11 @@ impl DmaWait {
 
 fn brelse(id: BufId) {
     let b = id.ptr();
-    if !unsafe { holdingsleep(ptr::addr_of!((*b).lock)) } {
+    if !unsafe { (*b).lock.is_holding() } {
         panic!("brelse");
     }
 
-    unsafe { releasesleep(ptr::addr_of!((*b).lock)) };
+    unsafe { (*b).lock.release_raw() };
 
     let mut meta = BCACHE.meta.lock();
     meta.refcnt[id.0] -= 1;

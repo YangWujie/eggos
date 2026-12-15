@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
@@ -23,6 +23,7 @@ use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::{load, ExecArgs};
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
 use crate::sync::spinlock::SpinLock;
+use crate::sync::wait::WaitChannel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcState {
@@ -172,8 +173,7 @@ impl TrapframePage {
 pub struct Proc {
     lock: SpinLock,
     state: ProcState,
-    /// Opaque sleep-channel token; values are only compared, never dereferenced.
-    chan: *mut c_void,
+    chan: Option<WaitChannel>,
     killed: bool,
     xstate: c_int,
     pid: c_int,
@@ -193,7 +193,7 @@ impl Proc {
         Self {
             lock: SpinLock::new(b"proc\0"),
             state: ProcState::Unused,
-            chan: ptr::null_mut(),
+            chan: None,
             killed: false,
             xstate: 0,
             pid: 0,
@@ -496,12 +496,12 @@ impl ProcGuard {
     }
 
     #[inline]
-    fn chan(&self) -> *mut c_void {
+    fn chan(&self) -> Option<WaitChannel> {
         unsafe { (*self.raw()).chan }
     }
 
     #[inline]
-    fn set_chan(&mut self, chan: *mut c_void) {
+    fn set_chan(&mut self, chan: Option<WaitChannel>) {
         unsafe { (*self.raw()).chan = chan };
     }
 
@@ -699,7 +699,7 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
         (*p).name[0] = 0;
     }
     guard.set_pid(0);
-    guard.set_chan(ptr::null_mut());
+    guard.set_chan(None);
     guard.set_killed(false);
     guard.set_xstate(0);
     guard.set_state(ProcState::Unused);
@@ -839,7 +839,9 @@ unsafe fn reparent(p: *mut Proc) {
         if guard.parent() == parent_slot {
             guard.set_parent(init_slot);
             drop(guard);
-            unsafe { wakeup(initproc.cast::<c_void>()) };
+            if let Some(init_slot) = init_slot {
+                wakeup(WaitChannel::from_non_null(init_slot));
+            }
         }
     }
 }
@@ -872,7 +874,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
         guard.parent()
     };
     if let Some(parent) = parent {
-        unsafe { wakeup(parent.as_ptr().cast::<c_void>()) };
+        wakeup(WaitChannel::from_non_null(parent));
     }
 
     let pguard = {
@@ -889,7 +891,8 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
 
 pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
     let p = unsafe { myproc_ptr() };
-    let p_slot = NonNull::new(p);
+    let p_slot = NonNull::new(p).expect("current proc");
+    let p_wait_chan = WaitChannel::from_non_null(p_slot);
     let p_pt = unsafe { (*p).pagetable.expect("process pagetable") };
     let mut wait_guard = WAIT_LOCK.lock();
 
@@ -898,7 +901,7 @@ pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
 
         for pp in PROCS.iter() {
             let mut child = ProcGuard::lock(pp);
-            if child.parent() != p_slot {
+            if child.parent() != Some(p_slot) {
                 continue;
             }
             havekids = true;
@@ -928,7 +931,7 @@ pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
             return Err(Errno::Fault);
         }
 
-        wait_guard = wait_guard.sleep(p.cast::<c_void>());
+        wait_guard = wait_guard.sleep(p_wait_chan);
     }
 }
 
@@ -1048,19 +1051,16 @@ pub(crate) unsafe fn forkret() {
     unsafe { f(satp) };
 }
 
-pub(crate) unsafe fn sleep_prepare(chan: *mut c_void) {
+pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
     let p = unsafe { myproc_ptr() };
     let mut guard = ProcGuard::lock(NonNull::new(p).expect("current proc"));
-    if chan.is_null() {
-        panic!("sleep_prepare: zero chan");
-    }
-    guard.set_chan(chan);
+    guard.set_chan(Some(chan));
 }
 
 pub(crate) unsafe fn sleep() {
     let p = unsafe { myproc_ptr() };
     let mut guard = ProcGuard::lock(NonNull::new(p).expect("current proc"));
-    if guard.chan().is_null() {
+    if guard.chan().is_none() {
         return;
     }
     guard.set_state(ProcState::Sleeping);
@@ -1068,11 +1068,11 @@ pub(crate) unsafe fn sleep() {
     drop(guard);
 }
 
-pub(crate) unsafe fn wakeup(chan: *mut c_void) {
+pub(crate) fn wakeup(chan: WaitChannel) {
     for p in PROCS.iter() {
         let mut guard = ProcGuard::lock(p);
-        if guard.chan() == chan {
-            guard.set_chan(ptr::null_mut());
+        if guard.chan() == Some(chan) {
+            guard.set_chan(None);
             if guard.state() == ProcState::Sleeping {
                 guard.set_state(ProcState::Runnable);
             }
