@@ -225,7 +225,7 @@ unsafe fn create(path: &[u8], kind: i16, major: i16, minor: i16) -> Option<Locke
         return None;
     }
 
-    let ip = unsafe { ialloc(dlock.dev(), kind) }?;
+    let ip = ialloc(dlock.dev(), kind)?;
     let mut ip = ip.lock_owned();
     ip.set_device(major, minor);
     ip.set_nlink(1);
