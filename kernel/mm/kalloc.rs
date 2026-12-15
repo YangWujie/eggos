@@ -2,12 +2,11 @@
 //!
 //! Allocates and frees whole 4096-byte physical pages using a free list.
 
-use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 
 use crate::arch::riscv::PGSIZE as PGSIZE_U64;
 use crate::param::PHYSTOP as PHYSTOP_U64;
-use crate::string::fill_raw;
+use crate::string::{copy_raw, fill_raw};
 use crate::sync::spinlock::SpinLock;
 
 const PGSIZE: usize = PGSIZE_U64 as usize;
@@ -35,11 +34,33 @@ fn end_addr() -> usize {
     ptr::addr_of!(end) as usize
 }
 
+#[inline]
+fn validate_page(ptr: *mut u8) {
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(PGSIZE) || addr < end_addr() || addr >= PHYSTOP {
+        panic!("kfree");
+    }
+}
+
+unsafe fn free_page(ptr: *mut u8) {
+    validate_page(ptr);
+
+    // Fill with junk to catch dangling references.
+    unsafe { fill_raw(ptr, 1, PGSIZE) };
+
+    let r = ptr.cast::<Run>();
+    let mut freelist = KMEM.lock();
+    unsafe {
+        (*r).next = freelist.0;
+    }
+    freelist.0 = r;
+}
+
 unsafe fn freerange(start: usize, limit: usize) {
     let mut p = (start + PGSIZE - 1) & !(PGSIZE - 1);
 
     while p + PGSIZE <= limit {
-        unsafe { kfree(p as *mut c_void) };
+        unsafe { free_page(p as *mut u8) };
         p += PGSIZE;
     }
 }
@@ -50,39 +71,90 @@ pub(crate) unsafe fn kinit() {
     unsafe { freerange(end_addr(), PHYSTOP) };
 }
 
-/// Free one 4096-byte physical page.
-pub(crate) unsafe fn kfree(pa: *mut c_void) {
-    let addr = pa as usize;
-
-    if !addr.is_multiple_of(PGSIZE) || addr < end_addr() || addr >= PHYSTOP {
-        panic!("kfree");
-    }
-
-    // Fill with junk to catch dangling references.
-    unsafe { fill_raw(pa.cast::<u8>(), 1, PGSIZE) };
-
-    let r = pa.cast::<Run>();
-    let mut freelist = KMEM.lock();
-    unsafe {
-        (*r).next = freelist.0;
-    }
-    freelist.0 = r;
+/// An owned 4096-byte physical page.
+///
+/// Dropping the handle frees the page back to the allocator. Use `into_ptr` or
+/// `into_addr` only when ownership is transferred to another owner (for
+/// example, a page table mapping or a permanently mapped kernel stack).
+pub(crate) struct PhysPage {
+    ptr: NonNull<u8>,
 }
 
-/// Allocate one 4096-byte physical page.
-pub(crate) unsafe fn kalloc() -> Option<NonNull<c_void>> {
-    let r = {
-        let mut freelist = KMEM.lock();
-        let r = freelist.0;
-        if !r.is_null() {
-            freelist.0 = unsafe { (*r).next };
-        }
-        r
-    };
+impl PhysPage {
+    /// Allocate one 4096-byte physical page.
+    pub(crate) fn alloc() -> Option<Self> {
+        let r = {
+            let mut freelist = KMEM.lock();
+            let r = freelist.0;
+            if !r.is_null() {
+                freelist.0 = unsafe { (*r).next };
+            }
+            r
+        };
 
-    if !r.is_null() {
-        unsafe { fill_raw(r.cast::<u8>(), 5, PGSIZE) };
+        let ptr = NonNull::new(r.cast::<u8>())?;
+        unsafe { fill_raw(ptr.as_ptr(), 5, PGSIZE) };
+        Some(Self { ptr })
     }
 
-    NonNull::new(r.cast::<c_void>())
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+
+    #[inline]
+    pub(crate) fn addr(&self) -> u64 {
+        self.ptr.as_ptr() as u64
+    }
+
+    #[inline]
+    pub(crate) fn into_ptr(self) -> *mut u8 {
+        let ptr = self.ptr.as_ptr();
+        core::mem::forget(self);
+        ptr
+    }
+
+    #[inline]
+    pub(crate) fn into_addr(self) -> u64 {
+        let addr = self.addr();
+        core::mem::forget(self);
+        addr
+    }
+
+    pub(crate) fn fill(&mut self, value: u8) {
+        unsafe { fill_raw(self.as_ptr(), value, PGSIZE) };
+    }
+
+    pub(crate) fn zero(&mut self) {
+        self.fill(0);
+    }
+
+    /// Copy a full page from another physical address into this page.
+    ///
+    /// # Safety
+    ///
+    /// `src_pa` must be a valid page-aligned physical address of a full page.
+    pub(crate) unsafe fn copy_from_phys(&mut self, src_pa: u64) {
+        unsafe { copy_raw(self.as_ptr(), src_pa as *const u8, PGSIZE) };
+    }
+
+    /// Reconstruct ownership of a physical page previously transferred out of
+    /// a `PhysPage` or mapped into a page table.
+    ///
+    /// # Safety
+    ///
+    /// The caller must exclusively own the page and must not have another live
+    /// `PhysPage` handle for the same address.
+    pub(crate) unsafe fn from_phys(addr: u64) -> Self {
+        let Some(ptr) = NonNull::new(addr as *mut u8) else {
+            panic!("PhysPage::from_phys: null page");
+        };
+        Self { ptr }
+    }
+}
+
+impl Drop for PhysPage {
+    fn drop(&mut self) {
+        unsafe { free_page(self.as_ptr()) };
+    }
 }

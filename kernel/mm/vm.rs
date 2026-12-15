@@ -1,6 +1,6 @@
 //! Virtual memory: Sv39 page tables, user mappings, and user/kernel copies.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
 use crate::arch::riscv::{
@@ -8,10 +8,10 @@ use crate::arch::riscv::{
     PTE_R, PTE_U, PTE_V, PTE_W, PTE_X,
 };
 use crate::error::{Errno, KResult};
-use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::kalloc::PhysPage;
 use crate::param::{KERNBASE, PHYSTOP, PLIC, TRAMPOLINE, UART0, VIRTIO0};
 use crate::proc::process::proc_mapstacks;
-use crate::string::{copy_raw, fill_raw};
+use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
 
 type Pte = u64;
@@ -29,8 +29,9 @@ unsafe impl Send for PageTable {}
 
 impl PageTable {
     pub(crate) unsafe fn create() -> Option<Self> {
-        let root = (unsafe { kalloc() }).map(|p| p.cast::<Pte>())?;
-        unsafe { fill_raw(root.as_ptr().cast::<u8>(), 0, PGSIZE as usize) };
+        let mut root = PhysPage::alloc()?;
+        root.zero();
+        let root = NonNull::new(root.into_ptr().cast::<Pte>()).expect("page-table root");
         Some(Self { root })
     }
 
@@ -64,9 +65,9 @@ impl PageTable {
                 if !alloc {
                     return None;
                 }
-                let child = (unsafe { kalloc() }).map(|p| p.cast::<Pte>())?;
-                let child = child.as_ptr();
-                unsafe { fill_raw(child.cast::<u8>(), 0, PGSIZE as usize) };
+                let mut child = PhysPage::alloc()?;
+                child.zero();
+                let child = child.into_ptr().cast::<Pte>();
                 unsafe { *pte = pa2pte(child as u64) | PTE_V };
                 table = child;
             }
@@ -151,7 +152,7 @@ impl PageTable {
 
             if do_free {
                 let pa = pte2pa(unsafe { *pte });
-                unsafe { kfree(pa as *mut c_void) };
+                unsafe { drop(PhysPage::from_phys(pa)) };
             }
             unsafe { *pte = 0 };
 
@@ -168,28 +169,27 @@ impl PageTable {
         let mut a = oldsz;
 
         while a < newsz {
-            let Some(mem) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
+            let Some(mut mem) = PhysPage::alloc() else {
                 unsafe { self.uvmdealloc(a, oldsz) };
                 return Err(Errno::NoMem);
             };
-            let mem = mem.as_ptr();
-
-            unsafe { fill_raw(mem, 0, PGSIZE as usize) };
+            mem.zero();
 
             if unsafe {
                 self.map(
                     a,
-                    mem as u64,
+                    mem.addr(),
                     PGSIZE,
                     (PTE_R | PTE_U | xperm as u64) as c_int,
                 )
             }
             .is_err()
             {
-                unsafe { kfree(mem.cast::<c_void>()) };
+                drop(mem);
                 unsafe { self.uvmdealloc(a, oldsz) };
                 return Err(Errno::NoMem);
             }
+            let _ = mem.into_addr();
 
             a += PGSIZE;
         }
@@ -235,19 +235,19 @@ impl PageTable {
 
             let pa = pte2pa(unsafe { *pte });
             let flags = pte_flags(unsafe { *pte });
-            let Some(mem) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
+            let Some(mut mem) = PhysPage::alloc() else {
                 unsafe { new.uvmunmap(0, i / PGSIZE, true) };
                 return Err(Errno::NoMem);
             };
-            let mem = mem.as_ptr();
 
-            unsafe { copy_raw(mem, pa as *const u8, PGSIZE as usize) };
+            unsafe { mem.copy_from_phys(pa) };
 
-            if unsafe { new.map(i, mem as u64, PGSIZE, flags as c_int) }.is_err() {
-                unsafe { kfree(mem.cast::<c_void>()) };
+            if unsafe { new.map(i, mem.addr(), PGSIZE, flags as c_int) }.is_err() {
+                drop(mem);
                 unsafe { new.uvmunmap(0, i / PGSIZE, true) };
                 return Err(Errno::NoMem);
             }
+            let _ = mem.into_addr();
 
             i += PGSIZE;
         }
@@ -403,17 +403,17 @@ impl PageTable {
             return None;
         }
 
-        let mem = (unsafe { kalloc() }).map(|p| p.cast::<u8>())?;
-        let mem = mem.as_ptr();
+        let mut mem = PhysPage::alloc()?;
+        mem.zero();
 
-        unsafe { fill_raw(mem, 0, PGSIZE as usize) };
-
-        if unsafe { self.map(va, mem as u64, PGSIZE, (PTE_W | PTE_U | PTE_R) as c_int) }.is_err() {
-            unsafe { kfree(mem.cast::<c_void>()) };
+        if unsafe { self.map(va, mem.addr(), PGSIZE, (PTE_W | PTE_U | PTE_R) as c_int) }.is_err() {
+            drop(mem);
             return None;
         }
 
-        Some(mem as u64)
+        let addr = mem.addr();
+        let _ = mem.into_addr();
+        Some(addr)
     }
 
     pub(crate) unsafe fn ismapped(&self, va: u64) -> bool {
@@ -510,5 +510,5 @@ unsafe fn freewalk(table: *mut Pte) {
         i += 1;
     }
 
-    unsafe { kfree(table.cast::<c_void>()) };
+    unsafe { drop(PhysPage::from_phys(table as u64)) };
 }

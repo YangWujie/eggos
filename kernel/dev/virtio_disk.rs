@@ -2,16 +2,15 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::ptr::{self, read_volatile, write_volatile, NonNull};
+use core::ptr::{self, read_volatile, write_volatile};
 
 use crate::arch::mmio::Mmio;
 use crate::arch::riscv::io_fence;
 use crate::fs::bio::{DmaBlock, DmaWait};
 use crate::fs_layout::BSIZE as BSIZE_U32;
-use crate::mm::kalloc::kalloc;
+use crate::mm::kalloc::PhysPage;
 use crate::param::VIRTIO0;
 use crate::proc::process::wakeup;
-use crate::string::fill_raw;
 use crate::sync::spinlock::SpinLock;
 
 const NUM: usize = 8;
@@ -157,30 +156,21 @@ impl DmaSlots {
 /// All methods require exclusive access through the disk lock guard, which is
 /// enforced by keeping this type private to the driver and inside `DiskState`.
 struct Virtqueue {
-    desc: NonNull<VirtqDesc>,
-    avail: NonNull<VirtqAvail>,
-    used: NonNull<VirtqUsed>,
+    desc: PhysPage,
+    avail: PhysPage,
+    used: PhysPage,
     free: [bool; NUM],
     used_idx: u16,
 }
 
 impl Virtqueue {
     fn allocate() -> Self {
-        let Some(desc) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqDesc>()) else {
-            panic!("virtio disk kalloc");
-        };
-        let Some(avail) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqAvail>()) else {
-            panic!("virtio disk kalloc");
-        };
-        let Some(used) = (unsafe { kalloc() }).map(|p| p.cast::<VirtqUsed>()) else {
-            panic!("virtio disk kalloc");
-        };
-
-        unsafe {
-            fill_raw(desc.as_ptr().cast::<u8>(), 0, 4096);
-            fill_raw(avail.as_ptr().cast::<u8>(), 0, 4096);
-            fill_raw(used.as_ptr().cast::<u8>(), 0, 4096);
-        }
+        let mut desc = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        let mut avail = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        let mut used = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        desc.zero();
+        avail.zero();
+        used.zero();
 
         Self {
             desc,
@@ -192,18 +182,33 @@ impl Virtqueue {
     }
 
     #[inline]
+    fn desc_ptr(&self) -> *mut VirtqDesc {
+        self.desc.as_ptr().cast::<VirtqDesc>()
+    }
+
+    #[inline]
+    fn avail_ptr(&self) -> *mut VirtqAvail {
+        self.avail.as_ptr().cast::<VirtqAvail>()
+    }
+
+    #[inline]
+    fn used_ptr(&self) -> *mut VirtqUsed {
+        self.used.as_ptr().cast::<VirtqUsed>()
+    }
+
+    #[inline]
     fn desc_addr(&self) -> u64 {
-        self.desc.as_ptr() as u64
+        self.desc.addr()
     }
 
     #[inline]
     fn avail_addr(&self) -> u64 {
-        self.avail.as_ptr() as u64
+        self.avail.addr()
     }
 
     #[inline]
     fn used_addr(&self) -> u64 {
-        self.used.as_ptr() as u64
+        self.used.addr()
     }
 
     fn alloc_desc(&mut self) -> Option<usize> {
@@ -220,14 +225,14 @@ impl Virtqueue {
         if i >= NUM {
             panic!("virtio desc index");
         }
-        unsafe { write_volatile(self.desc.as_ptr().add(i), desc) };
+        unsafe { write_volatile(self.desc_ptr().add(i), desc) };
     }
 
     fn read_desc(&self, i: usize) -> VirtqDesc {
         if i >= NUM {
             panic!("virtio desc index");
         }
-        unsafe { read_volatile(self.desc.as_ptr().add(i)) }
+        unsafe { read_volatile(self.desc_ptr().add(i)) }
     }
 
     fn free_desc(&mut self, i: usize) {
@@ -286,7 +291,7 @@ impl Virtqueue {
             panic!("virtio avail head");
         }
         unsafe {
-            let avail = self.avail.as_ptr();
+            let avail = self.avail_ptr();
             let avail_idx = read_volatile(ptr::addr_of!((*avail).idx));
             let slot = (avail_idx as usize) % NUM;
             write_volatile(
@@ -301,7 +306,7 @@ impl Virtqueue {
 
     fn next_used(&mut self) -> Option<VirtqUsedElem> {
         unsafe {
-            let used = self.used.as_ptr();
+            let used = self.used_ptr();
             if self.used_idx == read_volatile(ptr::addr_of!((*used).idx)) {
                 return None;
             }

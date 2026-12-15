@@ -1,6 +1,6 @@
 //! Filesystem-related system calls.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
 use core::ptr;
 
 use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
@@ -11,7 +11,7 @@ use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
 use crate::fs::vfs::{ialloc, name_eq, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
 use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
-use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::kalloc::PhysPage;
 use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
 use crate::proc::exec::load;
 use crate::proc::process::{fd_get, fd_init, fd_install, fd_take, myproc};
@@ -366,23 +366,14 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
 
 struct ArgvPages {
     ptrs: [*mut c_char; MAXARG],
+    pages: [Option<PhysPage>; MAXARG],
 }
 
 impl ArgvPages {
     const fn new() -> Self {
         Self {
             ptrs: [ptr::null_mut(); MAXARG],
-        }
-    }
-}
-
-impl Drop for ArgvPages {
-    fn drop(&mut self) {
-        for &p in &self.ptrs {
-            if p.is_null() {
-                break;
-            }
-            unsafe { kfree(p.cast::<c_void>()) };
+            pages: [const { None }; MAXARG],
         }
     }
 }
@@ -406,11 +397,12 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
             break;
         }
 
-        let Some(p) = (unsafe { kalloc() }).map(|p| p.cast::<c_char>()) else {
+        let Some(page) = PhysPage::alloc() else {
             return Err(Errno::NoMem);
         };
-        let p = p.as_ptr();
+        let p = page.as_ptr().cast::<c_char>();
         argv.ptrs[i] = p;
+        argv.pages[i] = Some(page);
 
         unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE)? };
         i += 1;

@@ -5,7 +5,7 @@ use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind, FileRef};
-use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::kalloc::PhysPage;
 use crate::param::PIPESIZE;
 use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
@@ -75,10 +75,10 @@ pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
         return Err(Errno::NoMem);
     };
 
-    let Some(pi) = (unsafe { kalloc() }).map(|p| p.cast::<Pipe>()) else {
+    let Some(page) = PhysPage::alloc() else {
         return Err(Errno::NoMem);
     };
-    let pi = pi.as_ptr();
+    let pi = page.into_ptr().cast::<Pipe>();
 
     unsafe { ptr::write(pi, Pipe::new()) };
 
@@ -105,7 +105,7 @@ unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     drop(guard);
 
     if free {
-        unsafe { kfree(pi.cast::<c_void>()) };
+        unsafe { drop(PhysPage::from_phys(pi as u64)) };
     }
 }
 

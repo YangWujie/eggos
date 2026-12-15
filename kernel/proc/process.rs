@@ -17,7 +17,7 @@ use crate::fs::log::Txn;
 use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
-use crate::mm::kalloc::{kalloc, kfree};
+use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::PageTable;
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::load;
@@ -132,44 +132,39 @@ pub struct Trapframe {
 
 /// Owned page holding a process's trapframe.
 pub(crate) struct TrapframePage {
-    ptr: NonNull<Trapframe>,
+    page: PhysPage,
 }
 
 impl TrapframePage {
     fn alloc() -> Option<Self> {
-        let ptr = (unsafe { kalloc() })?.cast::<Trapframe>();
-        Some(Self { ptr })
+        Some(Self {
+            page: PhysPage::alloc()?,
+        })
     }
 
     #[inline]
     fn page_addr(&self) -> u64 {
-        self.ptr.as_ptr() as u64
+        self.page.addr()
     }
 
     #[inline]
     fn frame(&self) -> &Trapframe {
-        unsafe { self.ptr.as_ref() }
+        unsafe { &*self.page.as_ptr().cast::<Trapframe>() }
     }
 
     #[inline]
     fn frame_mut(&mut self) -> &mut Trapframe {
-        unsafe { self.ptr.as_mut() }
+        unsafe { &mut *self.page.as_ptr().cast::<Trapframe>() }
     }
 
     fn copy_from(&mut self, src: &TrapframePage) {
         unsafe {
             copy_raw(
-                self.ptr.as_ptr().cast::<u8>(),
-                src.ptr.as_ptr().cast::<u8>(),
+                self.page.as_ptr(),
+                src.page.as_ptr(),
                 core::mem::size_of::<Trapframe>(),
             );
         }
-    }
-}
-
-impl Drop for TrapframePage {
-    fn drop(&mut self) {
-        unsafe { kfree(self.ptr.as_ptr().cast::<c_void>()) };
     }
 }
 
@@ -560,12 +555,11 @@ impl Drop for ProcGuard {
 pub(crate) unsafe fn proc_mapstacks(kpgtbl: PageTable) {
     let mut i = 0usize;
     while i < NPROC {
-        let Some(pa) = (unsafe { kalloc() }).map(|p| p.cast::<u8>()) else {
+        let Some(page) = PhysPage::alloc() else {
             panic!("kalloc");
         };
-        let pa = pa.as_ptr();
         let va = kstack(i);
-        unsafe { kpgtbl.kvmmap(va, pa as u64, PGSIZE, (PTE_R | PTE_W) as c_int) };
+        unsafe { kpgtbl.kvmmap(va, page.into_addr(), PGSIZE, (PTE_R | PTE_W) as c_int) };
         i += 1;
     }
 }
