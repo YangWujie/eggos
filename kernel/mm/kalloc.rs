@@ -6,7 +6,6 @@ use core::ptr::{self, NonNull};
 
 use crate::arch::riscv::PGSIZE as PGSIZE_U64;
 use crate::param::PHYSTOP as PHYSTOP_U64;
-use crate::string::{copy_raw, fill_raw};
 use crate::sync::spinlock::SpinLock;
 
 const PGSIZE: usize = PGSIZE_U64 as usize;
@@ -46,7 +45,7 @@ unsafe fn free_page(ptr: *mut u8) {
     validate_page(ptr);
 
     // Fill with junk to catch dangling references.
-    unsafe { fill_raw(ptr, 1, PGSIZE) };
+    unsafe { core::slice::from_raw_parts_mut(ptr, PGSIZE) }.fill(1);
 
     let r = ptr.cast::<Run>();
     let mut freelist = KMEM.lock();
@@ -93,8 +92,9 @@ impl PhysPage {
         };
 
         let ptr = NonNull::new(r.cast::<u8>())?;
-        unsafe { fill_raw(ptr.as_ptr(), 5, PGSIZE) };
-        Some(Self { ptr })
+        let mut page = Self { ptr };
+        page.fill(5);
+        Some(page)
     }
 
     #[inline]
@@ -134,7 +134,7 @@ impl PhysPage {
     }
 
     pub(crate) fn fill(&mut self, value: u8) {
-        unsafe { fill_raw(self.as_ptr(), value, PGSIZE) };
+        self.bytes_mut().fill(value);
     }
 
     pub(crate) fn zero(&mut self) {
@@ -147,7 +147,7 @@ impl PhysPage {
     ///
     /// `src_pa` must be a valid page-aligned physical address of a full page.
     pub(crate) unsafe fn copy_from_phys(&mut self, src_pa: u64) {
-        unsafe { copy_raw(self.as_ptr(), src_pa as *const u8, PGSIZE) };
+        unsafe { ptr::copy(src_pa as *const u8, self.as_ptr(), PGSIZE) };
     }
 
     /// Reconstruct ownership of a physical page previously transferred out of

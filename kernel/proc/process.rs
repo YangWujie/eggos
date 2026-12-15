@@ -21,7 +21,7 @@ use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::{CopySource, CopyTarget, PageTable, UserAddr};
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::{load, ExecArgs};
-use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
+use crate::string::{copy_cstr, cstr_as_str};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -159,13 +159,8 @@ impl TrapframePage {
     }
 
     fn copy_from(&mut self, src: &TrapframePage) {
-        unsafe {
-            copy_raw(
-                self.page.as_ptr(),
-                src.page.as_ptr(),
-                core::mem::size_of::<Trapframe>(),
-            );
-        }
+        let len = core::mem::size_of::<Trapframe>();
+        self.page.bytes_mut()[..len].copy_from_slice(&src.page.bytes()[..len]);
     }
 }
 
@@ -813,9 +808,8 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     }
     unsafe { (*np).cwd = (*p).cwd.as_ref().map(InodeRef::dup) };
 
-    unsafe {
-        copy_cstr_raw((*np).name.as_mut_ptr(), (*p).name.as_ptr(), 16);
-    }
+    let parent_name = unsafe { (*p).name };
+    unsafe { copy_cstr(&mut (*np).name, &parent_name) };
 
     let pid = np_guard.pid();
     drop(np_guard);

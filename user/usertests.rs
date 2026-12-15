@@ -3,6 +3,7 @@
 
 //! Rust port of xv6's `usertests`: test bodies followed by the test runner.
 
+use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
 use xv6user::sys;
 use xv6user::{
@@ -19,22 +20,49 @@ const PGSIZE: usize = 4096;
 const MAXVA: usize = 1 << 38;
 const SBRK_ERROR: isize = -1;
 
+/// Single-threaded scratch storage shared by tests, like the C globals.
+struct Scratch<const N: usize> {
+    bytes: UnsafeCell<[u8; N]>,
+}
+
+// SAFETY: xv6 user programs are single-threaded, so tests access scratch
+// storage sequentially.
+unsafe impl<const N: usize> Sync for Scratch<N> {}
+
+impl<const N: usize> Scratch<N> {
+    const fn new() -> Self {
+        Self {
+            bytes: UnsafeCell::new([0; N]),
+        }
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.bytes.get().cast::<u8>()
+    }
+
+    fn slice_mut(&self, n: usize) -> &'static mut [u8] {
+        assert!(n <= N, "scratch slice too large");
+        // SAFETY: tests run single-threaded and only one slice is live at a time.
+        unsafe { core::slice::from_raw_parts_mut(self.as_ptr(), n) }
+    }
+}
+
 // Global scratch buffer shared by many tests, like the C `char buf[BUFSZ]`.
-static mut BUF: [u8; BUFSZ] = [0; BUFSZ];
+static BUF: Scratch<BUFSZ> = Scratch::new();
 // `uninit` for bsstest; must not be explicitly zero-initialized by the program,
 // but in Rust a static array is automatically zero-initialized in .bss.
-static mut UNINIT: [u8; 10000] = [0; 10000];
+static UNINIT: Scratch<10000> = Scratch::new();
 
 fn buf() -> *mut u8 {
-    ptr::addr_of_mut!(BUF) as *mut u8
+    BUF.as_ptr()
 }
 
 fn buf_slice(n: usize) -> &'static mut [u8] {
-    unsafe { core::slice::from_raw_parts_mut(buf(), n) }
+    BUF.slice_mut(n)
 }
 
 fn uninit_ptr() -> *mut u8 {
-    ptr::addr_of_mut!(UNINIT) as *mut u8
+    UNINIT.as_ptr()
 }
 
 fn memset(p: *mut u8, c: u8, n: usize) {

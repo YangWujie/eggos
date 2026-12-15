@@ -1,10 +1,10 @@
 //! Kernel memory and string routines.
 //!
-//! Provides idiomatic Rust slice helpers, raw pointer helpers for kernel
-//! internals, and the compiler-builtin memory intrinsics (`memset`, `memcmp`,
-//! `bcmp`, `memmove`, `memcpy`) required in `#![no_std]`.
+//! Provides idiomatic Rust slice helpers and the compiler-builtin memory
+//! intrinsics (`memset`, `memcmp`, `bcmp`, `memmove`, `memcpy`) required in
+//! `#![no_std]`.
 //!
-//! The low-level byte loops use volatile accesses so LLVM does not turn them
+//! Private raw byte loops use volatile accesses so LLVM does not turn them
 //! back into calls to `memcpy`, `memmove`, or `memset`, which would recurse
 //! into these same implementations.
 
@@ -95,16 +95,12 @@ pub fn cstr_as_str(buf: &[u8]) -> &str {
     core::str::from_utf8(&buf[..c_str_len(buf)]).unwrap_or("?")
 }
 
-// ---------------------------------------------------------------------------
-// Raw helpers for pointer-based kernel code
-// ---------------------------------------------------------------------------
-
 /// Fill `len` bytes at `dst` with `value`.
 ///
 /// # Safety
 ///
 /// `dst` must be valid for writes of `len` bytes.
-pub(crate) unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
+unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
     let mut i = 0usize;
     while i < len {
         unsafe { write_volatile(dst.add(i), value) };
@@ -117,7 +113,7 @@ pub(crate) unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
 /// # Safety
 ///
 /// Both pointers must be valid for reads of `len` bytes.
-pub(crate) unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
+unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
     let mut i = 0usize;
     while i < len {
         let x = unsafe { read_volatile(a.add(i)) };
@@ -136,7 +132,7 @@ pub(crate) unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 
 ///
 /// `dst` must be valid for writes and `src` for reads of `len` bytes. The
 /// ranges may overlap.
-pub(crate) unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
+unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
     if len == 0 {
         return;
     }
@@ -158,29 +154,6 @@ pub(crate) unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
             i += 1;
         }
     }
-}
-
-/// Copy a C-style string with `safestrcpy` semantics.
-///
-/// # Safety
-///
-/// `dst` must be valid for writes of `cap` bytes. `src` must be valid for reads
-/// up to `cap - 1` bytes or until a NUL byte.
-pub(crate) unsafe fn copy_cstr_raw(dst: *mut u8, src: *const u8, cap: usize) {
-    if cap == 0 {
-        return;
-    }
-
-    let mut i = 0usize;
-    while i + 1 < cap {
-        let c = unsafe { read_volatile(src.add(i)) };
-        unsafe { write_volatile(dst.add(i), c) };
-        if c == 0 {
-            return;
-        }
-        i += 1;
-    }
-    unsafe { write_volatile(dst.add(i), 0) };
 }
 
 // ---------------------------------------------------------------------------

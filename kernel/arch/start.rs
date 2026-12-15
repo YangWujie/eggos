@@ -1,6 +1,7 @@
 //! Machine-mode entry setup, replacing the original `start.c`.
 
 use core::arch::asm;
+use core::cell::UnsafeCell;
 
 use crate::arch::riscv::{
     r_mcounteren, r_menvcfg, r_mhartid, r_mstatus, r_sie, r_time, w_mcounteren, w_medeleg,
@@ -14,12 +15,16 @@ use crate::param::NCPU;
 ///
 /// `entry.S` computes `stack0 + (hartid + 1) * 4096`, so this symbol must keep
 /// the name `stack0` and remain 16-byte aligned.
-#[repr(align(16))]
+#[repr(C, align(16))]
 #[allow(dead_code)]
-struct Stack([u8; PGSIZE as usize * NCPU]);
+struct Stack(UnsafeCell<[u8; PGSIZE as usize * NCPU]>);
+
+// SAFETY: `entry.S` assigns each hart its own disjoint 4 KiB slice of
+// `stack0` before any Rust code runs; Rust never accesses it directly.
+unsafe impl Sync for Stack {}
 
 #[export_name = "stack0"]
-static mut STACK0: Stack = Stack([0; PGSIZE as usize * NCPU]);
+static STACK0: Stack = Stack(UnsafeCell::new([0; PGSIZE as usize * NCPU]));
 
 /// Ask each hart to generate timer interrupts.
 fn timerinit() {

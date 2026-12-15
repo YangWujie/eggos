@@ -11,7 +11,6 @@ use crate::error::{Errno, KResult};
 use crate::mm::kalloc::PhysPage;
 use crate::param::{KERNBASE, PHYSTOP, PLIC, TRAMPOLINE, UART0, VIRTIO0};
 use crate::proc::process::proc_mapstacks;
-use crate::string::copy_raw;
 use crate::sync::spinlock::SpinLock;
 
 type Pte = u64;
@@ -353,7 +352,7 @@ impl PageTable {
                 n = len;
             }
 
-            unsafe { copy_raw((pa0 + (dstva - va0)) as *mut u8, src, n as usize) };
+            unsafe { ptr::copy(src, (pa0 + (dstva - va0)) as *mut u8, n as usize) };
 
             len -= n;
             src = unsafe { src.add(n as usize) };
@@ -383,7 +382,7 @@ impl PageTable {
                 n = len;
             }
 
-            unsafe { copy_raw(dst, (pa0 + (srcva - va0)) as *const u8, n as usize) };
+            unsafe { ptr::copy((pa0 + (srcva - va0)) as *const u8, dst, n as usize) };
 
             len -= n;
             dst = unsafe { dst.add(n as usize) };
