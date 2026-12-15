@@ -16,6 +16,50 @@ use crate::sync::spinlock::SpinLock;
 
 type Pte = u64;
 
+/// A user virtual address supplied across the syscall boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UserAddr(u64);
+
+impl UserAddr {
+    #[inline]
+    pub(crate) const fn new(addr: u64) -> Self {
+        Self(addr)
+    }
+
+    #[inline]
+    pub(crate) const fn is_null(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    pub(crate) const fn wrapping_add(self, offset: u64) -> Self {
+        Self(self.0.wrapping_add(offset))
+    }
+
+    /// Validate that `[self, self + len)` lies within the process's user space.
+    #[inline]
+    pub(crate) fn check_range(self, psz: u64, len: u64) -> KResult<()> {
+        if self.0 >= psz || self.0.checked_add(len).is_none_or(|end| end > psz) {
+            Err(Errno::Fault)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Source memory for a copy into kernel-owned storage.
+#[derive(Clone, Copy)]
+pub(crate) enum CopySource<'a> {
+    User(UserAddr),
+    Kernel(&'a [u8]),
+}
+
+/// Destination memory for a copy out of kernel-owned storage.
+pub(crate) enum CopyTarget<'a> {
+    User(UserAddr),
+    Kernel(&'a mut [u8]),
+}
+
 /// A typed handle to an Sv39 page-table root page.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PageTable {
@@ -263,15 +307,25 @@ impl PageTable {
         unsafe { *pte &= !PTE_U };
     }
 
-    pub(crate) unsafe fn copyout(
+    pub(crate) fn copyout(&self, psz: u64, dst: UserAddr, src: &[u8]) -> KResult<()> {
+        self.copyout_raw(psz, dst.0, src.as_ptr(), src.len() as u64)
+    }
+
+    /// Copy one value's object representation to user memory.
+    pub(crate) fn copyout_value<T>(&self, psz: u64, dst: UserAddr, value: &T) -> KResult<()> {
+        let bytes = unsafe {
+            core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>())
+        };
+        self.copyout(psz, dst, bytes)
+    }
+
+    fn copyout_raw(
         &self,
         psz: u64,
         mut dstva: u64,
-        src: *const u8,
+        mut src: *const u8,
         mut len: u64,
     ) -> KResult<()> {
-        let mut src = src;
-
         while len > 0 {
             let va0 = pg_round_down(dstva);
             if va0 >= MAXVA {
@@ -309,15 +363,11 @@ impl PageTable {
         Ok(())
     }
 
-    pub(crate) unsafe fn copyin(
-        &self,
-        psz: u64,
-        dst: *mut u8,
-        mut srcva: u64,
-        mut len: u64,
-    ) -> KResult<()> {
-        let mut dst = dst;
+    pub(crate) fn copyin(&self, psz: u64, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
+        self.copyin_raw(psz, dst.as_mut_ptr(), src.0, dst.len() as u64)
+    }
 
+    fn copyin_raw(&self, psz: u64, mut dst: *mut u8, mut srcva: u64, mut len: u64) -> KResult<()> {
         while len > 0 {
             let va0 = pg_round_down(srcva);
             let pa0 = match unsafe { self.walkaddr(va0) } {
@@ -343,17 +393,12 @@ impl PageTable {
         Ok(())
     }
 
-    pub(crate) unsafe fn copyinstr(
-        &self,
-        psz: u64,
-        dst: *mut u8,
-        mut srcva: u64,
-        mut max: u64,
-    ) -> KResult<()> {
-        let mut dst = dst;
+    pub(crate) fn copyinstr(&self, psz: u64, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
+        let mut srcva = src.0;
+        let mut copied = 0usize;
         let mut got_null = false;
 
-        while !got_null && max > 0 {
+        while !got_null && copied < dst.len() {
             let va0 = pg_round_down(srcva);
             let pa0 = match unsafe { self.walkaddr(va0) } {
                 Some(pa) => pa,
@@ -364,23 +409,23 @@ impl PageTable {
             };
 
             let mut n = PGSIZE - (srcva - va0);
-            if n > max {
-                n = max;
+            let remaining = (dst.len() - copied) as u64;
+            if n > remaining {
+                n = remaining;
             }
 
             let mut p = (pa0 + (srcva - va0)) as *const u8;
             while n > 0 {
                 let c = unsafe { *p };
                 if c == 0 {
-                    unsafe { *dst = 0 };
+                    dst[copied] = 0;
                     got_null = true;
                     break;
                 }
-                unsafe { *dst = c };
+                dst[copied] = c;
+                copied += 1;
                 n -= 1;
-                max -= 1;
                 p = unsafe { p.add(1) };
-                dst = unsafe { dst.add(1) };
             }
 
             srcva = va0 + PGSIZE;

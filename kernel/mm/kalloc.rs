@@ -102,6 +102,18 @@ impl PhysPage {
         self.ptr.as_ptr()
     }
 
+    /// Borrow the full page as a byte slice.
+    #[inline]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), PGSIZE) }
+    }
+
+    /// Mutably borrow the full page as a byte slice.
+    #[inline]
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), PGSIZE) }
+    }
+
     #[inline]
     pub(crate) fn addr(&self) -> u64 {
         self.ptr.as_ptr() as u64

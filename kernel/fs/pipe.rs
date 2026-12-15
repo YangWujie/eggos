@@ -6,6 +6,7 @@ use core::ptr::{self, NonNull};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind, FileRef};
 use crate::mm::kalloc::PhysPage;
+use crate::mm::vm::UserAddr;
 use crate::param::PIPESIZE;
 use crate::proc::process::{myproc, wakeup};
 use crate::sync::spinlock::SpinLock;
@@ -51,11 +52,11 @@ impl PipeEnd {
         self.pi.as_ptr()
     }
 
-    pub(crate) unsafe fn read(&self, addr: u64, n: c_int) -> KResult<c_int> {
+    pub(crate) unsafe fn read(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
         unsafe { piperead(self.as_ptr(), addr, n) }
     }
 
-    pub(crate) unsafe fn write(&self, addr: u64, n: c_int) -> KResult<c_int> {
+    pub(crate) unsafe fn write(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
         unsafe { pipewrite(self.as_ptr(), addr, n) }
     }
 }
@@ -109,7 +110,7 @@ unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     }
 }
 
-unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
+unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
     let mut i = 0 as c_int;
@@ -124,18 +125,18 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
             unsafe { wakeup(ptr::addr_of_mut!((*pi).nread).cast::<c_void>()) };
             guard = guard.sleep(unsafe { ptr::addr_of!((*pi).nwrite).cast::<c_void>() });
         } else {
-            let mut ch = 0u8;
-            if unsafe {
-                pr.pagetable()
-                    .copyin(pr.sz(), &mut ch, addr.wrapping_add(i as u64), 1)
-            }
-            .is_err()
+            let mut buf = [0u8; 1];
+            if pr
+                .pagetable()
+                .copyin(pr.sz(), addr.wrapping_add(i as u64), &mut buf)
+                .is_err()
             {
                 if i == 0 {
                     return Err(Errno::Fault);
                 }
                 break;
             }
+            let ch = buf[0];
 
             unsafe {
                 let index = ((*pi).nwrite as usize) % PIPESIZE;
@@ -151,7 +152,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
     Ok(i)
 }
 
-unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
+unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
     let pr = unsafe { myproc() };
     let mut guard = unsafe { (*pi).lock.lock() };
 
@@ -178,11 +179,10 @@ unsafe fn piperead(pi: *mut Pipe, addr: u64, n: c_int) -> KResult<c_int> {
             (*pi).data[index]
         };
 
-        if unsafe {
-            pr.pagetable()
-                .copyout(pr.sz(), addr.wrapping_add(i as u64), &ch, 1)
-        }
-        .is_err()
+        if pr
+            .pagetable()
+            .copyout(pr.sz(), addr.wrapping_add(i as u64), &[ch])
+            .is_err()
         {
             if i == 0 {
                 return Err(Errno::Fault);

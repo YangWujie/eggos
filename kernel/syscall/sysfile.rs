@@ -1,10 +1,8 @@
 //! Filesystem-related system calls.
 
-use core::ffi::{c_char, c_int};
-use core::ptr;
+use core::ffi::c_int;
 
 use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
-use crate::arch::riscv::PGSIZE as PGSIZE_U64;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind};
 use crate::fs::log::Txn;
@@ -13,11 +11,9 @@ use crate::fs::vfs::{ialloc, name_eq, namei, nameiparent, InodeRef, LockedInode,
 use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::PhysPage;
 use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
-use crate::proc::exec::load;
+use crate::proc::exec::{load, ExecArgs};
 use crate::proc::process::{fd_get, fd_init, fd_install, fd_take, myproc};
-use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr, fetchstr};
-
-const PGSIZE: usize = PGSIZE_U64 as usize;
+use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr};
 
 unsafe fn argfd(n: usize) -> Option<c_int> {
     let fd = unsafe { arg_i32(n) };
@@ -364,27 +360,16 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     Ok(0)
 }
 
-struct ArgvPages {
-    ptrs: [*mut c_char; MAXARG],
-    pages: [Option<PhysPage>; MAXARG],
-}
-
-impl ArgvPages {
-    const fn new() -> Self {
-        Self {
-            ptrs: [ptr::null_mut(); MAXARG],
-            pages: [const { None }; MAXARG],
-        }
-    }
-}
-
 pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let uargv = unsafe { arg_addr(1) };
-    let mut argv = ArgvPages::new();
+    let mut argv = ExecArgs::new();
 
     unsafe { arg_str(0, &mut path)? };
 
+    let p = unsafe { myproc() };
+    let sz = p.sz();
+    let pt = p.pagetable();
     let mut i = 0usize;
     loop {
         if i >= MAXARG {
@@ -392,23 +377,19 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         }
 
         let uarg = unsafe { fetchaddr(uargv.wrapping_add((i * 8) as u64))? };
-        if uarg == 0 {
-            argv.ptrs[i] = ptr::null_mut();
+        if uarg.is_null() {
             break;
         }
 
-        let Some(page) = PhysPage::alloc() else {
+        let Some(mut page) = PhysPage::alloc() else {
             return Err(Errno::NoMem);
         };
-        let p = page.as_ptr().cast::<c_char>();
-        argv.ptrs[i] = p;
-        argv.pages[i] = Some(page);
-
-        unsafe { fetchstr(uarg, p.cast::<u8>(), PGSIZE)? };
+        pt.copyinstr(sz, uarg, page.bytes_mut())?;
+        argv.push(page)?;
         i += 1;
     }
 
-    let ret = unsafe { load(&path, argv.ptrs.as_ptr() as *const *const c_char)? };
+    let ret = unsafe { load(&path, &argv)? };
     Ok(ret as u64)
 }
 
@@ -427,21 +408,8 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
         return Err(Errno::Fault);
     };
 
-    if unsafe {
-        p.pagetable()
-            .copyout(p.sz(), fdarray, &fd0 as *const c_int as *const u8, 4)
-    }
-    .is_err()
-        || unsafe {
-            p.pagetable().copyout(
-                p.sz(),
-                fdarray.wrapping_add(4),
-                &fd1 as *const c_int as *const u8,
-                4,
-            )
-        }
-        .is_err()
-    {
+    let fds = [fd0, fd1];
+    if p.pagetable().copyout_value(p.sz(), fdarray, &fds).is_err() {
         drop(unsafe { fd_take(fd0) });
         drop(unsafe { fd_take(fd1) });
         return Err(Errno::Fault);

@@ -10,6 +10,7 @@ use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{register_dev, Devsw};
+use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
 use crate::proc::process::{either_copyin, either_copyout, myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
 
@@ -60,7 +61,7 @@ pub(crate) unsafe fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-pub(crate) unsafe fn consolewrite(user_src: bool, src: u64, n: c_int) -> KResult<c_int> {
+pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
 
@@ -70,14 +71,10 @@ pub(crate) unsafe fn consolewrite(user_src: bool, src: u64, n: c_int) -> KResult
             nn = n - i;
         }
 
-        if unsafe {
-            either_copyin(
-                buf.as_mut_ptr().cast::<c_void>(),
-                user_src,
-                src.wrapping_add(i as u64),
-                nn as u64,
-            )
-        }
+        if either_copyin(
+            CopySource::User(src.wrapping_add(i as u64)),
+            &mut buf[..nn as usize],
+        )
         .is_err()
         {
             break;
@@ -91,7 +88,7 @@ pub(crate) unsafe fn consolewrite(user_src: bool, src: u64, n: c_int) -> KResult
 }
 
 /// Handle a user-space read from the console.
-pub(crate) unsafe fn consoleread(user_dst: bool, mut dst: u64, n: c_int) -> KResult<c_int> {
+pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> {
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();
@@ -116,10 +113,7 @@ pub(crate) unsafe fn consoleread(user_dst: bool, mut dst: u64, n: c_int) -> KRes
             break;
         }
 
-        let mut cbuf = ch;
-        if unsafe { either_copyout(user_dst, dst, (&mut cbuf as *mut u8).cast::<c_void>(), 1) }
-            .is_err()
-        {
+        if either_copyout(CopyTarget::User(dst), &[ch]).is_err() {
             break;
         }
 

@@ -7,8 +7,9 @@ use crate::abi::{
     SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE, SYS_PIPE, SYS_READ, SYS_SBRK, SYS_SYNC,
     SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
 };
-use crate::error::{Errno, KResult};
+use crate::error::KResult;
 use crate::kprintln;
+use crate::mm::vm::UserAddr;
 use crate::proc::process::myproc;
 use crate::string::cstr_as_str;
 
@@ -50,28 +51,15 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
     table
 };
 
-pub(crate) unsafe fn fetchaddr(addr: u64) -> KResult<u64> {
+/// Fetch an 8-byte pointer value from user memory.
+pub(crate) unsafe fn fetchaddr(addr: UserAddr) -> KResult<UserAddr> {
     let p = unsafe { myproc() };
     let sz = p.sz();
+    addr.check_range(sz, 8)?;
 
-    if addr >= sz || addr.checked_add(8).is_none_or(|end| end > sz) {
-        return Err(Errno::Fault);
-    }
-
-    let mut value = 0u64;
-    unsafe {
-        p.pagetable()
-            .copyin(sz, &mut value as *mut u64 as *mut u8, addr, 8)?
-    };
-    Ok(value)
-}
-
-pub(crate) unsafe fn fetchstr(addr: u64, buf: *mut u8, max: usize) -> KResult<()> {
-    let p = unsafe { myproc() };
-    let sz = p.sz();
-
-    unsafe { p.pagetable().copyinstr(sz, buf, addr, max as u64)? };
-    Ok(())
+    let mut bytes = [0u8; 8];
+    p.pagetable().copyin(sz, addr, &mut bytes)?;
+    Ok(UserAddr::new(u64::from_ne_bytes(bytes)))
 }
 
 unsafe fn argraw(n: usize) -> u64 {
@@ -93,13 +81,14 @@ pub(crate) unsafe fn arg_i32(n: usize) -> c_int {
     unsafe { argraw(n) as c_int }
 }
 
-pub(crate) unsafe fn arg_addr(n: usize) -> u64 {
-    unsafe { argraw(n) }
+pub(crate) unsafe fn arg_addr(n: usize) -> UserAddr {
+    UserAddr::new(unsafe { argraw(n) })
 }
 
 pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
     let addr = unsafe { arg_addr(n) };
-    unsafe { fetchstr(addr, buf.as_mut_ptr(), buf.len()) }
+    let p = unsafe { myproc() };
+    p.pagetable().copyinstr(p.sz(), addr, buf)
 }
 
 pub(crate) unsafe fn syscall() {

@@ -10,6 +10,7 @@ use crate::fs::log::Txn;
 use crate::fs::pipe::PipeEnd;
 use crate::fs::vfs::InodeRef;
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
+use crate::mm::vm::UserAddr;
 use crate::param::{NDEV, NFILE};
 use crate::proc::process::myproc;
 use crate::sync::spinlock::SpinLock;
@@ -17,7 +18,7 @@ use crate::sync::spinlock::SpinLock;
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
 const BSIZE: usize = BSIZE_U32 as usize;
 
-pub(crate) type DevFn = unsafe fn(bool, u64, c_int) -> KResult<c_int>;
+pub(crate) type DevFn = unsafe fn(UserAddr, c_int) -> KResult<c_int>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Devsw {
@@ -146,7 +147,7 @@ impl FileRef {
         }
     }
 
-    pub(crate) unsafe fn stat(&self, addr: u64) -> KResult<()> {
+    pub(crate) unsafe fn stat(&self, addr: UserAddr) -> KResult<()> {
         let p = unsafe { myproc() };
         let f = self.f.as_ptr();
         let mut st = Stat::default();
@@ -159,23 +160,14 @@ impl FileRef {
             FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
         }
 
-        if unsafe {
-            p.pagetable().copyout(
-                p.sz(),
-                addr,
-                &st as *const Stat as *const u8,
-                core::mem::size_of::<Stat>() as u64,
-            )
-        }
-        .is_err()
-        {
+        if p.pagetable().copyout_value(p.sz(), addr, &st).is_err() {
             return Err(Errno::Fault);
         }
 
         Ok(())
     }
 
-    pub(crate) unsafe fn read(&self, addr: u64, n: c_int) -> KResult<c_int> {
+    pub(crate) unsafe fn read(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
         let f = self.f.as_ptr();
         if !unsafe { (*f).readable } || n < 0 {
             return Err(Errno::BadFd);
@@ -188,7 +180,7 @@ impl FileRef {
                     return Err(Errno::Inval);
                 };
                 match dev.read {
-                    Some(read) => unsafe { read(true, addr, n) },
+                    Some(read) => unsafe { read(addr, n) },
                     None => Err(Errno::Inval),
                 }
             }
@@ -205,7 +197,7 @@ impl FileRef {
         }
     }
 
-    pub(crate) unsafe fn write(&self, addr: u64, n: c_int) -> KResult<c_int> {
+    pub(crate) unsafe fn write(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
         let f = self.f.as_ptr();
         if !unsafe { (*f).writable } || n < 0 {
             return Err(Errno::BadFd);
@@ -218,7 +210,7 @@ impl FileRef {
                     return Err(Errno::Inval);
                 };
                 match dev.write {
-                    Some(write) => unsafe { write(true, addr, n) },
+                    Some(write) => unsafe { write(addr, n) },
                     None => Err(Errno::Inval),
                 }
             }

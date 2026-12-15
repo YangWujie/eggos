@@ -160,19 +160,6 @@ pub(crate) unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
     }
 }
 
-/// Return the length of the C-style string at `s`.
-///
-/// # Safety
-///
-/// `s` must point to a NUL-terminated string.
-pub(crate) unsafe fn c_str_len_raw(s: *const u8) -> usize {
-    let mut n = 0usize;
-    while unsafe { read_volatile(s.add(n)) } != 0 {
-        n += 1;
-    }
-    n
-}
-
 /// Copy a C-style string with `safestrcpy` semantics.
 ///
 /// # Safety

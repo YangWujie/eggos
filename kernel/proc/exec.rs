@@ -1,16 +1,51 @@
 //! ELF executable loading and `exec`.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 
 use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
 use crate::elf::{validate_elf_header, validate_load_segment, Elfhdr, Proghdr, ELF_PROG_LOAD};
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei, LockedInode};
-use crate::mm::vm::PageTable;
+use crate::mm::kalloc::PhysPage;
+use crate::mm::vm::{PageTable, UserAddr};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
-use crate::string::{c_str_len, c_str_len_raw};
+use crate::string::c_str_len;
+
+/// Owned, NUL-terminated argument strings collected for `exec`.
+pub(crate) struct ExecArgs {
+    pages: [Option<PhysPage>; MAXARG],
+    len: usize,
+}
+
+impl ExecArgs {
+    pub(crate) const fn new() -> Self {
+        Self {
+            pages: [const { None }; MAXARG],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, page: PhysPage) -> KResult<()> {
+        let Some(slot) = self.pages.get_mut(self.len) else {
+            return Err(Errno::Fault);
+        };
+        *slot = Some(page);
+        self.len += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    fn get(&self, index: usize) -> Option<&[u8]> {
+        self.pages.get(index)?.as_ref().map(PhysPage::bytes)
+    }
+}
 
 fn bytes_mut<T>(value: &mut T) -> &mut [u8] {
     unsafe {
@@ -53,7 +88,7 @@ unsafe fn loadseg(
     Ok(())
 }
 
-pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_int> {
+pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
     let path = &path[..c_str_len(path)];
     let mut p = unsafe { myproc() };
     let mut pagetable: Option<PageTable> = None;
@@ -145,19 +180,18 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
 
         let mut sp = sz;
         let stackbase = sp - USERSTACK * PGSIZE;
-        let mut ustack = [0u64; MAXARG + 1];
+        let mut ustack = [0u8; (MAXARG + 1) * core::mem::size_of::<u64>()];
         let mut argc = 0usize;
 
-        loop {
+        while argc < argv.len() {
             if argc >= MAXARG {
                 break 'body -1;
             }
-            let arg = unsafe { *argv.add(argc) };
-            if arg.is_null() {
-                break;
-            }
+            let Some(arg) = argv.get(argc) else {
+                break 'body -1;
+            };
 
-            let len = unsafe { c_str_len_raw(arg) } as u64;
+            let len = c_str_len(arg) as u64;
             let Some(next_sp) = len.checked_add(1).and_then(|n| sp.checked_sub(n)) else {
                 break 'body -1;
             };
@@ -165,21 +199,20 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
             if sp < stackbase {
                 break 'body -1;
             }
-            if unsafe { pt.copyout(sz, sp, arg, len + 1) }.is_err() {
+            let Some(bytes) = arg.get(..(len as usize + 1)) else {
+                break 'body -1;
+            };
+            if pt.copyout(sz, UserAddr::new(sp), bytes).is_err() {
                 break 'body -1;
             }
 
-            let Some(slot) = ustack.get_mut(argc) else {
-                break 'body -1;
-            };
-            *slot = sp;
+            let slot_start = argc * 8;
+            ustack[slot_start..slot_start + 8].copy_from_slice(&sp.to_ne_bytes());
             argc += 1;
         }
 
-        let Some(term) = ustack.get_mut(argc) else {
-            break 'body -1;
-        };
-        *term = 0;
+        let terminator_start = argc * 8;
+        ustack[terminator_start..terminator_start + 8].copy_from_slice(&0u64.to_ne_bytes());
         let Some(next_sp) = sp.checked_sub((argc as u64 + 1) * 8) else {
             break 'body -1;
         };
@@ -187,7 +220,9 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
         if sp < stackbase {
             break 'body -1;
         }
-        if unsafe { pt.copyout(sz, sp, ustack.as_ptr() as *const u8, (argc as u64 + 1) * 8) }
+        let ustack_end = (argc + 1) * 8;
+        if pt
+            .copyout(sz, UserAddr::new(sp), &ustack[..ustack_end])
             .is_err()
         {
             break 'body -1;

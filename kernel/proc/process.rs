@@ -18,9 +18,9 @@ use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::PageTable;
+use crate::mm::vm::{CopySource, CopyTarget, PageTable, UserAddr};
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
-use crate::proc::exec::load;
+use crate::proc::exec::{load, ExecArgs};
 use crate::string::{copy_cstr_raw, copy_raw, cstr_as_str};
 use crate::sync::spinlock::SpinLock;
 
@@ -887,7 +887,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
     panic!("zombie exit");
 }
 
-pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
+pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
     let p = unsafe { myproc_ptr() };
     let p_slot = NonNull::new(p);
     let p_pt = unsafe { (*p).pagetable.expect("process pagetable") };
@@ -907,16 +907,10 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
                 let pid = child.pid();
                 let xstate = child.xstate();
 
-                if addr != 0
-                    && unsafe {
-                        p_pt.copyout(
-                            (*p).sz,
-                            addr,
-                            &xstate as *const c_int as *const u8,
-                            core::mem::size_of::<c_int>() as u64,
-                        )
-                    }
-                    .is_err()
+                if !addr.is_null()
+                    && p_pt
+                        .copyout_value(unsafe { (*p).sz }, addr, &xstate)
+                        .is_err()
                 {
                     return Err(Errno::Fault);
                 }
@@ -1030,9 +1024,12 @@ pub(crate) unsafe fn forkret() {
     if FIRST_FORKRET.swap(false, Ordering::Relaxed) {
         unsafe { fsinit(ROOTDEV as c_int) };
 
-        let init = c"/init";
-        let argv = [init.as_ptr(), ptr::null()];
-        let argc = unsafe { load(b"/init", argv.as_ptr()) }.unwrap_or(-1);
+        let mut init_arg = PhysPage::alloc().expect("init argv page");
+        let init_cstr = b"/init\0";
+        init_arg.bytes_mut()[..init_cstr.len()].copy_from_slice(init_cstr);
+        let mut argv = ExecArgs::new();
+        argv.push(init_arg).expect("init argv");
+        let argc = unsafe { load(b"/init", &argv) }.unwrap_or(-1);
         let mut current = unsafe { myproc() };
         current.trapframe_mut().a0 = argc as u64;
         if argc == -1 {
@@ -1107,35 +1104,35 @@ unsafe fn killed(p: *mut Proc) -> bool {
     guard.killed()
 }
 
-pub(crate) unsafe fn either_copyout(
-    user_dst: bool,
-    dst: u64,
-    src: *mut c_void,
-    len: u64,
-) -> KResult<()> {
-    let p = unsafe { myproc_ptr() };
-    if user_dst {
-        let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
-        unsafe { pagetable.copyout((*p).sz, dst, src.cast::<u8>(), len) }
-    } else {
-        unsafe { copy_raw(dst as *mut u8, src.cast::<u8>(), len as usize) };
-        Ok(())
+pub(crate) fn either_copyout(dst: CopyTarget<'_>, src: &[u8]) -> KResult<()> {
+    match dst {
+        CopyTarget::User(addr) => {
+            let p = unsafe { myproc() };
+            p.pagetable().copyout(p.sz(), addr, src)
+        }
+        CopyTarget::Kernel(dst) => {
+            if dst.len() != src.len() {
+                return Err(Errno::Fault);
+            }
+            dst.copy_from_slice(src);
+            Ok(())
+        }
     }
 }
 
-pub(crate) unsafe fn either_copyin(
-    dst: *mut c_void,
-    user_src: bool,
-    src: u64,
-    len: u64,
-) -> KResult<()> {
-    let p = unsafe { myproc_ptr() };
-    if user_src {
-        let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
-        unsafe { pagetable.copyin((*p).sz, dst.cast::<u8>(), src, len) }
-    } else {
-        unsafe { copy_raw(dst.cast::<u8>(), src as *const u8, len as usize) };
-        Ok(())
+pub(crate) fn either_copyin(src: CopySource<'_>, dst: &mut [u8]) -> KResult<()> {
+    match src {
+        CopySource::User(addr) => {
+            let p = unsafe { myproc() };
+            p.pagetable().copyin(p.sz(), addr, dst)
+        }
+        CopySource::Kernel(src) => {
+            if src.len() != dst.len() {
+                return Err(Errno::Fault);
+            }
+            dst.copy_from_slice(src);
+            Ok(())
+        }
     }
 }
 

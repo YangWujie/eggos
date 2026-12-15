@@ -1,7 +1,7 @@
 //! File system: blocks, inodes, directories, and path lookup.
 
 use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
 use crate::abi::Stat;
@@ -13,6 +13,7 @@ use crate::fs_layout::{
     ROOTDEV, ROOTINO, T_DIR,
 };
 use crate::kprintln;
+use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
 use crate::param::NINODE;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
 use crate::string::{c_str_len, copy_raw, fill_raw};
@@ -416,13 +417,7 @@ impl<'a> LockedInode<'a> {
         st.size = self.size() as u64;
     }
 
-    fn read_impl(
-        &mut self,
-        user_dst: bool,
-        mut dst: u64,
-        mut off: u32,
-        mut n: u32,
-    ) -> KResult<u32> {
+    fn read_impl(&mut self, mut dst: CopyTarget<'_>, mut off: u32, mut n: u32) -> KResult<u32> {
         let size = self.size();
         let end = match off.checked_add(n) {
             Some(end) => end,
@@ -442,27 +437,36 @@ impl<'a> LockedInode<'a> {
             };
             let bp = bread(self.dev(), addr);
             let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
-            let src = unsafe {
-                bp.data()
-                    .as_ptr()
-                    .add((off % BSIZE) as usize)
-                    .cast::<c_void>()
-                    .cast_mut()
+            let start = (off % BSIZE) as usize;
+            let end = start + m as usize;
+            let Some(src) = bp.data().get(start..end) else {
+                break;
             };
 
-            if unsafe { either_copyout(user_dst, dst, src, m as u64) }.is_err() {
+            let chunk_dst = match &mut dst {
+                CopyTarget::User(addr) => CopyTarget::User(addr.wrapping_add(tot as u64)),
+                CopyTarget::Kernel(buf) => {
+                    let start = tot as usize;
+                    let end = start + m as usize;
+                    let Some(slot) = buf.get_mut(start..end) else {
+                        return Err(Errno::Fault);
+                    };
+                    CopyTarget::Kernel(slot)
+                }
+            };
+
+            if either_copyout(chunk_dst, src).is_err() {
                 return Err(Errno::Fault);
             }
 
             tot += m;
             off += m;
-            dst += m as u64;
         }
 
         Ok(tot)
     }
 
-    fn write_impl(&mut self, user_src: bool, mut src: u64, mut off: u32, n: u32) -> KResult<u32> {
+    fn write_impl(&mut self, src: CopySource<'_>, mut off: u32, n: u32) -> KResult<u32> {
         let size = self.size();
         let end = match off.checked_add(n) {
             Some(end) => end,
@@ -479,14 +483,25 @@ impl<'a> LockedInode<'a> {
             };
             let mut bp = bread(self.dev(), addr);
             let m = core::cmp::min(n - tot, BSIZE - off % BSIZE);
-            let dst = unsafe {
-                bp.data_mut()
-                    .as_mut_ptr()
-                    .add((off % BSIZE) as usize)
-                    .cast::<c_void>()
+            let start = (off % BSIZE) as usize;
+            let end = start + m as usize;
+            let Some(dst) = bp.data_mut().get_mut(start..end) else {
+                break;
             };
 
-            if unsafe { either_copyin(dst, user_src, src, m as u64) }.is_err() {
+            let chunk_src = match src {
+                CopySource::User(addr) => CopySource::User(addr.wrapping_add(tot as u64)),
+                CopySource::Kernel(bytes) => {
+                    let start = tot as usize;
+                    let end = start + m as usize;
+                    let Some(part) = bytes.get(start..end) else {
+                        return Err(Errno::Fault);
+                    };
+                    CopySource::Kernel(part)
+                }
+            };
+
+            if either_copyin(chunk_src, dst).is_err() {
                 log_write(&mut bp);
                 break;
             }
@@ -494,7 +509,6 @@ impl<'a> LockedInode<'a> {
             log_write(&mut bp);
             tot += m;
             off += m;
-            src += m as u64;
         }
 
         if off > self.size() {
@@ -507,20 +521,20 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn read_kernel(&mut self, dst: &mut [u8], off: u32) -> KResult<u32> {
         let n = u32::try_from(dst.len()).map_err(|_| Errno::Inval)?;
-        self.read_impl(false, dst.as_mut_ptr() as u64, off, n)
+        self.read_impl(CopyTarget::Kernel(dst), off, n)
     }
 
-    pub(crate) fn read_user(&mut self, dst: u64, off: u32, n: u32) -> KResult<u32> {
-        self.read_impl(true, dst, off, n)
+    pub(crate) fn read_user(&mut self, dst: UserAddr, off: u32, n: u32) -> KResult<u32> {
+        self.read_impl(CopyTarget::User(dst), off, n)
     }
 
     pub(crate) fn write_kernel(&mut self, src: &[u8], off: u32) -> KResult<u32> {
         let n = u32::try_from(src.len()).map_err(|_| Errno::Inval)?;
-        self.write_impl(false, src.as_ptr() as u64, off, n)
+        self.write_impl(CopySource::Kernel(src), off, n)
     }
 
-    pub(crate) fn write_user(&mut self, src: u64, off: u32, n: u32) -> KResult<u32> {
-        self.write_impl(true, src, off, n)
+    pub(crate) fn write_user(&mut self, src: UserAddr, off: u32, n: u32) -> KResult<u32> {
+        self.write_impl(CopySource::User(src), off, n)
     }
 
     pub(crate) fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
