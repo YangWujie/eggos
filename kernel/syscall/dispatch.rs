@@ -76,7 +76,7 @@ pub(crate) unsafe fn fetchstr(addr: u64, buf: *mut u8, max: usize) -> KResult<()
 
 unsafe fn argraw(n: usize) -> u64 {
     let p = unsafe { myproc() };
-    let tf = unsafe { &*p.trapframe() };
+    let tf = p.trapframe();
 
     match n {
         0 => tf.a0,
@@ -103,14 +103,13 @@ pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
 }
 
 pub(crate) unsafe fn syscall() {
-    let p = unsafe { myproc() };
-    let tf = p.trapframe();
-    let num = unsafe { (*tf).a7 } as c_int;
+    let mut p = unsafe { myproc() };
+    let num = p.trapframe().a7 as c_int;
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
         if let Some(f) = SYSCALLS[num as usize] {
             let value = unsafe { f() };
-            unsafe { (*tf).a0 = value.unwrap_or(u64::MAX) };
+            p.trapframe_mut().a0 = value.unwrap_or(u64::MAX);
             return;
         }
     }
@@ -121,5 +120,5 @@ pub(crate) unsafe fn syscall() {
         cstr_as_str(p.name()),
         num
     );
-    unsafe { (*tf).a0 = u64::MAX };
+    p.trapframe_mut().a0 = u64::MAX;
 }

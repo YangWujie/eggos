@@ -77,7 +77,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
                 break 'body -1;
             }
 
-            let pt = match unsafe { proc_pagetable(p.trapframe()) } {
+            let pt = match unsafe { proc_pagetable(p.trapframe_page()) } {
                 Some(pt) => pt,
                 None => break 'body -1,
             };
@@ -193,7 +193,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
             break 'body -1;
         }
 
-        unsafe { (*p.trapframe()).a1 = sp };
+        p.trapframe_mut().a1 = sp;
 
         let last = match path.iter().rposition(|&b| b == b'/') {
             Some(index) => &path[index + 1..],
@@ -203,12 +203,13 @@ pub(crate) unsafe fn load(path: &[u8], argv: *const *const c_char) -> KResult<c_
 
         let oldpagetable = p.replace_pagetable(pt);
         p.set_sz(sz);
-        unsafe {
-            (*p.trapframe()).epc = elf.entry;
-            (*p.trapframe()).sp = sp;
-            if let Some(old) = oldpagetable {
-                proc_freepagetable(old, oldsz);
-            }
+        {
+            let trapframe = p.trapframe_mut();
+            trapframe.epc = elf.entry;
+            trapframe.sp = sp;
+        }
+        if let Some(old) = oldpagetable {
+            unsafe { proc_freepagetable(old, oldsz) };
         }
 
         argc as c_int

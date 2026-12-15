@@ -54,10 +54,8 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
     unsafe { w_stvec(kernelvec_addr()) };
 
-    let p = unsafe { myproc() };
-    let trapframe = p.trapframe();
-
-    unsafe { (*trapframe).epc = r_sepc() };
+    let mut p = unsafe { myproc() };
+    p.trapframe_mut().epc = unsafe { r_sepc() };
 
     let scause = unsafe { r_scause() };
     let mut which_dev = DevIntr::None;
@@ -68,7 +66,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
             unsafe { exit(-1) };
         }
 
-        unsafe { (*trapframe).epc += 4 };
+        p.trapframe_mut().epc += 4;
 
         // An interrupt will change sepc, scause, and sstatus, so enable
         // interrupts only now that we are done with those registers.
@@ -112,8 +110,8 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 }
 
 pub(crate) unsafe fn prepare_return() {
-    let p = unsafe { myproc() };
-    let trapframe = p.trapframe();
+    let mut p = unsafe { myproc() };
+    let kstack = p.kstack();
 
     unsafe { intr_off() };
 
@@ -122,19 +120,21 @@ pub(crate) unsafe fn prepare_return() {
     let trampoline_uservec = TRAMPOLINE + (uservec_addr - trampoline_addr);
     unsafe { w_stvec(trampoline_uservec) };
 
-    unsafe {
-        (*trapframe).kernel_satp = r_satp();
-        (*trapframe).kernel_sp = p.kstack() + PGSIZE;
-        (*trapframe).kernel_trap = usertrap as *const () as u64;
-        (*trapframe).kernel_hartid = r_tp();
-    }
+    let epc = {
+        let trapframe = p.trapframe_mut();
+        trapframe.kernel_satp = unsafe { r_satp() };
+        trapframe.kernel_sp = kstack + PGSIZE;
+        trapframe.kernel_trap = usertrap as *const () as u64;
+        trapframe.kernel_hartid = unsafe { r_tp() };
+        trapframe.epc
+    };
 
     let mut x = unsafe { r_sstatus() };
     x &= !SSTATUS_SPP;
     x |= SSTATUS_SPIE;
     unsafe {
         w_sstatus(x);
-        w_sepc((*trapframe).epc);
+        w_sepc(epc);
     }
 }
 

@@ -130,19 +130,63 @@ pub struct Trapframe {
     pub(crate) t6: u64,
 }
 
+/// Owned page holding a process's trapframe.
+pub(crate) struct TrapframePage {
+    ptr: NonNull<Trapframe>,
+}
+
+impl TrapframePage {
+    fn alloc() -> Option<Self> {
+        let ptr = (unsafe { kalloc() })?.cast::<Trapframe>();
+        Some(Self { ptr })
+    }
+
+    #[inline]
+    fn page_addr(&self) -> u64 {
+        self.ptr.as_ptr() as u64
+    }
+
+    #[inline]
+    fn frame(&self) -> &Trapframe {
+        unsafe { self.ptr.as_ref() }
+    }
+
+    #[inline]
+    fn frame_mut(&mut self) -> &mut Trapframe {
+        unsafe { self.ptr.as_mut() }
+    }
+
+    fn copy_from(&mut self, src: &TrapframePage) {
+        unsafe {
+            copy_raw(
+                self.ptr.as_ptr().cast::<u8>(),
+                src.ptr.as_ptr().cast::<u8>(),
+                core::mem::size_of::<Trapframe>(),
+            );
+        }
+    }
+}
+
+impl Drop for TrapframePage {
+    fn drop(&mut self) {
+        unsafe { kfree(self.ptr.as_ptr().cast::<c_void>()) };
+    }
+}
+
 #[allow(dead_code)]
 pub struct Proc {
     lock: SpinLock,
     state: ProcState,
+    /// Opaque sleep-channel token; values are only compared, never dereferenced.
     chan: *mut c_void,
     killed: bool,
     xstate: c_int,
     pid: c_int,
-    parent: *mut Proc,
+    parent: Option<NonNull<Proc>>,
     kstack: u64,
     sz: u64,
     pagetable: Option<PageTable>,
-    trapframe: *mut Trapframe,
+    trapframe: Option<TrapframePage>,
     context: Context,
     ofile: [Option<FileRef>; NOFILE],
     cwd: Option<InodeRef>,
@@ -158,11 +202,11 @@ impl Proc {
             killed: false,
             xstate: 0,
             pid: 0,
-            parent: ptr::null_mut(),
+            parent: None,
             kstack: 0,
             sz: 0,
             pagetable: None,
-            trapframe: ptr::null_mut(),
+            trapframe: None,
             context: Context::new(),
             ofile: [const { None }; NOFILE],
             cwd: None,
@@ -181,8 +225,12 @@ pub(crate) struct CurrentProc {
 }
 
 impl CurrentProc {
+    fn slot(&self) -> NonNull<Proc> {
+        self.p.expect("myproc: no current process")
+    }
+
     fn ptr(&self) -> *mut Proc {
-        self.p.expect("myproc: no current process").as_ptr()
+        self.slot().as_ptr()
     }
 
     #[inline]
@@ -216,8 +264,24 @@ impl CurrentProc {
     }
 
     #[inline]
-    pub(crate) fn trapframe(&self) -> *mut Trapframe {
-        unsafe { (*self.ptr()).trapframe }
+    pub(crate) fn trapframe_page(&self) -> &TrapframePage {
+        unsafe { (*self.ptr()).trapframe.as_ref().expect("process trapframe") }
+    }
+
+    #[inline]
+    pub(crate) fn trapframe(&self) -> &Trapframe {
+        self.trapframe_page().frame()
+    }
+
+    #[inline]
+    pub(crate) fn trapframe_mut(&mut self) -> &mut Trapframe {
+        unsafe {
+            (*self.ptr())
+                .trapframe
+                .as_mut()
+                .expect("process trapframe")
+                .frame_mut()
+        }
     }
 
     #[inline]
@@ -253,12 +317,12 @@ impl CurrentProc {
     }
 
     pub(crate) fn killed(&self) -> bool {
-        let guard = ProcGuard::lock(self.p.expect("myproc: no current process"));
+        let guard = ProcGuard::lock(self.slot());
         guard.killed()
     }
 
     pub(crate) fn set_killed(&self) {
-        let mut guard = ProcGuard::lock(self.p.expect("myproc: no current process"));
+        let mut guard = ProcGuard::lock(self.slot());
         guard.set_killed(true);
     }
 }
@@ -477,12 +541,12 @@ impl ProcGuard {
     }
 
     #[inline]
-    fn parent(&self) -> *mut Proc {
+    fn parent(&self) -> Option<NonNull<Proc>> {
         unsafe { (*self.raw()).parent }
     }
 
     #[inline]
-    fn set_parent(&mut self, parent: *mut Proc) {
+    fn set_parent(&mut self, parent: Option<NonNull<Proc>>) {
         unsafe { (*self.raw()).parent = parent };
     }
 }
@@ -604,18 +668,17 @@ unsafe fn allocproc() -> Option<ProcGuard> {
         guard.set_pid(allocpid());
         guard.set_state(ProcState::Used);
 
-        let Some(tf) = (unsafe { kalloc() }).map(|p| p.cast::<Trapframe>()) else {
+        let Some(trapframe) = TrapframePage::alloc() else {
             unsafe { freeproc(&mut guard) };
             return None;
         };
-        let tf = tf.as_ptr();
-        unsafe { (*p).trapframe = tf };
 
-        let Some(pt) = (unsafe { proc_pagetable(tf) }) else {
+        let Some(pt) = (unsafe { proc_pagetable(&trapframe) }) else {
             unsafe { freeproc(&mut guard) };
             return None;
         };
         unsafe {
+            (*p).trapframe = Some(trapframe);
             (*p).pagetable = Some(pt);
             (*p).context = Context::new();
             (*p).context.ra = forkret as *const () as u64;
@@ -630,10 +693,7 @@ unsafe fn allocproc() -> Option<ProcGuard> {
 
 unsafe fn freeproc(guard: &mut ProcGuard) {
     let p = guard.ptr();
-    if !unsafe { (*p).trapframe }.is_null() {
-        unsafe { kfree((*p).trapframe.cast::<c_void>()) };
-    }
-    unsafe { (*p).trapframe = ptr::null_mut() };
+    drop(unsafe { (*p).trapframe.take() });
 
     let sz = unsafe { (*p).sz };
     if let Some(pagetable) = unsafe { (*p).pagetable.take() } {
@@ -651,7 +711,7 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
     guard.set_state(ProcState::Unused);
 }
 
-pub(crate) unsafe fn proc_pagetable(trapframe: *mut Trapframe) -> Option<PageTable> {
+pub(crate) unsafe fn proc_pagetable(trapframe: &TrapframePage) -> Option<PageTable> {
     let pagetable = unsafe { PageTable::create() }?;
 
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
@@ -672,9 +732,9 @@ pub(crate) unsafe fn proc_pagetable(trapframe: *mut Trapframe) -> Option<PageTab
     if unsafe {
         pagetable.map(
             TRAPFRAME,
-            trapframe as u64,
+            trapframe.page_addr(),
             PGSIZE,
-            ((1u64 << 1) | (1u64 << 2)) as c_int,
+            (PTE_R | PTE_W) as c_int,
         )
     }
     .is_err()
@@ -744,12 +804,10 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     unsafe { (*np).sz = (*p).sz };
 
     unsafe {
-        copy_raw(
-            (*np).trapframe.cast::<u8>(),
-            (*p).trapframe.cast::<u8>(),
-            TRAPFRAME_SIZE,
-        );
-        (*(*np).trapframe).a0 = 0;
+        let parent_tf = (*p).trapframe.as_ref().expect("parent trapframe");
+        let child_tf = (*np).trapframe.as_mut().expect("child trapframe");
+        child_tf.copy_from(parent_tf);
+        child_tf.frame_mut().a0 = 0;
     }
 
     let mut i = 0usize;
@@ -771,7 +829,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     {
         let _wait = WAIT_LOCK.lock();
         let mut guard = ProcGuard::lock(NonNull::new(np).expect("child proc"));
-        guard.set_parent(p);
+        guard.set_parent(NonNull::new(p));
         guard.set_state(ProcState::Runnable);
     }
 
@@ -780,10 +838,12 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
 
 unsafe fn reparent(p: *mut Proc) {
     let initproc = INITPROC.load(Ordering::Acquire);
+    let parent_slot = NonNull::new(p);
+    let init_slot = NonNull::new(initproc);
     for pp in PROCS.iter() {
         let mut guard = ProcGuard::lock(pp);
-        if guard.parent() == p {
-            guard.set_parent(initproc);
+        if guard.parent() == parent_slot {
+            guard.set_parent(init_slot);
             drop(guard);
             unsafe { wakeup(initproc.cast::<c_void>()) };
         }
@@ -817,7 +877,9 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
         let guard = ProcGuard::lock(p_slot);
         guard.parent()
     };
-    unsafe { wakeup(parent.cast::<c_void>()) };
+    if let Some(parent) = parent {
+        unsafe { wakeup(parent.as_ptr().cast::<c_void>()) };
+    }
 
     let pguard = {
         let mut guard = ProcGuard::lock(p_slot);
@@ -833,6 +895,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
 
 pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
     let p = unsafe { myproc_ptr() };
+    let p_slot = NonNull::new(p);
     let p_pt = unsafe { (*p).pagetable.expect("process pagetable") };
     let mut wait_guard = WAIT_LOCK.lock();
 
@@ -841,7 +904,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
 
         for pp in PROCS.iter() {
             let mut child = ProcGuard::lock(pp);
-            if child.parent() != p {
+            if child.parent() != p_slot {
                 continue;
             }
             havekids = true;
@@ -864,7 +927,7 @@ pub(crate) unsafe fn wait(addr: u64) -> KResult<c_int> {
                     return Err(Errno::Fault);
                 }
 
-                child.set_parent(ptr::null_mut());
+                child.set_parent(None);
                 unsafe { freeproc(&mut child) };
                 drop(child);
                 drop(wait_guard);
@@ -962,11 +1025,11 @@ pub(crate) unsafe fn yield_now() {
 }
 
 pub(crate) unsafe fn forkret() {
-    let p = unsafe { myproc_ptr() };
+    let current = unsafe { myproc() };
 
     // The scheduler transferred ownership of p->lock across swtch.
     {
-        let guard = unsafe { ProcGuard::assume_locked(NonNull::new(p).expect("forkret proc")) };
+        let guard = unsafe { ProcGuard::assume_locked(current.slot()) };
         drop(guard);
     }
 
@@ -976,7 +1039,8 @@ pub(crate) unsafe fn forkret() {
         let init = c"/init";
         let argv = [init.as_ptr(), ptr::null()];
         let argc = unsafe { load(b"/init", argv.as_ptr()) }.unwrap_or(-1);
-        unsafe { (*(*p).trapframe).a0 = argc as u64 };
+        let mut current = unsafe { myproc() };
+        current.trapframe_mut().a0 = argc as u64;
         if argc == -1 {
             panic!("exec");
         }
@@ -984,7 +1048,7 @@ pub(crate) unsafe fn forkret() {
 
     unsafe { prepare_return() };
 
-    let satp = unsafe { (*p).pagetable.expect("process pagetable") }.make_satp();
+    let satp = unsafe { myproc() }.pagetable().make_satp();
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     let userret_addr = ptr::addr_of!(userret) as u64;
     let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);
