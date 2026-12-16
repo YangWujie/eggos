@@ -13,6 +13,7 @@ use crate::sync::wait::WaitChannel;
 /// fields are protected as a group) unchanged.
 pub struct SpinLock<T = ()> {
     locked: AtomicU32,
+    // Retained for diagnostics; not read on the lock hot path.
     #[allow(dead_code)]
     name: &'static [u8],
     owner: AtomicUsize,

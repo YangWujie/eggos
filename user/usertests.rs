@@ -2561,7 +2561,7 @@ fn bigargtest(s: &str) {
 
 // what happens when the file system runs out of blocks?
 // answer: balloc panics, so this test is not useful.
-#[allow(dead_code)]
+#[allow(dead_code)] // Kept for reference; not registered in the runner.
 fn fsfull() {
     let mut nfiles: i32 = 0;
     let mut fsblocks: i32 = 0;
@@ -3430,6 +3430,7 @@ fn outofinodes(_s: &str) {
     }
 }
 
+// Ported test retained for reference; too large for the standard run.
 #[allow(dead_code)]
 fn linkoverflow(s: &str) {
     const TARGET: i32 = 32768;

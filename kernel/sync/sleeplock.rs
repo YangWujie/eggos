@@ -18,6 +18,7 @@ struct SleepState {
 /// The default `T = ()` keeps the existing embedded inode locks unchanged.
 pub struct Sleeplock<T = ()> {
     state: SpinLock<SleepState>,
+    // Retained for diagnostics; not read on the lock hot path.
     #[allow(dead_code)]
     name: &'static [u8],
     data: UnsafeCell<T>,
@@ -55,6 +56,7 @@ impl<T> Sleeplock<T> {
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
+    // Guarded-data API kept for generic `Sleeplock<T>` users.
     #[allow(dead_code)]
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SleepGuard<'_, T> {
@@ -88,6 +90,7 @@ impl<T> Sleeplock<T> {
 }
 
 /// Releases its `Sleeplock` when dropped and dereferences to the protected data.
+// Guarded-data API kept for generic `Sleeplock<T>` users.
 #[allow(dead_code)]
 pub struct SleepGuard<'a, T = ()> {
     lock: &'a Sleeplock<T>,

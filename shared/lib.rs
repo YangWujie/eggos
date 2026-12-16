@@ -53,6 +53,15 @@ mod tests {
         assert!(!lh.validate(2000));
         lh.block[1] = -1;
         assert!(!lh.validate(2000));
+
+        let mut lh = Logheader::empty();
+        lh.n = LOGBLOCKS as i32;
+        for (i, block) in lh.block.iter_mut().enumerate() {
+            *block = i as i32;
+        }
+        assert!(lh.validate(2000));
+        lh.block[LOGBLOCKS as usize - 1] = 2000;
+        assert!(!lh.validate(2000));
     }
 
     #[test]
@@ -101,6 +110,27 @@ mod tests {
         assert!(!sb.validate());
         let mut sb = valid;
         sb.bmapstart = FSSIZE;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.size = 0;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.nblocks = sb.size + 1;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.ninodes = 0;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.logstart = 1;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.nlog = LOGBLOCKS;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.inodestart = u32::MAX;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.bmapstart = u32::MAX;
         assert!(!sb.validate());
     }
 

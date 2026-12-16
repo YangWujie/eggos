@@ -99,6 +99,7 @@ impl Context {
 }
 
 #[repr(C)]
+// Layout matches trampoline.S; not every saved register is read in Rust.
 #[allow(dead_code)]
 pub struct Trapframe {
     pub(crate) kernel_satp: u64,
@@ -172,6 +173,7 @@ impl TrapframePage {
     }
 }
 
+// Process slots are laid out for raw scheduler access and assembly context.
 #[allow(dead_code)]
 pub struct Proc {
     lock: SpinLock,

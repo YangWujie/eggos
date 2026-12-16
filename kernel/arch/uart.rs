@@ -1,5 +1,7 @@
 //! Low-level driver for the 16550a UART.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;
@@ -63,6 +65,10 @@ pub(crate) unsafe fn uartinit() {
 /// Transmit `buf[..n]` through the UART.
 ///
 /// This may sleep and therefore must not be called from interrupt context.
+///
+/// # Safety
+///
+/// `buf` must be valid for reads of `max(n, 0)` bytes.
 pub(crate) unsafe fn uartwrite(buf: *const u8, n: c_int) {
     let mut busy = TX_BUSY.lock();
 
@@ -73,6 +79,7 @@ pub(crate) unsafe fn uartwrite(buf: *const u8, n: c_int) {
             busy = busy.sleep(tx_chan());
         }
 
+        // SAFETY: the caller guarantees `buf` contains at least `n` bytes.
         let c = unsafe { *buf.add(i as usize) };
         UART.write_u8(THR, c);
         i += 1;
@@ -87,6 +94,7 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
     let panicking = is_panicking();
 
     if !panicking {
+        // SAFETY: tracks the current hart's nested interrupt-disable state.
         unsafe { push_off() };
     }
 
@@ -103,6 +111,7 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
     UART.write_u8(THR, c as u8);
 
     if !panicking {
+        // SAFETY: balances push_off() above on the same hart.
         unsafe { pop_off() };
     }
 }
@@ -136,6 +145,8 @@ pub(crate) unsafe fn uartintr() {
         if c == -1 {
             break;
         }
+        // SAFETY: interrupt context feeds received bytes to the console input
+        // queue without sleeping while holding the UART state lock.
         unsafe { consoleintr(c) };
     }
 }

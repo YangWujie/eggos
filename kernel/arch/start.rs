@@ -1,5 +1,7 @@
 //! Machine-mode entry setup, replacing the original `start.c`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
@@ -16,6 +18,7 @@ use crate::param::NCPU;
 /// `entry.S` computes `stack0 + (hartid + 1) * 4096`, so this symbol must keep
 /// the name `stack0` and remain 16-byte aligned.
 #[repr(C, align(16))]
+// Layout consumed only by entry.S; Rust never reads this field.
 #[allow(dead_code)]
 struct Stack(UnsafeCell<[u8; PGSIZE as usize * NCPU]>);
 

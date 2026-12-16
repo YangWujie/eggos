@@ -3,6 +3,8 @@
 //! These helpers are called during single-hart boot or from the owning hart's
 //! interrupt path with interrupts disabled; MMIO accesses use volatile `Mmio`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;
@@ -34,6 +36,7 @@ pub(crate) unsafe fn plicinit() {
 }
 
 pub(crate) unsafe fn plicinithart() {
+    // SAFETY: cpuid reads the current hart's tp register.
     let hart = unsafe { cpuid() } as usize;
 
     REGS.write_u32(
@@ -44,11 +47,13 @@ pub(crate) unsafe fn plicinithart() {
 }
 
 pub(crate) unsafe fn plic_claim() -> c_int {
+    // SAFETY: cpuid reads the current hart's tp register.
     let hart = unsafe { cpuid() } as usize;
     REGS.read_u32(sclaim(hart)) as c_int
 }
 
 pub(crate) unsafe fn plic_complete(irq: c_int) {
+    // SAFETY: cpuid reads the current hart's tp register.
     let hart = unsafe { cpuid() } as usize;
     REGS.write_u32(sclaim(hart), irq as u32);
 }

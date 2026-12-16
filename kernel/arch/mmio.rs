@@ -1,5 +1,7 @@
 //! Small volatile memory-mapped I/O register wrapper shared by device drivers.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ptr::{read_volatile, write_volatile};
 
 /// A fixed MMIO register base with volatile 8-bit/32-bit accessors.

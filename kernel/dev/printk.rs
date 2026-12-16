@@ -1,5 +1,7 @@
 //! Formatted console output (`kprint!`, `kprintln!`) and kernel panic handler.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -31,6 +33,7 @@ struct ConsoleWriter;
 impl Write for ConsoleWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for &b in s.as_bytes() {
+            // SAFETY: console output is synchronous and safe during panics.
             unsafe { consputc(b as c_int) };
         }
         Ok(())
