@@ -642,6 +642,14 @@ pub(crate) unsafe fn pop_off() {
     cpu.pop_off();
 }
 
+/// Return the process currently running on this hart, if any.
+///
+/// # Safety
+///
+/// Must be called in kernel context on an initialized hart. Each call creates
+/// a fresh handle to the same process; callers must not hold conflicting
+/// `&mut` borrows obtained through multiple handles simultaneously, or across
+/// scheduling points where process-owned state can change.
 pub(crate) unsafe fn try_myproc() -> Option<CurrentProc> {
     unsafe { push_off() };
     let p = unsafe { (*mycpu().as_ptr()).proc() };
@@ -649,6 +657,13 @@ pub(crate) unsafe fn try_myproc() -> Option<CurrentProc> {
     p.map(|p| CurrentProc { p })
 }
 
+/// Return the process currently running on this hart.
+///
+/// # Safety
+///
+/// Same requirements as [`try_myproc`], except a process must currently be
+/// running; the returned handle aliases the same process as any other live
+/// `CurrentProc` handle, so mutable accesses must not overlap.
 pub(crate) unsafe fn myproc() -> CurrentProc {
     unsafe { try_myproc() }.expect("myproc: no current process")
 }

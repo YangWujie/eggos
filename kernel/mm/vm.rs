@@ -302,7 +302,7 @@ impl PageTable {
         unsafe { *pte &= !PTE_U };
     }
 
-    /// Copy one value's object representation to user memory.
+    /// Copy kernel bytes to the process's user memory.
     pub(crate) fn copyout(&self, psz: u64, dst: UserAddr, src: &[u8]) -> KResult<()> {
         self.copyout_raw(psz, dst.0, src.as_ptr(), src.len() as u64)
     }
@@ -523,9 +523,11 @@ pub(crate) unsafe fn kvminit() {
 pub(crate) unsafe fn kvminithart() {
     unsafe { sfence_vma() };
 
-    let guard = KERNEL_PAGETABLE.lock();
-    let pagetable = guard.as_ref().expect("kernel pagetable");
-    unsafe { w_satp(pagetable.make_satp()) };
+    let satp = {
+        let guard = KERNEL_PAGETABLE.lock();
+        guard.as_ref().expect("kernel pagetable").make_satp()
+    };
+    unsafe { w_satp(satp) };
 
     unsafe { sfence_vma() };
 }
