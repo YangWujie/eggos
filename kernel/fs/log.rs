@@ -8,7 +8,7 @@ use crate::error::KResult;
 use crate::fs::bio::{bread, BufGuard};
 use crate::fs_layout::{Logheader, Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
-use crate::proc::process::wakeup;
+use crate::proc::process::{wakeup, CurrentProc};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -238,7 +238,7 @@ pub(crate) fn log_write(bp: &mut BufGuard) {
     }
 }
 
-pub(crate) unsafe fn sys_sync() -> KResult<u64> {
+pub(crate) fn sys_sync(_current: &mut CurrentProc) -> KResult<u64> {
     let mut log = LOG.lock();
 
     if log.committing || log.outstanding > 0 {

@@ -21,7 +21,7 @@ use crate::arch::uart::uartintr;
 use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::kprintln;
 use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
-use crate::proc::process::{cpuid, exit, myproc, try_myproc, wakeup, yield_now};
+use crate::proc::process::{cpuid, exit, myproc, try_myproc, wakeup, yield_now, CurrentProc};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 use crate::syscall::dispatch::syscall;
@@ -80,8 +80,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     if scause == 8 {
         // System call.
         if p.killed() {
-            // SAFETY: exit runs in current process context and never returns.
-            unsafe { exit(-1) };
+            exit(&mut p, -1);
         }
 
         p.trapframe_mut().epc += 4;
@@ -91,8 +90,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         // SAFETY: trap-frame registers were saved before enabling interrupts.
         unsafe { intr_on() };
 
-        // SAFETY: dispatch runs in user-trap context with interrupts enabled.
-        unsafe { syscall() };
+        syscall(&mut p);
     } else {
         // SAFETY: device/timer interrupt handling runs on the current hart
         // with the current process's kernel stack active.
@@ -121,25 +119,20 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     }
 
     if p.killed() {
-        // SAFETY: exit runs in current process context and never returns.
-        unsafe { exit(-1) };
+        exit(&mut p, -1);
     }
 
     if which_dev == DevIntr::Timer {
-        // SAFETY: timer-driven yield runs in current process context.
-        unsafe { yield_now() };
+        yield_now(&mut p);
     }
 
-    // SAFETY: prepares the current hart's trapframe/CSRs for user return.
-    unsafe { prepare_return() };
+    prepare_return(&mut p);
 
     p.make_satp()
 }
 
-pub(crate) unsafe fn prepare_return() {
-    // SAFETY: called in current process trap context with its trapframe active.
-    let mut p = unsafe { myproc() };
-    let kstack = p.kstack();
+pub(crate) fn prepare_return(current: &mut CurrentProc) {
+    let kstack = current.kstack();
 
     // SAFETY: return setup runs on the current hart with traps disabled.
     unsafe { intr_off() };
@@ -151,7 +144,7 @@ pub(crate) unsafe fn prepare_return() {
     unsafe { w_stvec(trampoline_uservec) };
 
     let epc = {
-        let trapframe = p.trapframe_mut();
+        let trapframe = current.trapframe_mut();
         // SAFETY: CSR reads/writes affect only the current hart's state.
         let (satp, hartid) = unsafe { (r_satp(), r_tp()) };
         trapframe.kernel_satp = satp;
@@ -200,11 +193,11 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
         panic!("kerneltrap");
     }
 
-    // SAFETY: checking/current-process switch on timer interrupt in current
-    // process context.
-    if which_dev == DevIntr::Timer && unsafe { try_myproc() }.is_some() {
-        // SAFETY: timer-driven yield runs in current process context.
-        unsafe { yield_now() };
+    if which_dev == DevIntr::Timer {
+        // SAFETY: timer interrupt in current-process context.
+        if let Some(mut current) = unsafe { try_myproc() } {
+            yield_now(&mut current);
+        }
     }
 
     // SAFETY: restore the current hart's saved trap CSRs before returning.

@@ -12,7 +12,7 @@ use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{register_dev, Devsw};
 use crate::mm::vm::UserAddr;
-use crate::proc::process::{myproc, procdump, wakeup};
+use crate::proc::process::{procdump, wakeup, CurrentProc};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -67,11 +67,9 @@ pub(crate) unsafe fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
+pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
-    // SAFETY: console writes run in current process syscall context.
-    let mut current = unsafe { myproc() };
 
     while i < n {
         let mut nn = buf.len() as c_int;
@@ -86,9 +84,9 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
             break;
         }
 
-        // SAFETY: the stack buffer is valid for `nn` bytes and we are in a
-        // user-write syscall context where sleeping UART output is allowed.
-        unsafe { uartwrite(buf.as_ptr(), nn) };
+        // SAFETY: console writes run in process context where the UART
+        // driver's sleeping wait is permitted.
+        unsafe { uartwrite(&buf[..nn as usize]) };
         i += nn;
     }
 
@@ -96,12 +94,14 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
 }
 
 /// Handle a user-space read from the console.
-pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> {
+pub(crate) fn consoleread(
+    current: &mut CurrentProc,
+    mut dst: UserAddr,
+    n: c_int,
+) -> KResult<c_int> {
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();
-    // SAFETY: console reads run in current process syscall context.
-    let mut current = unsafe { myproc() };
 
     while remaining > 0 {
         while cons.r == cons.w {

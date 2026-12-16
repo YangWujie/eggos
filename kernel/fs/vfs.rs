@@ -16,7 +16,7 @@ use crate::fs_layout::{
 use crate::kprintln;
 use crate::mm::vm::UserAddr;
 use crate::param::NINODE;
-use crate::proc::process::myproc;
+use crate::proc::process::CurrentProc;
 use crate::string::{bytes_mut_of, bytes_of, c_str_len};
 use crate::sync::sleeplock::Sleeplock;
 use crate::sync::spinlock::SpinLock;
@@ -562,11 +562,15 @@ impl<'a> LockedInode<'a> {
         })
     }
 
-    pub(crate) fn read_user(&mut self, dst: UserAddr, off: u32, n: u32) -> KResult<u32> {
-        // SAFETY: inode reads run in current process context for user copies.
-        let mut p = unsafe { myproc() };
+    pub(crate) fn read_user(
+        &mut self,
+        current: &mut CurrentProc,
+        dst: UserAddr,
+        off: u32,
+        n: u32,
+    ) -> KResult<u32> {
         self.read_impl(off, n, |copied, src| {
-            p.copyout(dst.wrapping_add(copied as u64), src)
+            current.copyout(dst.wrapping_add(copied as u64), src)
         })
     }
 
@@ -582,11 +586,15 @@ impl<'a> LockedInode<'a> {
         })
     }
 
-    pub(crate) fn write_user(&mut self, src: UserAddr, off: u32, n: u32) -> KResult<u32> {
-        // SAFETY: inode writes run in current process context for user copies.
-        let mut p = unsafe { myproc() };
+    pub(crate) fn write_user(
+        &mut self,
+        current: &mut CurrentProc,
+        src: UserAddr,
+        off: u32,
+        n: u32,
+    ) -> KResult<u32> {
         self.write_impl(off, n, |copied, dst| {
-            p.copyin(src.wrapping_add(copied as u64), dst)
+            current.copyin(src.wrapping_add(copied as u64), dst)
         })
     }
 
@@ -875,15 +883,18 @@ fn path_prefix(path: &[u8]) -> &[u8] {
     &path[..c_str_len(path)]
 }
 
-fn namex(path: &[u8], nameiparent: bool, name: &mut [u8; DIRSIZ]) -> Option<InodeRef> {
+fn namex(
+    path: &[u8],
+    current: Option<&CurrentProc>,
+    parent_only: bool,
+    name: &mut [u8; DIRSIZ],
+) -> Option<InodeRef> {
     let path = path_prefix(path);
     let mut rest = path;
     let mut ip = if path.first() == Some(&b'/') {
         iget(ROOTDEV, ROOTINO)?
     } else {
-        // SAFETY: path lookup runs in current process context.
-        let current = unsafe { myproc() };
-        current.dup_cwd()?
+        current?.dup_cwd()?
     };
 
     while !rest.is_empty() {
@@ -905,7 +916,7 @@ fn namex(path: &[u8], nameiparent: bool, name: &mut [u8; DIRSIZ]) -> Option<Inod
         if ilock.kind() != T_DIR || ilock.nlink() == 0 {
             return None;
         }
-        if nameiparent && after.is_empty() {
+        if parent_only && after.is_empty() {
             fill_name(name, component);
             drop(ilock);
             return Some(ip);
@@ -917,18 +928,28 @@ fn namex(path: &[u8], nameiparent: bool, name: &mut [u8; DIRSIZ]) -> Option<Inod
         rest = after;
     }
 
-    if nameiparent {
+    if parent_only {
         return None;
     }
 
     Some(ip)
 }
 
-pub(crate) fn namei(path: &[u8]) -> Option<InodeRef> {
+pub(crate) fn namei(path: &[u8], current: &CurrentProc) -> Option<InodeRef> {
     let mut name = [0u8; DIRSIZ];
-    namex(path, false, &mut name)
+    namex(path, Some(current), false, &mut name)
 }
 
-pub(crate) fn nameiparent(path: &[u8], name: &mut [u8; DIRSIZ]) -> Option<InodeRef> {
-    namex(path, true, name)
+pub(crate) fn nameiparent(
+    path: &[u8],
+    current: &CurrentProc,
+    name: &mut [u8; DIRSIZ],
+) -> Option<InodeRef> {
+    namex(path, Some(current), true, name)
+}
+
+/// Resolve an absolute path without a current process (boot-time root lookup).
+pub(crate) fn namei_root(path: &[u8]) -> Option<InodeRef> {
+    let mut name = [0u8; DIRSIZ];
+    namex(path, None, false, &mut name)
 }

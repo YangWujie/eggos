@@ -22,7 +22,7 @@ use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
 use crate::fs::file::{FileKind, FileRef};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{fsinit, namei, InodeRef};
+use crate::fs::vfs::{fsinit, namei_root, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::PhysPage;
@@ -761,14 +761,12 @@ pub(crate) unsafe fn userinit() {
     INITPROC.store(p, Ordering::Release);
 
     unsafe {
-        (*p).cwd = namei(b"/");
+        (*p).cwd = namei_root(b"/");
     }
     guard.set_state(ProcState::Runnable);
 }
 
-pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
-    let mut current = unsafe { myproc() };
-
+pub(crate) fn growproc(current: &mut CurrentProc, n: c_int) -> KResult<()> {
     if n > 0 {
         let Some(newsz) = current.sz().checked_add(n as u64) else {
             return Err(Errno::Inval);
@@ -788,8 +786,7 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     Ok(())
 }
 
-pub(crate) unsafe fn fork() -> KResult<c_int> {
-    let current = unsafe { myproc() };
+pub(crate) fn fork(current: &mut CurrentProc) -> KResult<c_int> {
     let parent_slot = current.slot();
     let Some(mut np_guard) = (unsafe { allocproc() }) else {
         return Err(Errno::NoMem);
@@ -835,7 +832,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     Ok(pid)
 }
 
-unsafe fn reparent(p: NonNull<Proc>) {
+fn reparent(p: NonNull<Proc>) {
     let initproc = INITPROC.load(Ordering::Acquire);
     let init_slot = NonNull::new(initproc);
     for pp in PROCS.iter() {
@@ -850,8 +847,7 @@ unsafe fn reparent(p: NonNull<Proc>) {
     }
 }
 
-pub(crate) unsafe fn exit(status: c_int) -> ! {
-    let mut current = unsafe { myproc() };
+pub(crate) fn exit(current: &mut CurrentProc, status: c_int) -> ! {
     let p_slot = current.slot();
 
     if p_slot.as_ptr() == INITPROC.load(Ordering::Acquire) {
@@ -871,7 +867,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
     }
 
     let wait_guard = WAIT_LOCK.lock();
-    unsafe { reparent(p_slot) };
+    reparent(p_slot);
     let parent = {
         let guard = ProcGuard::lock(p_slot);
         guard.parent()
@@ -892,8 +888,7 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
     panic!("zombie exit");
 }
 
-pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
-    let mut current = unsafe { myproc() };
+pub(crate) fn wait(current: &mut CurrentProc, addr: UserAddr) -> KResult<c_int> {
     let p_slot = current.slot();
     let p_wait_chan = WaitChannel::from_non_null(p_slot);
     let mut wait_guard = WAIT_LOCK.lock();
@@ -1005,8 +1000,7 @@ unsafe fn sched(guard: ProcGuard) -> ProcGuard {
     }
 }
 
-pub(crate) unsafe fn yield_now() {
-    let current = unsafe { myproc() };
+pub(crate) fn yield_now(current: &mut CurrentProc) {
     let mut guard = ProcGuard::lock(current.slot());
     guard.set_state(ProcState::Runnable);
     let guard = unsafe { sched(guard) };
@@ -1014,7 +1008,8 @@ pub(crate) unsafe fn yield_now() {
 }
 
 pub(crate) unsafe fn forkret() {
-    let current = unsafe { myproc() };
+    // SAFETY: forkret runs as the newly scheduled current process.
+    let mut current = unsafe { myproc() };
 
     // The scheduler transferred ownership of p->lock across swtch.
     {
@@ -1030,17 +1025,16 @@ pub(crate) unsafe fn forkret() {
         init_arg.bytes_mut()[..init_cstr.len()].copy_from_slice(init_cstr);
         let mut argv = ExecArgs::new();
         argv.push(init_arg).expect("init argv");
-        let argc = unsafe { load(b"/init", &argv) }.unwrap_or(-1);
-        let mut current = unsafe { myproc() };
+        let argc = load(&mut current, b"/init", &argv).unwrap_or(-1);
         current.trapframe_mut().a0 = argc as u64;
         if argc == -1 {
             panic!("exec");
         }
     }
 
-    unsafe { prepare_return() };
+    prepare_return(&mut current);
 
-    let satp = unsafe { myproc() }.make_satp();
+    let satp = current.make_satp();
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     let userret_addr = ptr::addr_of!(userret) as u64;
     let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);
@@ -1078,7 +1072,7 @@ pub(crate) fn wakeup(chan: WaitChannel) {
     }
 }
 
-pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
+pub(crate) fn kill(pid: c_int) -> KResult<()> {
     if pid == 0 {
         return Err(Errno::Inval);
     }

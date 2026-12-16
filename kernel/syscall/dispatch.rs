@@ -12,10 +12,10 @@ use crate::abi::{
 use crate::error::KResult;
 use crate::kprintln;
 use crate::mm::vm::UserAddr;
-use crate::proc::process::myproc;
+use crate::proc::process::CurrentProc;
 use crate::string::cstr_as_str;
 
-type SyscallFn = unsafe fn() -> KResult<u64>;
+type SyscallFn = fn(&mut CurrentProc) -> KResult<u64>;
 
 use crate::fs::log::sys_sync;
 use crate::syscall::sysfile::{
@@ -54,21 +54,17 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
 };
 
 /// Fetch an 8-byte pointer value from user memory.
-pub(crate) unsafe fn fetchaddr(addr: UserAddr) -> KResult<UserAddr> {
-    // SAFETY: syscall argument fetching runs in current process context.
-    let mut p = unsafe { myproc() };
-    let sz = p.sz();
+pub(crate) fn fetchaddr(current: &mut CurrentProc, addr: UserAddr) -> KResult<UserAddr> {
+    let sz = current.sz();
     addr.check_range(sz, 8)?;
 
     let mut bytes = [0u8; 8];
-    p.copyin(addr, &mut bytes)?;
+    current.copyin(addr, &mut bytes)?;
     Ok(UserAddr::new(u64::from_ne_bytes(bytes)))
 }
 
-unsafe fn argraw(n: usize) -> u64 {
-    // SAFETY: called from syscall context with a valid trapframe.
-    let p = unsafe { myproc() };
-    let tf = p.trapframe();
+fn argraw(current: &CurrentProc, n: usize) -> u64 {
+    let tf = current.trapframe();
 
     match n {
         0 => tf.a0,
@@ -81,44 +77,35 @@ unsafe fn argraw(n: usize) -> u64 {
     }
 }
 
-pub(crate) unsafe fn arg_i32(n: usize) -> c_int {
-    // SAFETY: syscall argument fetch from the current trapframe.
-    unsafe { argraw(n) as c_int }
+pub(crate) fn arg_i32(current: &CurrentProc, n: usize) -> c_int {
+    argraw(current, n) as c_int
 }
 
-pub(crate) unsafe fn arg_addr(n: usize) -> UserAddr {
-    // SAFETY: syscall argument fetch from the current trapframe.
-    UserAddr::new(unsafe { argraw(n) })
+pub(crate) fn arg_addr(current: &CurrentProc, n: usize) -> UserAddr {
+    UserAddr::new(argraw(current, n))
 }
 
-pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
-    // SAFETY: syscall argument fetch from the current trapframe.
-    let addr = unsafe { arg_addr(n) };
-    // SAFETY: syscall string copy runs in current process context.
-    let mut p = unsafe { myproc() };
-    p.copyinstr(addr, buf)
+pub(crate) fn arg_str(current: &mut CurrentProc, n: usize, buf: &mut [u8]) -> KResult<()> {
+    let addr = arg_addr(current, n);
+    current.copyinstr(addr, buf)
 }
 
-pub(crate) unsafe fn syscall() {
-    // SAFETY: entered from `usertrap` for the current process.
-    let mut p = unsafe { myproc() };
-    let num = p.trapframe().a7 as c_int;
+pub(crate) fn syscall(current: &mut CurrentProc) {
+    let num = current.trapframe().a7 as c_int;
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
         if let Some(f) = SYSCALLS[num as usize] {
-            // SAFETY: table entries are kernel syscall handlers invoked from
-            // user-trap context with the current process active.
-            let value = unsafe { f() };
-            p.trapframe_mut().a0 = value.unwrap_or(u64::MAX);
+            let value = f(current);
+            current.trapframe_mut().a0 = value.unwrap_or(u64::MAX);
             return;
         }
     }
 
     kprintln!(
         "{} {}: unknown sys call {}",
-        p.pid(),
-        cstr_as_str(p.name()),
+        current.pid(),
+        cstr_as_str(current.name()),
         num
     );
-    p.trapframe_mut().a0 = u64::MAX;
+    current.trapframe_mut().a0 = u64::MAX;
 }

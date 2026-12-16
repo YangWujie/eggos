@@ -14,13 +14,13 @@ use crate::fs::vfs::InodeRef;
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
 use crate::mm::vm::UserAddr;
 use crate::param::{NDEV, NFILE};
-use crate::proc::process::myproc;
+use crate::proc::process::CurrentProc;
 use crate::sync::spinlock::SpinLock;
 
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
 const BSIZE: usize = BSIZE_U32 as usize;
 
-pub(crate) type DevFn = unsafe fn(UserAddr, c_int) -> KResult<c_int>;
+pub(crate) type DevFn = fn(&mut CurrentProc, UserAddr, c_int) -> KResult<c_int>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Devsw {
@@ -164,9 +164,7 @@ impl FileRef {
         }
     }
 
-    pub(crate) unsafe fn stat(&self, addr: UserAddr) -> KResult<()> {
-        // SAFETY: file syscall runs in current process context.
-        let mut p = unsafe { myproc() };
+    pub(crate) fn stat(&self, current: &mut CurrentProc, addr: UserAddr) -> KResult<()> {
         let f = self.f.as_ptr();
         let mut st = Stat::default();
 
@@ -180,14 +178,19 @@ impl FileRef {
             FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
         }
 
-        if p.copyout(addr, &st.to_bytes()).is_err() {
+        if current.copyout(addr, &st.to_bytes()).is_err() {
             return Err(Errno::Fault);
         }
 
         Ok(())
     }
 
-    pub(crate) unsafe fn read(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    pub(crate) fn read(
+        &self,
+        current: &mut CurrentProc,
+        addr: UserAddr,
+        n: c_int,
+    ) -> KResult<c_int> {
         let f = self.f.as_ptr();
         // SAFETY: `FileRef` keeps the slot alive; flags are immutable while the
         // reference exists.
@@ -198,16 +201,13 @@ impl FileRef {
         // SAFETY: kind is stable while this `FileRef` exists; resource-specific
         // operations below rely on the slot's reference lifetime.
         match unsafe { &(*f).kind } {
-            // SAFETY: the pipe end owns the same pipe page for the call.
-            FileKind::Pipe(end) => unsafe { end.read(addr, n) },
+            FileKind::Pipe(end) => end.read(current, addr, n),
             FileKind::Device { major, .. } => {
                 let Some(dev) = get_dev(*major) else {
                     return Err(Errno::Inval);
                 };
                 match dev.read {
-                    // SAFETY: registered device read callback expects user
-                    // address and syscall context.
-                    Some(read) => unsafe { read(addr, n) },
+                    Some(read) => read(current, addr, n),
                     None => Err(Errno::Inval),
                 }
             }
@@ -216,7 +216,7 @@ impl FileRef {
             FileKind::Inode(ip) => unsafe {
                 let mut ilock = ip.lock();
                 let off = (*f).off;
-                let r = ilock.read_user(addr, off, n as u32)?;
+                let r = ilock.read_user(current, addr, off, n as u32)?;
                 if r > 0 {
                     (*f).off = off + r;
                 }
@@ -226,7 +226,12 @@ impl FileRef {
         }
     }
 
-    pub(crate) unsafe fn write(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    pub(crate) fn write(
+        &self,
+        current: &mut CurrentProc,
+        addr: UserAddr,
+        n: c_int,
+    ) -> KResult<c_int> {
         let f = self.f.as_ptr();
         // SAFETY: `FileRef` keeps the slot alive; flags are immutable while the
         // reference exists.
@@ -237,16 +242,13 @@ impl FileRef {
         // SAFETY: kind is stable while this `FileRef` exists; resource-specific
         // operations below rely on the slot's reference lifetime.
         match unsafe { &(*f).kind } {
-            // SAFETY: the pipe end owns the same pipe page for the call.
-            FileKind::Pipe(end) => unsafe { end.write(addr, n) },
+            FileKind::Pipe(end) => end.write(current, addr, n),
             FileKind::Device { major, .. } => {
                 let Some(dev) = get_dev(*major) else {
                     return Err(Errno::Inval);
                 };
                 match dev.write {
-                    // SAFETY: registered device write callback expects user
-                    // address and syscall context.
-                    Some(write) => unsafe { write(addr, n) },
+                    Some(write) => write(current, addr, n),
                     None => Err(Errno::Inval),
                 }
             }
@@ -265,7 +267,8 @@ impl FileRef {
                     // SAFETY: `FileRef` keeps slot alive; inode lock serializes
                     // shared open-file offset updates for inode files.
                     let off = unsafe { (*f).off };
-                    let r = ilock.write_user(addr.wrapping_add(i as u64), off, n1 as u32)?;
+                    let r =
+                        ilock.write_user(current, addr.wrapping_add(i as u64), off, n1 as u32)?;
                     if r > 0 {
                         // SAFETY: as above, offset updated under the inode lock.
                         unsafe {

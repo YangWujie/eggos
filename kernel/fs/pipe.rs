@@ -10,7 +10,7 @@ use crate::fs::file::{filealloc, FileKind, FileRef};
 use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::UserAddr;
 use crate::param::PIPESIZE;
-use crate::proc::process::{myproc, wakeup};
+use crate::proc::process::{wakeup, CurrentProc};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -69,14 +69,22 @@ impl PipeEnd {
         self.pi.as_ptr()
     }
 
-    pub(crate) unsafe fn read(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
-        // SAFETY: `PipeEnd` holds an owned `NonNull<Pipe>` reference until drop.
-        unsafe { piperead(self.as_ptr(), addr, n) }
+    pub(crate) fn read(
+        &self,
+        current: &mut CurrentProc,
+        addr: UserAddr,
+        n: c_int,
+    ) -> KResult<c_int> {
+        piperead(self.as_ptr(), current, addr, n)
     }
 
-    pub(crate) unsafe fn write(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
-        // SAFETY: `PipeEnd` holds an owned `NonNull<Pipe>` reference until drop.
-        unsafe { pipewrite(self.as_ptr(), addr, n) }
+    pub(crate) fn write(
+        &self,
+        current: &mut CurrentProc,
+        addr: UserAddr,
+        n: c_int,
+    ) -> KResult<c_int> {
+        pipewrite(self.as_ptr(), current, addr, n)
     }
 }
 
@@ -88,7 +96,7 @@ impl Drop for PipeEnd {
     }
 }
 
-pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
+pub(crate) fn pipealloc() -> KResult<(FileRef, FileRef)> {
     // SAFETY: allocated file-table slots are initialized by this function
     // before being installed in the current process.
     let Some(mut file0) = (unsafe { filealloc() }) else {
@@ -143,10 +151,7 @@ unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     }
 }
 
-unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
-    // SAFETY: pipewrite runs in current process context while the endpoint
-    // keeps the pipe page alive.
-    let mut pr = unsafe { myproc() };
+fn pipewrite(pi: *mut Pipe, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
@@ -154,7 +159,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
 
     while i < n {
         // SAFETY: pipe open flags are protected by the pipe lock.
-        if unsafe { !(*pi).readopen } || pr.killed() {
+        if unsafe { !(*pi).readopen } || current.killed() {
             drop(guard);
             return Err(Errno::Fault);
         }
@@ -165,7 +170,10 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             guard = guard.sleep(Pipe::write_chan(pi));
         } else {
             let mut buf = [0u8; 1];
-            if pr.copyin(addr.wrapping_add(i as u64), &mut buf).is_err() {
+            if current
+                .copyin(addr.wrapping_add(i as u64), &mut buf)
+                .is_err()
+            {
                 if i == 0 {
                     return Err(Errno::Fault);
                 }
@@ -189,10 +197,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
     Ok(i)
 }
 
-unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
-    // SAFETY: piperead runs in current process context while the endpoint
-    // keeps the pipe page alive.
-    let mut pr = unsafe { myproc() };
+fn piperead(pi: *mut Pipe, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
@@ -202,7 +207,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
         if n <= 0 || unsafe { (*pi).nread != (*pi).nwrite || !(*pi).writeopen } {
             break;
         }
-        if pr.killed() {
+        if current.killed() {
             drop(guard);
             return Err(Errno::Fault);
         }
@@ -224,7 +229,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             (*pi).data[index]
         };
 
-        if pr.copyout(addr.wrapping_add(i as u64), &[ch]).is_err() {
+        if current.copyout(addr.wrapping_add(i as u64), &[ch]).is_err() {
             if i == 0 {
                 return Err(Errno::Fault);
             }

@@ -12,7 +12,7 @@ use crate::fs::vfs::{namei, LockedInode};
 use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::{UserAddr, UserSpace};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
-use crate::proc::process::myproc;
+use crate::proc::process::CurrentProc;
 use crate::string::{bytes_mut_of, c_str_len};
 
 /// Owned, NUL-terminated argument strings collected for `exec`.
@@ -49,7 +49,7 @@ impl ExecArgs {
     }
 }
 
-pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
+fn flags2perm(flags: c_int) -> c_int {
     let mut perm = 0u64;
     if flags & 0x1 != 0 {
         perm = PTE_X;
@@ -88,14 +88,12 @@ unsafe fn loadseg(
     Ok(())
 }
 
-pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
+pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
     let path = &path[..c_str_len(path)];
-    // SAFETY: exec runs in the current process context.
-    let mut p = unsafe { myproc() };
 
     let (elf, mut new_space) = {
         let _txn = Txn::begin();
-        let ip_ref = namei(path).ok_or(Errno::Fault)?;
+        let ip_ref = namei(path, current).ok_or(Errno::Fault)?;
         let mut ilock = ip_ref.lock();
         let mut elf = Elfhdr::default();
         let elf_size = core::mem::size_of::<Elfhdr>() as u32;
@@ -112,7 +110,8 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
         // SAFETY: creates a fresh user address space containing the current
         // process's existing trapframe page; it is only installed on success
         // and drops automatically on every failure path.
-        let mut new_space = unsafe { UserSpace::new(p.trapframe_page()) }.ok_or(Errno::Fault)?;
+        let mut new_space =
+            unsafe { UserSpace::new(current.trapframe_page()) }.ok_or(Errno::Fault)?;
 
         let mut off = u32::try_from(elf.phoff).map_err(|_| Errno::Fault)?;
         let mut i = 0u16;
@@ -129,9 +128,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                 let seg =
                     validate_load_segment(&ph, TRAPFRAME, PGSIZE).map_err(|_| Errno::Fault)?;
 
-                let perm =
-                    // SAFETY: converts validated ELF segment permission bits.
-                    unsafe { flags2perm(ph.flags as c_int) };
+                let perm = flags2perm(ph.flags as c_int);
                 // `new_space` is the privately owned new address space;
                 // segment bounds were validated by `validate_load_segment`.
                 new_space
@@ -218,14 +215,14 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
         Some(index) => &path[index + 1..],
         None => path,
     };
-    p.set_name(last);
+    current.set_name(last);
     {
-        let trapframe = p.trapframe_mut();
+        let trapframe = current.trapframe_mut();
         trapframe.a1 = sp;
         trapframe.epc = elf.entry;
         trapframe.sp = sp;
     }
-    p.install_space(new_space);
+    current.install_space(new_space);
 
     Ok(argc as c_int)
 }

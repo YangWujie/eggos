@@ -62,27 +62,23 @@ pub(crate) unsafe fn uartinit() {
     // TX_LOCK is statically initialized.
 }
 
-/// Transmit `buf[..n]` through the UART.
+/// Transmit `buf` through the UART.
 ///
 /// This may sleep and therefore must not be called from interrupt context.
 ///
 /// # Safety
 ///
-/// `buf` must be valid for reads of `max(n, 0)` bytes.
-pub(crate) unsafe fn uartwrite(buf: *const u8, n: c_int) {
+/// Must be called in process context where sleeping is permitted.
+pub(crate) unsafe fn uartwrite(buf: &[u8]) {
     let mut busy = TX_BUSY.lock();
 
-    let mut i = 0i32;
-    while i < n {
+    for &c in buf {
         while *busy {
             // Wait for a UART interrupt to clear TX_BUSY.
             busy = busy.sleep(tx_chan());
         }
 
-        // SAFETY: the caller guarantees `buf` contains at least `n` bytes.
-        let c = unsafe { *buf.add(i as usize) };
         UART.write_u8(THR, c);
-        i += 1;
         *busy = true;
     }
 }
