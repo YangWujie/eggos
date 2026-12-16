@@ -1,25 +1,23 @@
-//! File system: blocks, inodes, directories, and path lookup.
+//! In-memory inode table, references, locks, and directory inode operations.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
-use core::cell::UnsafeCell;
 use core::ffi::c_int;
 
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
-use crate::fs::log::{initlog, log_write, Txn};
+use crate::fs::log::{log_write, Txn};
 use crate::fs_layout::{
-    compare_names, dinode_offset, fill_name, Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ,
-    MAXFILE, NDIRECT, NINDIRECT, ROOTDEV, ROOTINO, T_DIR,
+    compare_names, dinode_offset, fill_name, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT, T_DIR,
 };
 use crate::kprintln;
 use crate::mm::vm::UserAddr;
 use crate::param::NINODE;
 use crate::proc::process::CurrentProc;
-use crate::string::{bytes_mut_of, bytes_of, c_str_len};
+use crate::string::{bytes_mut_of, bytes_of};
 use crate::sync::sleeplock::{SleepGuard, Sleeplock};
 use crate::sync::spinlock::SpinLock;
+
+use super::blocks::{bmap_locked, iblock, itrunc_locked, sb};
 
 #[derive(Clone, Copy)]
 struct InodeMeta {
@@ -28,16 +26,16 @@ struct InodeMeta {
     refs: c_int,
 }
 
-struct InodeData {
-    valid: bool,
-    dev: u32,
-    inum: u32,
-    kind: i16,
-    major: i16,
-    minor: i16,
-    nlink: i16,
-    size: u32,
-    addrs: [u32; NDIRECT + 1],
+pub(super) struct InodeData {
+    pub(super) valid: bool,
+    pub(super) dev: u32,
+    pub(super) inum: u32,
+    pub(super) kind: i16,
+    pub(super) major: i16,
+    pub(super) minor: i16,
+    pub(super) nlink: i16,
+    pub(super) size: u32,
+    pub(super) addrs: [u32; NDIRECT + 1],
 }
 
 pub struct Inode {
@@ -65,25 +63,6 @@ impl Inode {
     }
 }
 
-struct SbCell(UnsafeCell<Superblock>);
-
-impl SbCell {
-    /// Publish the superblock during single-hart boot initialization.
-    ///
-    /// # Safety
-    ///
-    /// Must run once before any other hart or process reads the superblock.
-    unsafe fn init(&self, sb: Superblock) {
-        // SAFETY: single-hart boot initialization publishes the superblock
-        // before any other hart or process can read it.
-        unsafe { *self.0.get() = sb };
-    }
-}
-
-// SAFETY: `SB` is initialized once in `fsinit` before any process can perform
-// filesystem operations, and is only read thereafter.
-unsafe impl Sync for SbCell {}
-
 /// Index of an inode slot in the global inode table.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct InodeId(usize);
@@ -103,7 +82,6 @@ struct Itable {
 const _: () = assert!(core::mem::size_of::<Dinode>() == 64);
 const _: () = assert!(core::mem::size_of::<Dirent>() == 16);
 
-static SB: SbCell = SbCell(UnsafeCell::new(Superblock::new()));
 static ITABLE: Itable = Itable {
     lock: SpinLock::new_with(
         b"itable\0",
@@ -116,99 +94,7 @@ static ITABLE: Itable = Itable {
     inodes: [const { Inode::new() }; NINODE],
 };
 
-#[inline]
-fn sb() -> &'static Superblock {
-    // SAFETY: `SB` is initialized once in `fsinit` before filesystem use and
-    // remains immutable for the kernel lifetime.
-    unsafe { &*SB.0.get() }
-}
-
-#[inline]
-fn iblock(inum: u32) -> u32 {
-    sb().inode_block(inum)
-}
-
-#[inline]
-fn bblock(b: u32) -> u32 {
-    sb().bitmap_block(b)
-}
-
-#[inline]
-fn validate_data_block(block: u32, what: &'static str) {
-    if block >= sb().size {
-        panic!("{}: invalid block {}", what, block);
-    }
-}
-
-fn readsb(dev: u32) -> Superblock {
-    let bp = bread(dev, 1);
-    bp.read_at::<Superblock>(0)
-}
-
-pub(crate) unsafe fn fsinit(dev: c_int) {
-    let sbp = readsb(dev as u32);
-    if !sbp.validate() {
-        panic!("invalid file system");
-    }
-    // SAFETY: single-hart boot runs before any other hart or process reads SB.
-    unsafe { SB.init(sbp) };
-
-    initlog(dev, &sbp);
-    ireclaim(dev);
-}
-
-fn bzero(dev: u32, bno: u32) {
-    validate_data_block(bno, "bzero");
-    let mut bp = bread(dev, bno);
-    bp.zero();
-    log_write(&mut bp);
-}
-
-fn balloc(dev: u32) -> Option<u32> {
-    let sbp = sb();
-    let mut b = 0u32;
-
-    while b < sbp.size {
-        let mut bp = bread(dev, bblock(b));
-        let mut bi = 0u32;
-
-        while bi < BPB && b + bi < sbp.size {
-            let m = 1u8 << (bi % 8);
-            let idx = (bi / 8) as usize;
-
-            if bp.data()[idx] & m == 0 {
-                bp.data_mut()[idx] |= m;
-                log_write(&mut bp);
-                drop(bp);
-                bzero(dev, b + bi);
-                return Some(b + bi);
-            }
-            bi += 1;
-        }
-
-        b += BPB;
-    }
-
-    kprintln!("balloc: out of blocks");
-    None
-}
-
-fn bfree(dev: u32, b: u32) {
-    validate_data_block(b, "bfree");
-    let mut bp = bread(dev, bblock(b));
-    let bi = b % BPB;
-    let m = 1u8 << (bi % 8);
-    let idx = (bi / 8) as usize;
-
-    if bp.data()[idx] & m == 0 {
-        panic!("freeing free block");
-    }
-
-    bp.data_mut()[idx] &= !m;
-    log_write(&mut bp);
-}
-
-fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
+pub(super) fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     let mut meta = ITABLE.lock.lock();
     let mut empty = None;
 
@@ -267,7 +153,7 @@ pub(crate) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     None
 }
 
-fn update_inode(cache: &InodeData) {
+pub(super) fn update_inode(cache: &InodeData) {
     let dinode = Dinode {
         kind: cache.kind,
         major: cache.major,
@@ -734,7 +620,7 @@ fn iput(id: InodeId) {
     }
 }
 
-pub(crate) fn ireclaim(dev: c_int) {
+pub(super) fn ireclaim(dev: c_int) {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -760,156 +646,4 @@ pub(crate) fn ireclaim(dev: c_int) {
 
         inum += 1;
     }
-}
-
-fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
-    let dev = cache.dev;
-
-    if bn < NDIRECT as u32 {
-        let idx = bn as usize;
-        let mut addr = cache.addrs[idx];
-        if addr == 0 {
-            let a = balloc(dev)?;
-            addr = a;
-            cache.addrs[idx] = addr;
-        } else {
-            validate_data_block(addr, "bmap");
-        }
-        return Some(addr);
-    }
-
-    let bn = bn - NDIRECT as u32;
-    if bn < NINDIRECT as u32 {
-        let mut addr = cache.addrs[NDIRECT];
-        if addr == 0 {
-            let a = balloc(dev)?;
-            addr = a;
-            cache.addrs[NDIRECT] = addr;
-        } else {
-            validate_data_block(addr, "bmap");
-        }
-
-        let mut bp = bread(dev, addr);
-        let offset = bn as usize * core::mem::size_of::<u32>();
-        let mut addr = bp.read_at::<u32>(offset);
-        if addr == 0 {
-            let new_addr = balloc(dev)?;
-            addr = new_addr;
-            bp.write_at(offset, addr);
-            log_write(&mut bp);
-        } else {
-            validate_data_block(addr, "bmap");
-        }
-        return Some(addr);
-    }
-
-    panic!("bmap: out of range");
-}
-
-fn itrunc_locked(cache: &mut InodeData) {
-    let dev = cache.dev;
-
-    for i in 0..NDIRECT {
-        let addr = cache.addrs[i];
-        if addr != 0 {
-            bfree(dev, addr);
-            cache.addrs[i] = 0;
-        }
-    }
-
-    let indirect = cache.addrs[NDIRECT];
-    if indirect != 0 {
-        validate_data_block(indirect, "itrunc");
-        let bp = bread(dev, indirect);
-        let mut j = 0usize;
-        while j < NINDIRECT {
-            let addr = bp.read_at::<u32>(j * core::mem::size_of::<u32>());
-            if addr != 0 {
-                bfree(dev, addr);
-            }
-            j += 1;
-        }
-        drop(bp);
-        bfree(dev, indirect);
-        cache.addrs[NDIRECT] = 0;
-    }
-
-    cache.size = 0;
-    update_inode(cache);
-}
-
-#[inline]
-fn path_prefix(path: &[u8]) -> &[u8] {
-    &path[..c_str_len(path)]
-}
-
-fn namex(
-    path: &[u8],
-    current: Option<&CurrentProc>,
-    parent_only: bool,
-    name: &mut [u8; DIRSIZ],
-) -> Option<InodeRef> {
-    let path = path_prefix(path);
-    let mut rest = path;
-    let mut ip = if path.first() == Some(&b'/') {
-        iget(ROOTDEV, ROOTINO)?
-    } else {
-        current?.dup_cwd()?
-    };
-
-    while !rest.is_empty() {
-        while rest.first() == Some(&b'/') {
-            rest = &rest[1..];
-        }
-        if rest.is_empty() {
-            break;
-        }
-
-        let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
-        let component = &rest[..end];
-        let mut after = &rest[end..];
-        while after.first() == Some(&b'/') {
-            after = &after[1..];
-        }
-
-        let mut ilock = ip.lock();
-        if ilock.kind() != T_DIR || ilock.nlink() == 0 {
-            return None;
-        }
-        if parent_only && after.is_empty() {
-            fill_name(name, component);
-            drop(ilock);
-            return Some(ip);
-        }
-
-        let (next, _) = ilock.lookup(component)?;
-        drop(ilock);
-        ip = next;
-        rest = after;
-    }
-
-    if parent_only {
-        return None;
-    }
-
-    Some(ip)
-}
-
-pub(crate) fn namei(path: &[u8], current: &CurrentProc) -> Option<InodeRef> {
-    let mut name = [0u8; DIRSIZ];
-    namex(path, Some(current), false, &mut name)
-}
-
-pub(crate) fn nameiparent(
-    path: &[u8],
-    current: &CurrentProc,
-    name: &mut [u8; DIRSIZ],
-) -> Option<InodeRef> {
-    namex(path, Some(current), true, name)
-}
-
-/// Resolve an absolute path without a current process (boot-time root lookup).
-pub(crate) fn namei_root(path: &[u8]) -> Option<InodeRef> {
-    let mut name = [0u8; DIRSIZ];
-    namex(path, None, false, &mut name)
 }
