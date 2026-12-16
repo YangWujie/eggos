@@ -2,7 +2,6 @@
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
@@ -56,11 +55,11 @@ impl Pipe {
         WaitChannel::from_ref(&self.write_chan)
     }
 
-    fn read(&self, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    fn read(&self, current: &mut CurrentProc, addr: UserAddr, n: usize) -> KResult<usize> {
         let mut guard = self.state.lock();
 
         loop {
-            if n <= 0 || guard.nread != guard.nwrite || !guard.writeopen {
+            if n == 0 || guard.nread != guard.nwrite || !guard.writeopen {
                 break;
             }
             if current.killed() {
@@ -71,7 +70,7 @@ impl Pipe {
             guard = guard.sleep(self.read_channel());
         }
 
-        let mut i = 0 as c_int;
+        let mut i = 0usize;
         while i < n {
             if guard.nread == guard.nwrite {
                 break;
@@ -95,9 +94,9 @@ impl Pipe {
         Ok(i)
     }
 
-    fn write(&self, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    fn write(&self, current: &mut CurrentProc, addr: UserAddr, n: usize) -> KResult<usize> {
         let mut guard = self.state.lock();
-        let mut i = 0 as c_int;
+        let mut i = 0usize;
 
         while i < n {
             if !guard.readopen || current.killed() {
@@ -174,8 +173,8 @@ impl PipeEnd {
         &self,
         current: &mut CurrentProc,
         addr: UserAddr,
-        n: c_int,
-    ) -> KResult<c_int> {
+        n: usize,
+    ) -> KResult<usize> {
         self.pipe().read(current, addr, n)
     }
 
@@ -183,8 +182,8 @@ impl PipeEnd {
         &self,
         current: &mut CurrentProc,
         addr: UserAddr,
-        n: c_int,
-    ) -> KResult<c_int> {
+        n: usize,
+    ) -> KResult<usize> {
         self.pipe().write(current, addr, n)
     }
 }

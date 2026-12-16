@@ -3,7 +3,6 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use core::cell::UnsafeCell;
-use core::ffi::c_int;
 use core::ptr;
 
 use crate::abi::Stat;
@@ -20,7 +19,7 @@ use crate::sync::spinlock::SpinLock;
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
 const BSIZE: usize = BSIZE_U32 as usize;
 
-pub(crate) type DevFn = fn(&mut CurrentProc, UserAddr, c_int) -> KResult<c_int>;
+pub(crate) type DevFn = fn(&mut CurrentProc, UserAddr, usize) -> KResult<usize>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Devsw {
@@ -269,9 +268,9 @@ impl FileRef {
         &self,
         current: &mut CurrentProc,
         addr: UserAddr,
-        n: c_int,
-    ) -> KResult<c_int> {
-        if !self.readable() || n < 0 {
+        n: usize,
+    ) -> KResult<usize> {
+        if !self.readable() {
             return Err(Errno::BadFd);
         }
 
@@ -287,13 +286,14 @@ impl FileRef {
                 }
             }
             FileKind::Inode(ip) => {
+                let n = u32::try_from(n).map_err(|_| Errno::Inval)?;
                 let mut ilock = ip.lock();
                 let off = self.offset();
-                let r = ilock.read_user(current, addr, off, n as u32)?;
+                let r = ilock.read_user(current, addr, off, n)?;
                 if r > 0 {
                     self.set_offset(off + r);
                 }
-                Ok(r as c_int)
+                Ok(r as usize)
             }
         }
     }
@@ -302,9 +302,9 @@ impl FileRef {
         &self,
         current: &mut CurrentProc,
         addr: UserAddr,
-        n: c_int,
-    ) -> KResult<c_int> {
-        if !self.writable() || n < 0 {
+        n: usize,
+    ) -> KResult<usize> {
+        if !self.writable() {
             return Err(Errno::BadFd);
         }
 
@@ -321,27 +321,25 @@ impl FileRef {
             }
             FileKind::Inode(ip) => {
                 let max = ((MAXOPBLOCKS - 4) / 2) * BSIZE;
-                let mut i = 0 as c_int;
+                let mut i = 0usize;
 
                 while i < n {
-                    let mut n1 = n - i;
-                    if n1 > max as c_int {
-                        n1 = max as c_int;
-                    }
+                    let chunk = core::cmp::min(n - i, max);
+                    let chunk_u32 = u32::try_from(chunk).map_err(|_| Errno::Inval)?;
 
                     let _txn = Txn::begin();
                     let mut ilock = ip.lock();
                     let off = self.offset();
                     let r =
-                        ilock.write_user(current, addr.wrapping_add(i as u64), off, n1 as u32)?;
+                        ilock.write_user(current, addr.wrapping_add(i as u64), off, chunk_u32)?;
                     if r > 0 {
                         self.set_offset(off + r);
                     }
 
-                    if r != n1 as u32 {
+                    if r != chunk_u32 {
                         break;
                     }
-                    i += r as c_int;
+                    i += r as usize;
                 }
 
                 if i == n {

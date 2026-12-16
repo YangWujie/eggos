@@ -237,7 +237,7 @@ impl BufGuard {
     pub(crate) fn write_at<T: BlockValue>(&mut self, offset: usize, value: T) {
         let size = core::mem::size_of::<T>();
         let end = offset.checked_add(size).expect("block write overflow");
-        assert!(end <= BSIZE, "block read out of bounds");
+        assert!(end <= BSIZE, "block write out of bounds");
         // SAFETY: the bounds check above keeps the unaligned write inside the
         // block buffer; `&mut self` excludes aliasing accesses.
         unsafe {

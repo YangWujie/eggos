@@ -67,24 +67,21 @@ pub(crate) unsafe fn consputc(c: c_int) {
 }
 
 /// Handle a user-space write to the console.
-pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: c_int) -> KResult<c_int> {
+pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: usize) -> KResult<usize> {
     let mut buf = [0u8; 32];
-    let mut i = 0i32;
+    let mut i = 0usize;
 
     while i < n {
-        let mut nn = buf.len() as c_int;
-        if nn > n - i {
-            nn = n - i;
-        }
+        let nn = core::cmp::min(buf.len(), n - i);
 
         if current
-            .copyin(src.wrapping_add(i as u64), &mut buf[..nn as usize])
+            .copyin(src.wrapping_add(i as u64), &mut buf[..nn])
             .is_err()
         {
             break;
         }
 
-        uartwrite(current, &buf[..nn as usize]);
+        uartwrite(current, &buf[..nn]);
         i += nn;
     }
 
@@ -95,8 +92,8 @@ pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: c_int) -
 pub(crate) fn consoleread(
     current: &mut CurrentProc,
     mut dst: UserAddr,
-    n: c_int,
-) -> KResult<c_int> {
+    n: usize,
+) -> KResult<usize> {
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();

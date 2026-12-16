@@ -42,8 +42,17 @@ pub(crate) fn sys_dup(current: &mut CurrentProc) -> KResult<u64> {
     Ok(newfd as u64)
 }
 
+fn arg_count(current: &CurrentProc, n: usize) -> KResult<usize> {
+    let count = arg_i32(current, n);
+    if count < 0 {
+        return Err(Errno::BadFd);
+    }
+    Ok(count as usize)
+}
+
 pub(crate) fn sys_read(current: &mut CurrentProc) -> KResult<u64> {
-    let (p, n) = (arg_addr(current, 1), arg_i32(current, 2));
+    let p = arg_addr(current, 1);
+    let n = arg_count(current, 2)?;
 
     let Some(fd) = argfd(current, 0) else {
         return Err(Errno::BadFd);
@@ -56,7 +65,8 @@ pub(crate) fn sys_read(current: &mut CurrentProc) -> KResult<u64> {
 }
 
 pub(crate) fn sys_write(current: &mut CurrentProc) -> KResult<u64> {
-    let (p, n) = (arg_addr(current, 1), arg_i32(current, 2));
+    let p = arg_addr(current, 1);
+    let n = arg_count(current, 2)?;
 
     let Some(fd) = argfd(current, 0) else {
         return Err(Errno::BadFd);
