@@ -1,4 +1,7 @@
 //! RISC-V Platform Level Interrupt Controller (PLIC) support.
+//!
+//! These helpers are called during single-hart boot or from the owning hart's
+//! interrupt path with interrupts disabled; MMIO accesses use volatile `Mmio`.
 
 use core::ffi::c_int;
 

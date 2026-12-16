@@ -15,21 +15,29 @@ impl Mmio {
 
     #[inline]
     pub(crate) fn read_u8(&self, offset: usize) -> u8 {
+        // SAFETY: `self.base` is a fixed device MMIO address and `offset` is
+        // a driver-defined register offset for that device.
         unsafe { read_volatile((self.base + offset) as *const u8) }
     }
 
     #[inline]
     pub(crate) fn write_u8(&self, offset: usize, value: u8) {
+        // SAFETY: `self.base` is a fixed device MMIO address and `offset` is
+        // a driver-defined register offset for that device.
         unsafe { write_volatile((self.base + offset) as *mut u8, value) };
     }
 
     #[inline]
     pub(crate) fn read_u32(&self, offset: usize) -> u32 {
+        // SAFETY: `self.base` is a fixed device MMIO address and `offset` is
+        // a driver-defined register offset for that device.
         unsafe { read_volatile((self.base + offset) as *const u32) }
     }
 
     #[inline]
     pub(crate) fn write_u32(&self, offset: usize, value: u32) {
+        // SAFETY: `self.base` is a fixed device MMIO address and `offset` is
+        // a driver-defined register offset for that device.
         unsafe { write_volatile((self.base + offset) as *mut u32, value) };
     }
 }

@@ -1,6 +1,9 @@
 //! Physical page allocator.
 //!
 //! Allocates and frees whole 4096-byte physical pages using a free list.
+//! Free-list links are stored in the first bytes of free pages and are only
+//! traversed while holding `KMEM`; `PhysPage` handles exclusively own allocated
+//! pages until ownership is transferred with `into_ptr`/`into_addr`.
 
 use core::ptr::{self, NonNull};
 

@@ -6,7 +6,8 @@
 //!
 //! Private raw byte loops use volatile accesses so LLVM does not turn them
 //! back into calls to `memcpy`, `memmove`, or `memset`, which would recurse
-//! into these same implementations.
+//! into these same implementations. The slice-level callers validate lengths
+//! and pointer validity before invoking those raw helpers.
 
 use core::cmp::Ordering;
 use core::ffi::c_void;
@@ -85,6 +86,7 @@ pub fn copy_cstr(dst: &mut [u8], src: &[u8]) -> usize {
 
 /// Borrow a value's object representation as bytes.
 pub fn bytes_of<T>(value: &T) -> &[u8] {
+    // SAFETY: the slice covers exactly the live value referenced by `value`.
     unsafe {
         core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>())
     }
@@ -92,6 +94,7 @@ pub fn bytes_of<T>(value: &T) -> &[u8] {
 
 /// Mutably borrow a value's object representation as bytes.
 pub fn bytes_mut_of<T>(value: &mut T) -> &mut [u8] {
+    // SAFETY: `value` is exclusively borrowed and the slice covers exactly it.
     unsafe {
         core::slice::from_raw_parts_mut((value as *mut T).cast::<u8>(), core::mem::size_of::<T>())
     }

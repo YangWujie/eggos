@@ -1,4 +1,12 @@
 //! Virtual memory: Sv39 page tables, user mappings, and user/kernel copies.
+//!
+//! # Safety invariants
+//!
+//! `PageTable` handles refer to page-aligned physical root pages owned by the
+//! process or kernel. Page-table walks and raw physical copies are only valid
+//! while the owning process has exclusive access to its page table (or while
+//! the kernel page table is fixed after boot); all user-supplied addresses go
+//! through `UserAddr` validation before raw physical copies.
 
 use core::ffi::c_int;
 use core::ptr::{self, NonNull};

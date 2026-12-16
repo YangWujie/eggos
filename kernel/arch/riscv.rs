@@ -1,4 +1,8 @@
 //! RISC-V Sv39 page-table helpers, CSR constants, and register accessors.
+//!
+//! Register accessors issue privileged CSR/assembly operations and must be
+//! called on the current hart in the mode and interrupt context expected by
+//! the caller (boot, trap, or page-table switch paths).
 
 use core::arch::asm;
 use core::ptr::NonNull;

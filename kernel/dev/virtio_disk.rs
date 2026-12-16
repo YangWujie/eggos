@@ -1,4 +1,9 @@
 //! Driver for qemu's virtio MMIO disk device.
+//!
+//! Virtqueue descriptor/available/used pages and DMA request slots are owned
+//! by the driver. All ring and DMA accesses are serialized by the disk lock,
+//! use volatile/barrier accesses where required by the device, and reference
+//! physically contiguous kernel pages that remain allocated for device lifetime.
 
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};

@@ -2466,6 +2466,47 @@ fn validatetest(s: &str) {
     }
 }
 
+fn badmknod(s: &str) {
+    sys::unlink("badmknod");
+    let invalid = [
+        (-1, 0),
+        (0x1_0001, 0),
+        (1, -1),
+        (1, 0x1_0001),
+        (i32::MAX, 0),
+    ];
+    for &(major, minor) in &invalid {
+        if sys::mknod("badmknod", major, minor) != -1 {
+            println!("{}: mknod({}, {}) should have failed", s, major, minor);
+            sys::exit(1);
+        }
+        let fd = sys::open("badmknod", 0);
+        if fd >= 0 {
+            println!(
+                "{}: mknod({}, {}) unexpectedly created badmknod",
+                s, major, minor
+            );
+            sys::exit(1);
+        }
+        sys::unlink("badmknod");
+    }
+
+    if sys::mknod("badmknod", 1, 0) != 0 {
+        println!("{}: valid mknod failed", s);
+        sys::exit(1);
+    }
+    let fd = sys::open("badmknod", 0);
+    if fd < 0 {
+        println!("{}: opening valid mknod failed", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+    if sys::unlink("badmknod") != 0 {
+        println!("{}: unlink valid mknod failed", s);
+        sys::exit(1);
+    }
+}
+
 // does uninitialized data start out zero?
 fn bsstest(s: &str) {
     for i in 0..10000 {
@@ -3709,6 +3750,10 @@ static QUICKTESTS: &[Test] = &[
     Test {
         f: badarg,
         s: "badarg",
+    },
+    Test {
+        f: badmknod,
+        s: "badmknod",
     },
     Test {
         f: lazy_alloc,

@@ -1,4 +1,12 @@
 //! Processes, scheduling, sleep/wakeup, and user/kernel copy helpers.
+//!
+//! # Safety invariants
+//!
+//! Process slots live in the static `PROCS` table. Scheduling fields are
+//! accessed through `ProcGuard` while the slot's spin lock is held; process
+//! fields are accessed through `CurrentProc` only by the owning process.
+//! Raw context/assembly calls (`swtch`, trap return) only run with the current
+//! process lock owned across the context switch and interrupts disabled.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
