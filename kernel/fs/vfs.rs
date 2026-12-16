@@ -9,8 +9,8 @@ use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::log::{initlog, log_write, Txn};
 use crate::fs_layout::{
-    compare_names, fill_name, Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ, IPB, MAXFILE,
-    NDIRECT, NINDIRECT, ROOTDEV, ROOTINO, T_DIR,
+    compare_names, dinode_offset, fill_name, Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ,
+    MAXFILE, NDIRECT, NINDIRECT, ROOTDEV, ROOTINO, T_DIR,
 };
 use crate::kprintln;
 use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
@@ -105,17 +105,19 @@ fn sb() -> &'static Superblock {
 
 #[inline]
 fn iblock(inum: u32) -> u32 {
-    inum / IPB + sb().inodestart
+    sb().inode_block(inum)
 }
 
 #[inline]
 fn bblock(b: u32) -> u32 {
-    b / BPB + sb().bmapstart
+    sb().bitmap_block(b)
 }
 
 #[inline]
-fn dinode_offset(inum: u32) -> usize {
-    (inum % IPB) as usize * core::mem::size_of::<Dinode>()
+fn validate_data_block(block: u32, what: &'static str) {
+    if block >= sb().size {
+        panic!("{}: invalid block {}", what, block);
+    }
 }
 
 fn readsb(dev: u32) -> Superblock {
@@ -135,6 +137,7 @@ pub(crate) unsafe fn fsinit(dev: c_int) {
 }
 
 fn bzero(dev: u32, bno: u32) {
+    validate_data_block(bno, "bzero");
     let mut bp = bread(dev, bno);
     bp.zero();
     log_write(&mut bp);
@@ -170,6 +173,7 @@ fn balloc(dev: u32) -> Option<u32> {
 }
 
 fn bfree(dev: u32, b: u32) {
+    validate_data_block(b, "bfree");
     let mut bp = bread(dev, bblock(b));
     let bi = b % BPB;
     let m = 1u8 << (bi % 8);
@@ -283,6 +287,9 @@ fn ilock(id: InodeId) {
         let (dev, inum) = unsafe { ((*ip).dev, (*ip).inum) };
         let bp = bread(dev, iblock(inum));
         let dinode = bp.read_at::<Dinode>(dinode_offset(inum));
+        if !dinode.is_valid_live() {
+            panic!("ilock: invalid inode {}", inum);
+        }
 
         unsafe {
             (*ip).kind = dinode.kind;
@@ -292,10 +299,6 @@ fn ilock(id: InodeId) {
             (*ip).size = dinode.size;
             (*ip).addrs = dinode.addrs;
             (*ip).valid = true;
-        }
-
-        if unsafe { (*ip).kind } == 0 {
-            panic!("ilock: no type");
         }
     }
 }
@@ -577,7 +580,11 @@ impl<'a> LockedInode<'a> {
             };
 
             if de.inum != 0 && compare_names(name, &de.name).is_eq() {
-                return iget(self.dev(), de.inum as u32).map(|ip| (ip, off));
+                let inum = de.inum as u32;
+                if inum >= sb().ninodes {
+                    return None;
+                }
+                return iget(self.dev(), inum).map(|ip| (ip, off));
             }
 
             off += core::mem::size_of::<Dirent>() as u32;
@@ -731,6 +738,8 @@ fn bmap(id: InodeId, bn: u32) -> Option<u32> {
             let a = balloc(dev)?;
             addr = a;
             unsafe { (*ip).addrs[idx] = addr };
+        } else {
+            validate_data_block(addr, "bmap");
         }
         return Some(addr);
     }
@@ -742,6 +751,8 @@ fn bmap(id: InodeId, bn: u32) -> Option<u32> {
             let a = balloc(dev)?;
             addr = a;
             unsafe { (*ip).addrs[NDIRECT] = addr };
+        } else {
+            validate_data_block(addr, "bmap");
         }
 
         let mut bp = bread(dev, addr);
@@ -752,6 +763,8 @@ fn bmap(id: InodeId, bn: u32) -> Option<u32> {
             addr = new_addr;
             bp.write_at(offset, addr);
             log_write(&mut bp);
+        } else {
+            validate_data_block(addr, "bmap");
         }
         return Some(addr);
     }
@@ -773,6 +786,7 @@ fn itrunc_raw(id: InodeId) {
 
     let indirect = unsafe { (*ip).addrs[NDIRECT] };
     if indirect != 0 {
+        validate_data_block(indirect, "itrunc");
         let bp = bread(dev, indirect);
         let mut j = 0usize;
         while j < NINDIRECT {

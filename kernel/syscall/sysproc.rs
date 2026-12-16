@@ -35,8 +35,10 @@ pub(crate) unsafe fn sys_sbrk() -> KResult<u64> {
     if t == SBRK_EAGER || n < 0 {
         unsafe { growproc(n)? };
     } else {
-        let new = addr.wrapping_add(n as i64 as u64);
-        if new < addr || new > TRAPFRAME {
+        let Some(new) = addr.checked_add(n as u64) else {
+            return Err(Errno::Inval);
+        };
+        if new > TRAPFRAME {
             return Err(Errno::Inval);
         }
         p.set_sz(new);

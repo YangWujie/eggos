@@ -765,12 +765,18 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     let pagetable = current.pagetable();
 
     if n > 0 {
-        if sz + n as u64 > TRAPFRAME {
+        let Some(newsz) = sz.checked_add(n as u64) else {
+            return Err(Errno::Inval);
+        };
+        if newsz > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        sz = unsafe { pagetable.uvmalloc(sz, sz + n as u64, PTE_W as c_int)? };
+        sz = unsafe { pagetable.uvmalloc(sz, newsz, PTE_W as c_int)? };
     } else if n < 0 {
-        sz = unsafe { pagetable.uvmdealloc(sz, sz.wrapping_add(n as i64 as u64)) };
+        let shrink = (n as i64).unsigned_abs();
+        if shrink <= sz {
+            sz = unsafe { pagetable.uvmdealloc(sz, sz - shrink) };
+        }
     }
 
     current.set_sz(sz);

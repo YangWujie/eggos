@@ -13,8 +13,9 @@ mod tests {
 
     use crate::abi::Stat;
     use crate::layout::{
-        compare_names, fill_name, name_eq, Dinode, Dirent, Logheader, Superblock, BSIZE,
-        DINODE_SIZE, DIRENT_SIZE, DIRSIZ, FSMAGIC, FSSIZE, IPB, LOGBLOCKS, NINODES,
+        compare_names, dinode_offset, fill_name, name_eq, Dinode, Dirent, Logheader, Superblock,
+        BPB, BSIZE, DINODE_SIZE, DIRENT_SIZE, DIRSIZ, FSMAGIC, FSSIZE, IPB, LOGBLOCKS, MAXFILE,
+        NINODES, T_DEVICE, T_DIR, T_FILE,
     };
 
     #[test]
@@ -101,5 +102,44 @@ mod tests {
         let mut sb = valid;
         sb.bmapstart = FSSIZE;
         assert!(!sb.validate());
+    }
+
+    #[test]
+    fn block_address_helpers_match_layout() {
+        let sb = Superblock {
+            magic: FSMAGIC,
+            size: FSSIZE,
+            nblocks: 1953,
+            ninodes: NINODES,
+            nlog: LOGBLOCKS + 1,
+            logstart: 2,
+            inodestart: 33,
+            bmapstart: 46,
+        };
+        assert_eq!(sb.inode_block(0), sb.inodestart);
+        assert_eq!(sb.inode_block(IPB), sb.inodestart + 1);
+        assert_eq!(sb.bitmap_block(0), sb.bmapstart);
+        assert_eq!(sb.bitmap_block(BPB), sb.bmapstart + 1);
+
+        assert_eq!(dinode_offset(0), 0);
+        assert_eq!(dinode_offset(1), DINODE_SIZE);
+        assert_eq!(dinode_offset(IPB), 0);
+    }
+
+    #[test]
+    fn dinode_validation_checks_kind_nlink_and_size() {
+        let mut d = Dinode::default();
+        assert!(!d.is_valid_live());
+        for kind in [T_DIR, T_FILE, T_DEVICE] {
+            d.kind = kind;
+            assert!(d.is_valid_live());
+        }
+        d.nlink = -1;
+        assert!(!d.is_valid_live());
+        d.nlink = 1;
+        d.size = MAXFILE * BSIZE;
+        assert!(d.is_valid_live());
+        d.size += 1;
+        assert!(!d.is_valid_live());
     }
 }

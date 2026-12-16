@@ -56,6 +56,18 @@ impl Superblock {
         }
     }
 
+    /// Block containing inode `inum`'s `Dinode`.
+    #[inline]
+    pub const fn inode_block(&self, inum: u32) -> u32 {
+        inum / IPB + self.inodestart
+    }
+
+    /// Block containing bitmap word for data block `block`.
+    #[inline]
+    pub const fn bitmap_block(&self, block: u32) -> u32 {
+        block / BPB + self.bmapstart
+    }
+
     /// Check the superblock magic, geometry, and region bounds.
     pub fn validate(&self) -> bool {
         if self.magic != FSMAGIC
@@ -113,6 +125,21 @@ pub const DINODE_SIZE: usize = core::mem::size_of::<Dinode>();
 pub const DIRENT_SIZE: usize = core::mem::size_of::<Dirent>();
 pub const IPB: u32 = (BSIZE as usize / DINODE_SIZE) as u32;
 pub const BPB: u32 = BSIZE * 8;
+
+/// Byte offset of inode `inum`'s `Dinode` within its inode block.
+#[inline]
+pub const fn dinode_offset(inum: u32) -> usize {
+    (inum % IPB) as usize * DINODE_SIZE
+}
+
+impl Dinode {
+    /// Check that a loaded inode has a valid type, link count, and size.
+    pub fn is_valid_live(&self) -> bool {
+        matches!(self.kind, T_DIR | T_FILE | T_DEVICE)
+            && self.nlink >= 0
+            && (self.size as u64) <= MAXFILE as u64 * BSIZE as u64
+    }
+}
 
 /// Return one byte of a directory name, treating missing bytes as NUL.
 #[inline]

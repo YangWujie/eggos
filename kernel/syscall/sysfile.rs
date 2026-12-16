@@ -335,6 +335,10 @@ pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     let minor = unsafe { arg_i32(2) };
     unsafe { arg_str(0, &mut path)? };
 
+    if !(0..=i16::MAX as c_int).contains(&major) || !(0..=i16::MAX as c_int).contains(&minor) {
+        return Err(Errno::Inval);
+    }
+
     let _txn = Txn::begin();
     let _ip = unsafe { create(&path, T_DEVICE, major as i16, minor as i16) }.ok_or(Errno::Fault)?;
     Ok(0)
