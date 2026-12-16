@@ -1,5 +1,7 @@
 //! ELF executable loading and `exec`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
@@ -68,9 +70,13 @@ unsafe fn loadseg(
     let mut i = 0u32;
     while i < sz {
         let va = va.checked_add(i as u64).ok_or(Errno::Fault)?;
+        // SAFETY: `pagetable` is the new process page table created for this
+        // exec and `va` is within a validated loadable segment mapping.
         let pa = unsafe { pagetable.walkaddr(va) }.ok_or(Errno::Fault)?;
         let n = core::cmp::min(sz - i, PGSIZE as u32);
         let off = offset.checked_add(i).ok_or(Errno::Fault)?;
+        // SAFETY: `uvmalloc` mapped this fresh page writable for the segment;
+        // `n <= PGSIZE` and no other reference to the page exists yet.
         let page = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, n as usize) };
 
         if ip.read_kernel(page, off)? != n {
@@ -84,6 +90,7 @@ unsafe fn loadseg(
 
 pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
     let path = &path[..c_str_len(path)];
+    // SAFETY: exec runs in the current process context.
     let mut p = unsafe { myproc() };
     let mut pagetable: Option<PageTable> = None;
     let mut sz = 0u64;
@@ -106,6 +113,8 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                 break 'body -1;
             }
 
+            // SAFETY: creates a fresh page table for the current process's
+            // existing trapframe page before installing it on success.
             let pt = match unsafe { proc_pagetable(p.trapframe_page()) } {
                 Some(pt) => pt,
                 None => break 'body -1,
@@ -129,12 +138,16 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                     };
 
                     let sz1 =
+                        // SAFETY: `pt` is the privately owned new page table;
+                        // segment bounds were validated by `validate_load_segment`.
                         match unsafe { pt.uvmalloc(sz, seg.end, flags2perm(ph.flags as c_int)) } {
                             Ok(sz) => sz,
                             Err(_) => break 'body -1,
                         };
                     sz = sz1;
 
+                    // SAFETY: `loadseg` fills pages in the same private new
+                    // page table for this validated segment.
                     if unsafe { loadseg(pt, seg.vaddr, &mut ilock, seg.file_off, seg.file_size) }
                         .is_err()
                     {
@@ -165,11 +178,15 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
         if stack_end > TRAPFRAME {
             break 'body -1;
         }
+        // SAFETY: mapping the user stack into the privately owned new page
+        // table; `stack_end` was bounds-checked against `TRAPFRAME`.
         let sz1 = match unsafe { pt.uvmalloc(sz, stack_end, PTE_W as c_int) } {
             Ok(sz) => sz,
             Err(_) => break 'body -1,
         };
         sz = sz1;
+        // SAFETY: clears the user bit on the guard page just below the mapped
+        // stack page range in `pt`.
         unsafe { pt.uvmclear(sz - (USERSTACK + 1) * PGSIZE) };
 
         let mut sp = sz;
@@ -238,6 +255,8 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             trapframe.sp = sp;
         }
         if let Some(old) = oldpagetable {
+            // SAFETY: the old page table is no longer installed in the current
+            // process after `replace_pagetable`; free it with its old size.
             unsafe { proc_freepagetable(old, oldsz) };
         }
 
@@ -246,6 +265,8 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
 
     if result < 0 {
         if let Some(pagetable) = pagetable {
+            // SAFETY: the new page table was never installed on the failure
+            // path; free its mapped pages and page-table pages.
             unsafe { proc_freepagetable(pagetable, sz) };
         }
     }

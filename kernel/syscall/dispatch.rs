@@ -1,5 +1,7 @@
 //! System-call argument fetching and dispatch.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::abi::{
@@ -53,6 +55,7 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
 
 /// Fetch an 8-byte pointer value from user memory.
 pub(crate) unsafe fn fetchaddr(addr: UserAddr) -> KResult<UserAddr> {
+    // SAFETY: syscall argument fetching runs in current process context.
     let p = unsafe { myproc() };
     let sz = p.sz();
     addr.check_range(sz, 8)?;
@@ -63,6 +66,7 @@ pub(crate) unsafe fn fetchaddr(addr: UserAddr) -> KResult<UserAddr> {
 }
 
 unsafe fn argraw(n: usize) -> u64 {
+    // SAFETY: called from syscall context with a valid trapframe.
     let p = unsafe { myproc() };
     let tf = p.trapframe();
 
@@ -78,25 +82,32 @@ unsafe fn argraw(n: usize) -> u64 {
 }
 
 pub(crate) unsafe fn arg_i32(n: usize) -> c_int {
+    // SAFETY: syscall argument fetch from the current trapframe.
     unsafe { argraw(n) as c_int }
 }
 
 pub(crate) unsafe fn arg_addr(n: usize) -> UserAddr {
+    // SAFETY: syscall argument fetch from the current trapframe.
     UserAddr::new(unsafe { argraw(n) })
 }
 
 pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
+    // SAFETY: syscall argument fetch from the current trapframe.
     let addr = unsafe { arg_addr(n) };
+    // SAFETY: syscall string copy runs in current process context.
     let p = unsafe { myproc() };
     p.pagetable().copyinstr(p.sz(), addr, buf)
 }
 
 pub(crate) unsafe fn syscall() {
+    // SAFETY: entered from `usertrap` for the current process.
     let mut p = unsafe { myproc() };
     let num = p.trapframe().a7 as c_int;
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
         if let Some(f) = SYSCALLS[num as usize] {
+            // SAFETY: table entries are kernel syscall handlers invoked from
+            // user-trap context with the current process active.
             let value = unsafe { f() };
             p.trapframe_mut().a0 = value.unwrap_or(u64::MAX);
             return;

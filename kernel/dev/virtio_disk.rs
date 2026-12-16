@@ -5,6 +5,8 @@
 //! use volatile/barrier accesses where required by the device, and reference
 //! physically contiguous kernel pages that remain allocated for device lifetime.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -117,6 +119,8 @@ impl DescRing {
         assert!(i < NUM, "virtio desc index");
         let offset = i * core::mem::size_of::<VirtqDesc>();
         let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        // SAFETY: `i < NUM` and layout assertions keep the pointer within the
+        // owned ring page; volatile access shares the descriptor with the device.
         unsafe { read_volatile(ptr.cast::<VirtqDesc>()) }
     }
 
@@ -124,6 +128,8 @@ impl DescRing {
         assert!(i < NUM, "virtio desc index");
         let offset = i * core::mem::size_of::<VirtqDesc>();
         let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        // SAFETY: `i < NUM` and layout assertions keep the pointer within the
+        // owned ring page; volatile access shares the descriptor with the device.
         unsafe { write_volatile(ptr.cast::<VirtqDesc>(), desc) };
     }
 }
@@ -148,12 +154,16 @@ impl AvailRing {
     fn idx(&self) -> u16 {
         let offset = core::mem::offset_of!(VirtqAvail, idx);
         let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        // SAFETY: offset/layout assertions keep this within the owned ring page;
+        // the index is shared with the device and read vol at runtime.
         unsafe { read_volatile(ptr.cast::<u16>()) }
     }
 
     fn set_idx(&mut self, idx: u16) {
         let offset = core::mem::offset_of!(VirtqAvail, idx);
         let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        // SAFETY: offset/layout assertions keep this within the owned ring page;
+        // the index is shared with the device and written with a volatile store.
         unsafe { write_volatile(ptr.cast::<u16>(), idx) };
     }
 
@@ -161,6 +171,8 @@ impl AvailRing {
         assert!(slot < NUM, "virtio avail head");
         let offset = core::mem::offset_of!(VirtqAvail, ring) + slot * core::mem::size_of::<u16>();
         let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        // SAFETY: `slot < NUM` and layout assertions keep this within the owned
+        // ring page; the entry is shared with the device via volatile access.
         unsafe { write_volatile(ptr.cast::<u16>(), head) };
     }
 }
@@ -185,6 +197,8 @@ impl UsedRing {
     fn idx(&self) -> u16 {
         let offset = core::mem::offset_of!(VirtqUsed, idx);
         let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        // SAFETY: offset/layout assertions keep this within the owned ring page;
+        // the device-written index is observed with a volatile read.
         unsafe { read_volatile(ptr.cast::<u16>()) }
     }
 
@@ -193,6 +207,8 @@ impl UsedRing {
         let offset =
             core::mem::offset_of!(VirtqUsed, ring) + slot * core::mem::size_of::<VirtqUsedElem>();
         let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        // SAFETY: `slot < NUM` and layout assertions keep this within the owned
+        // ring page; the device-written entry is observed with a volatile read.
         unsafe { read_volatile(ptr.cast::<VirtqUsedElem>()) }
     }
 }
@@ -235,6 +251,8 @@ impl DmaSlots {
 
     #[inline]
     fn write_request(&self, slot: usize, kind: u32, sector: u64) {
+        // SAFETY: the disk lock selects a free slot and serializes driver
+        // writes; volatile update makes the DMA-shared request visible.
         unsafe {
             write_volatile(
                 self.ops[slot].get(),
@@ -254,6 +272,8 @@ impl DmaSlots {
 
     #[inline]
     fn clear_status(&self, slot: usize) {
+        // SAFETY: selected slot is owned by this request under the disk lock;
+        // volatile store resets the DMA-shared status byte.
         unsafe { write_volatile(self.status[slot].get(), 0xff) };
     }
 
@@ -264,6 +284,8 @@ impl DmaSlots {
 
     #[inline]
     fn read_status(&self, slot: usize) -> u8 {
+        // SAFETY: the device wrote this slot's status before completion;
+        // volatile read observes the completed DMA update.
         unsafe { read_volatile(self.status[slot].get()) }
     }
 }
@@ -380,8 +402,10 @@ impl Virtqueue {
         let avail_idx = self.avail.idx();
         let slot = (avail_idx as usize) % NUM;
         self.avail.write_head(slot, head);
+        // SAFETY: ordering fence between ring entry write and index publish.
         unsafe { io_fence() };
         self.avail.set_idx(avail_idx.wrapping_add(1));
+        // SAFETY: ordering fence after publishing the available index.
         unsafe { io_fence() };
     }
 
@@ -389,6 +413,7 @@ impl Virtqueue {
         if self.used_idx == self.used.idx() {
             return None;
         }
+        // SAFETY: ordering fence before reading device-written used entries.
         unsafe { io_fence() };
         let slot = (self.used_idx as usize) % NUM;
         let elem = self.used.read_elem(slot);
@@ -581,6 +606,7 @@ pub(crate) unsafe fn virtio_disk_intr() {
 
     let status = REGS.read_u32(VIRTIO_MMIO_INTERRUPT_STATUS);
     REGS.write_u32(VIRTIO_MMIO_INTERRUPT_ACK, status & 0x3);
+    // SAFETY: ordering fence before inspecting device-written used entries.
     unsafe { io_fence() };
 
     while let Some(elem) = disk.queue_mut().next_used() {

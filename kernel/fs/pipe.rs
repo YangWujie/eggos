@@ -1,5 +1,7 @@
 //! Pipe implementation.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
@@ -35,11 +37,15 @@ impl Pipe {
 
     #[inline]
     fn read_chan(pi: *mut Pipe) -> WaitChannel {
+        // SAFETY: the pointer is only used as a stable identity token for the
+        // pipe page's `nread` field and is never dereferenced by the channel.
         WaitChannel::from_raw(unsafe { ptr::addr_of!((*pi).nread) })
     }
 
     #[inline]
     fn write_chan(pi: *mut Pipe) -> WaitChannel {
+        // SAFETY: the pointer is only used as a stable identity token for the
+        // pipe page's `nwrite` field and is never dereferenced by the channel.
         WaitChannel::from_raw(unsafe { ptr::addr_of!((*pi).nwrite) })
     }
 }
@@ -64,25 +70,32 @@ impl PipeEnd {
     }
 
     pub(crate) unsafe fn read(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
+        // SAFETY: `PipeEnd` holds an owned `NonNull<Pipe>` reference until drop.
         unsafe { piperead(self.as_ptr(), addr, n) }
     }
 
     pub(crate) unsafe fn write(&self, addr: UserAddr, n: c_int) -> KResult<c_int> {
+        // SAFETY: `PipeEnd` holds an owned `NonNull<Pipe>` reference until drop.
         unsafe { pipewrite(self.as_ptr(), addr, n) }
     }
 }
 
 impl Drop for PipeEnd {
     fn drop(&mut self) {
+        // SAFETY: `self.pi` remains valid until this final endpoint is closed;
+        // `pipeclose` frees the page only when both ends are closed.
         unsafe { pipeclose(self.as_ptr(), self.writable) };
     }
 }
 
 pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
+    // SAFETY: allocated file-table slots are initialized by this function
+    // before being installed in the current process.
     let Some(mut file0) = (unsafe { filealloc() }) else {
         return Err(Errno::NoMem);
     };
 
+    // SAFETY: as above, second file-table slot is freshly allocated.
     let Some(mut file1) = (unsafe { filealloc() }) else {
         return Err(Errno::NoMem);
     };
@@ -92,6 +105,8 @@ pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
     };
     let pi = page.into_ptr().cast::<Pipe>();
 
+    // SAFETY: `page` is a freshly allocated zeroed page transferred to the pipe
+    // lifetime; `ptr::write` initializes it before endpoints can access it.
     unsafe { ptr::write(pi, Pipe::new()) };
 
     file0.init(FileKind::Pipe(PipeEnd::new(pi, false)), true, false);
@@ -101,35 +116,49 @@ pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
 }
 
 unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
+    // SAFETY: `pi` points to the pipe page owned by the endpoint being dropped;
+    // the lock serializes open-flag updates with readers/writers.
     let guard = unsafe { (*pi).lock.lock() };
 
     if writable {
+        // SAFETY: pipe open flags are protected by the pipe lock.
         unsafe { (*pi).writeopen = false };
         wakeup(Pipe::read_chan(pi));
     } else {
+        // SAFETY: pipe open flags are protected by the pipe lock.
         unsafe { (*pi).readopen = false };
         wakeup(Pipe::write_chan(pi));
     }
 
+    // SAFETY: both open flags are read while holding the pipe lock and no
+    // other endpoint remains once both are false.
     let free = unsafe { !(*pi).readopen && !(*pi).writeopen };
     drop(guard);
 
     if free {
+        // SAFETY: both endpoints are gone and the lock was dropped, so this
+        // function exclusively owns the pipe page and can reclaim it.
         unsafe { drop(PhysPage::from_phys(pi as u64)) };
     }
 }
 
 unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    // SAFETY: pipewrite runs in current process context while the endpoint
+    // keeps the pipe page alive.
     let pr = unsafe { myproc() };
+    // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
+    // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
     let mut i = 0 as c_int;
 
     while i < n {
+        // SAFETY: pipe open flags are protected by the pipe lock.
         if unsafe { !(*pi).readopen } || pr.killed() {
             drop(guard);
             return Err(Errno::Fault);
         }
 
+        // SAFETY: ring indices are protected by the pipe lock.
         if unsafe { (*pi).nwrite == (*pi).nread.wrapping_add(PIPESIZE as u32) } {
             wakeup(Pipe::read_chan(pi));
             guard = guard.sleep(Pipe::write_chan(pi));
@@ -147,6 +176,8 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             }
             let ch = buf[0];
 
+            // SAFETY: the pipe lock is held, `index < PIPESIZE`, and updates to
+            // the buffer/ring counters are serialized with piperead.
             unsafe {
                 let index = ((*pi).nwrite as usize) % PIPESIZE;
                 (*pi).data[index] = ch;
@@ -162,10 +193,15 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
 }
 
 unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
+    // SAFETY: piperead runs in current process context while the endpoint
+    // keeps the pipe page alive.
     let pr = unsafe { myproc() };
+    // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
+    // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
 
     loop {
+        // SAFETY: ring indices and open flags are protected by the pipe lock.
         if n <= 0 || unsafe { (*pi).nread != (*pi).nwrite || !(*pi).writeopen } {
             break;
         }
@@ -179,10 +215,13 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
 
     let mut i = 0 as c_int;
     while i < n {
+        // SAFETY: ring indices are protected by the pipe lock.
         if unsafe { (*pi).nread == (*pi).nwrite } {
             break;
         }
 
+        // SAFETY: the pipe lock is held and `index < PIPESIZE`; data is
+        // synchronized with writer updates under the same lock.
         let ch = unsafe {
             let index = ((*pi).nread as usize) % PIPESIZE;
             (*pi).data[index]
@@ -199,6 +238,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             break;
         }
 
+        // SAFETY: ring indices are protected by the pipe lock.
         unsafe { (*pi).nread = (*pi).nread.wrapping_add(1) };
         i += 1;
     }
