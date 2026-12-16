@@ -3,6 +3,7 @@
 // Used by the kernel VFS and log, the userspace runtime, and the host `mkfs`
 // tool, so the on-disk structures and constants have a single definition.
 
+use core::cmp::Ordering;
 use core::ffi::c_int;
 
 pub const BSIZE: u32 = 1024;
@@ -54,6 +55,40 @@ impl Superblock {
             bmapstart: 0,
         }
     }
+
+    /// Check the superblock magic, geometry, and region bounds.
+    pub fn validate(&self) -> bool {
+        if self.magic != FSMAGIC
+            || self.size == 0
+            || self.size > FSSIZE
+            || self.ninodes == 0
+            || self.ninodes > NINODES
+            || self.nblocks > self.size
+        {
+            return false;
+        }
+        if self.logstart < 2 || self.nlog < LOGBLOCKS + 1 {
+            return false;
+        }
+        let Some(inodestart_min) = self.logstart.checked_add(self.nlog) else {
+            return false;
+        };
+        if self.inodestart < inodestart_min {
+            return false;
+        }
+        let inode_blocks = self.ninodes.div_ceil(IPB);
+        let Some(bmapstart_min) = self.inodestart.checked_add(inode_blocks) else {
+            return false;
+        };
+        if self.bmapstart < bmapstart_min {
+            return false;
+        }
+        let bitmap_blocks = self.size / BPB + 1;
+        let Some(bmap_end) = self.bmapstart.checked_add(bitmap_blocks) else {
+            return false;
+        };
+        bmap_end <= self.size
+    }
 }
 
 #[repr(C)]
@@ -78,6 +113,41 @@ pub const DINODE_SIZE: usize = core::mem::size_of::<Dinode>();
 pub const DIRENT_SIZE: usize = core::mem::size_of::<Dirent>();
 pub const IPB: u32 = (BSIZE as usize / DINODE_SIZE) as u32;
 pub const BPB: u32 = BSIZE * 8;
+
+/// Return one byte of a directory name, treating missing bytes as NUL.
+#[inline]
+pub fn name_byte(name: &[u8], index: usize) -> u8 {
+    name.get(index).copied().unwrap_or(0)
+}
+
+/// Lexicographically compare two NUL-padded directory names.
+pub fn compare_names(a: &[u8], b: &[u8]) -> Ordering {
+    for i in 0..DIRSIZ {
+        let x = name_byte(a, i);
+        let y = name_byte(b, i);
+        if x == 0 || x != y {
+            return x.cmp(&y);
+        }
+    }
+    Ordering::Equal
+}
+
+/// Compare two directory names for equality.
+pub fn name_eq(a: &[u8], b: &[u8]) -> bool {
+    compare_names(a, b).is_eq()
+}
+
+/// Store a NUL-padded directory name in a fixed-size field.
+pub fn fill_name(dst: &mut [u8; DIRSIZ], src: &[u8]) {
+    dst.fill(0);
+    let len = core::cmp::min(src.len(), DIRSIZ);
+    for (out, &byte) in dst[..len].iter_mut().zip(&src[..len]) {
+        if byte == 0 {
+            break;
+        }
+        *out = byte;
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]

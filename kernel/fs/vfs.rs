@@ -9,8 +9,8 @@ use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::log::{initlog, log_write, Txn};
 use crate::fs_layout::{
-    Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ, FSMAGIC, IPB, MAXFILE, NDIRECT, NINDIRECT,
-    ROOTDEV, ROOTINO, T_DIR,
+    compare_names, fill_name, Dinode, Dirent, Superblock, BPB, BSIZE, DIRSIZ, IPB, MAXFILE,
+    NDIRECT, NINDIRECT, ROOTDEV, ROOTINO, T_DIR,
 };
 use crate::kprintln;
 use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
@@ -125,7 +125,7 @@ fn readsb(dev: u32) -> Superblock {
 
 pub(crate) unsafe fn fsinit(dev: c_int) {
     let sbp = readsb(dev as u32);
-    if sbp.magic != FSMAGIC {
+    if !sbp.validate() {
         panic!("invalid file system");
     }
     unsafe { SB.init(sbp) };
@@ -792,36 +792,6 @@ fn itrunc_raw(id: InodeId) {
 }
 
 #[inline]
-fn name_byte(name: &[u8], index: usize) -> u8 {
-    name.get(index).copied().unwrap_or(0)
-}
-
-fn compare_names(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
-    for i in 0..DIRSIZ {
-        let x = name_byte(a, i);
-        let y = name_byte(b, i);
-        if x == 0 || x != y {
-            return x.cmp(&y);
-        }
-    }
-    core::cmp::Ordering::Equal
-}
-
-pub(crate) fn name_eq(a: &[u8], b: &[u8]) -> bool {
-    compare_names(a, b).is_eq()
-}
-
-fn fill_name(dst: &mut [u8; DIRSIZ], src: &[u8]) {
-    dst.fill(0);
-    let len = core::cmp::min(src.len(), DIRSIZ);
-    for (out, &byte) in dst[..len].iter_mut().zip(&src[..len]) {
-        if byte == 0 {
-            break;
-        }
-        *out = byte;
-    }
-}
-
 fn path_prefix(path: &[u8]) -> &[u8] {
     &path[..c_str_len(path)]
 }

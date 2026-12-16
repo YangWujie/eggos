@@ -7,12 +7,12 @@ use crate::error::{Errno, KResult};
 use crate::fs::file::{filealloc, FileKind};
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
-use crate::fs::vfs::{ialloc, name_eq, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
-use crate::fs_layout::{Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
+use crate::fs::vfs::{ialloc, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
+use crate::fs_layout::{name_eq, Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::PhysPage;
 use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
 use crate::proc::exec::{load, ExecArgs};
-use crate::proc::process::{fd_get, fd_init, fd_install, fd_take, myproc};
+use crate::proc::process::myproc;
 use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr};
 
 unsafe fn argfd(n: usize) -> Option<c_int> {
@@ -29,11 +29,12 @@ pub(crate) unsafe fn sys_dup() -> KResult<u64> {
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
-    let Some(f) = (unsafe { fd_get(fd) }) else {
+    let mut current = unsafe { myproc() };
+    let Some(f) = current.fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
-    let Some(newfd) = (unsafe { fd_install(f) }) else {
+    let Some(newfd) = current.fd_install(f) else {
         return Err(Errno::Fault);
     };
 
@@ -47,7 +48,7 @@ pub(crate) unsafe fn sys_read() -> KResult<u64> {
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
-    let Some(f) = (unsafe { fd_get(fd) }) else {
+    let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
@@ -61,7 +62,7 @@ pub(crate) unsafe fn sys_write() -> KResult<u64> {
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
-    let Some(f) = (unsafe { fd_get(fd) }) else {
+    let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
@@ -72,7 +73,7 @@ pub(crate) unsafe fn sys_close() -> KResult<u64> {
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
-    let Some(f) = (unsafe { fd_take(fd) }) else {
+    let Some(f) = (unsafe { myproc() }).fd_take(fd) else {
         return Err(Errno::BadFd);
     };
     drop(f);
@@ -85,7 +86,7 @@ pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
-    let Some(f) = (unsafe { fd_get(fd) }) else {
+    let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
@@ -291,7 +292,8 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let Some(f) = (unsafe { filealloc() }) else {
         return Err(Errno::NoMem);
     };
-    let Some(fd) = (unsafe { fd_install(f) }) else {
+    let mut current = unsafe { myproc() };
+    let Some(fd) = current.fd_install(f) else {
         return Err(Errno::Fault);
     };
 
@@ -307,14 +309,12 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
     } else {
         FileKind::Inode(ip_ref)
     };
-    unsafe {
-        fd_init(
-            fd,
-            kind,
-            omode & O_WRONLY == 0,
-            omode & O_WRONLY != 0 || omode & O_RDWR != 0,
-        );
-    }
+    current.fd_init(
+        fd,
+        kind,
+        omode & O_WRONLY == 0,
+        omode & O_WRONLY != 0 || omode & O_RDWR != 0,
+    );
 
     Ok(fd as u64)
 }
@@ -394,24 +394,28 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
-    let p = unsafe { myproc() };
+    let mut current = unsafe { myproc() };
     let fdarray = unsafe { arg_addr(0) };
 
     let (rf, wf) = unsafe { pipealloc()? };
 
-    let Some(fd0) = (unsafe { fd_install(rf) }) else {
+    let Some(fd0) = current.fd_install(rf) else {
         return Err(Errno::Fault);
     };
 
-    let Some(fd1) = (unsafe { fd_install(wf) }) else {
-        drop(unsafe { fd_take(fd0) });
+    let Some(fd1) = current.fd_install(wf) else {
+        drop(current.fd_take(fd0));
         return Err(Errno::Fault);
     };
 
     let fds = [fd0, fd1];
-    if p.pagetable().copyout_value(p.sz(), fdarray, &fds).is_err() {
-        drop(unsafe { fd_take(fd0) });
-        drop(unsafe { fd_take(fd1) });
+    if current
+        .pagetable()
+        .copyout_value(current.sz(), fdarray, &fds)
+        .is_err()
+    {
+        drop(current.fd_take(fd0));
+        drop(current.fd_take(fd1));
         return Err(Errno::Fault);
     }
 

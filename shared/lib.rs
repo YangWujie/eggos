@@ -13,7 +13,8 @@ mod tests {
 
     use crate::abi::Stat;
     use crate::layout::{
-        Dinode, Dirent, Logheader, Superblock, BSIZE, DINODE_SIZE, DIRENT_SIZE, IPB, LOGBLOCKS,
+        compare_names, fill_name, name_eq, Dinode, Dirent, Logheader, Superblock, BSIZE,
+        DINODE_SIZE, DIRENT_SIZE, DIRSIZ, FSMAGIC, FSSIZE, IPB, LOGBLOCKS, NINODES,
     };
 
     #[test]
@@ -51,5 +52,54 @@ mod tests {
         assert!(!lh.validate(2000));
         lh.block[1] = -1;
         assert!(!lh.validate(2000));
+    }
+
+    #[test]
+    fn directory_names_compare_and_fill() {
+        assert_eq!(compare_names(b"abc", b"abc"), core::cmp::Ordering::Equal);
+        assert!(name_eq(b"abc", b"abc\0ignored"));
+        assert!(compare_names(b"abc", b"abd").is_lt());
+        assert!(compare_names(b"abc", b"abcd").is_lt());
+        assert!(compare_names(b"abcd", b"abc").is_gt());
+
+        let mut dst = [0xffu8; DIRSIZ];
+        fill_name(&mut dst, b"a-long-directory-name");
+        assert_eq!(&dst, b"a-long-directo");
+        assert!(name_eq(&dst, b"a-long-directory-name"));
+
+        fill_name(&mut dst, b"abc");
+        assert_eq!(&dst[..4], b"abc\0");
+        assert_eq!(&dst[4..], &[0u8; DIRSIZ - 4]);
+    }
+
+    #[test]
+    fn superblock_validates_geometry() {
+        let valid = Superblock {
+            magic: FSMAGIC,
+            size: FSSIZE,
+            nblocks: 1953,
+            ninodes: NINODES,
+            nlog: LOGBLOCKS + 1,
+            logstart: 2,
+            inodestart: 33,
+            bmapstart: 46,
+        };
+        assert!(valid.validate());
+
+        let mut sb = valid;
+        sb.magic = 0;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.size = FSSIZE + 1;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.ninodes = NINODES + 1;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.inodestart = sb.logstart;
+        assert!(!sb.validate());
+        let mut sb = valid;
+        sb.bmapstart = FSSIZE;
+        assert!(!sb.validate());
     }
 }

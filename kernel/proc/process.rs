@@ -314,6 +314,45 @@ impl CurrentProc {
         dst[..len].copy_from_slice(&name[..len]);
     }
 
+    pub(crate) fn fd_get(&self, fd: c_int) -> Option<FileRef> {
+        if fd < 0 || fd as usize >= NOFILE {
+            return None;
+        }
+        unsafe { (*self.ptr()).ofile[fd as usize].as_ref().map(FileRef::dup) }
+    }
+
+    pub(crate) fn fd_take(&mut self, fd: c_int) -> Option<FileRef> {
+        if fd < 0 || fd as usize >= NOFILE {
+            return None;
+        }
+        unsafe { (*self.ptr()).ofile[fd as usize].take() }
+    }
+
+    pub(crate) fn fd_install(&mut self, f: FileRef) -> Option<c_int> {
+        let p = self.ptr();
+        let mut fd = 0usize;
+        while fd < NOFILE {
+            if unsafe { (*p).ofile[fd].as_ref() }.is_none() {
+                unsafe { (*p).ofile[fd] = Some(f) };
+                return Some(fd as c_int);
+            }
+            fd += 1;
+        }
+        drop(f);
+        None
+    }
+
+    pub(crate) fn fd_init(&mut self, fd: c_int, kind: FileKind, readable: bool, writable: bool) {
+        if fd < 0 || fd as usize >= NOFILE {
+            panic!("fd_init: bad fd");
+        }
+        let p = self.ptr();
+        let Some(f) = (unsafe { (*p).ofile[fd as usize].as_mut() }) else {
+            panic!("fd_init: empty fd");
+        };
+        f.init(kind, readable, writable);
+    }
+
     pub(crate) fn killed(&self) -> bool {
         let guard = ProcGuard::lock(self.slot());
         guard.killed()
@@ -596,59 +635,11 @@ pub(crate) unsafe fn pop_off() {
     cpu.pop_off();
 }
 
-unsafe fn myproc_ptr() -> *mut Proc {
-    unsafe { push_off() };
-    let p = unsafe { (*mycpu().as_ptr()).proc() };
-    unsafe { pop_off() };
-    p.map_or(ptr::null_mut(), |p| p.as_ptr())
-}
-
 pub(crate) unsafe fn myproc() -> CurrentProc {
     unsafe { push_off() };
     let p = unsafe { (*mycpu().as_ptr()).proc() };
     unsafe { pop_off() };
     CurrentProc { p }
-}
-
-pub(crate) unsafe fn fd_get(fd: c_int) -> Option<FileRef> {
-    if fd < 0 || fd as usize >= NOFILE {
-        return None;
-    }
-    let p = unsafe { myproc_ptr() };
-    unsafe { (*p).ofile[fd as usize].as_ref().map(FileRef::dup) }
-}
-
-pub(crate) unsafe fn fd_take(fd: c_int) -> Option<FileRef> {
-    if fd < 0 || fd as usize >= NOFILE {
-        return None;
-    }
-    let p = unsafe { myproc_ptr() };
-    unsafe { (*p).ofile[fd as usize].take() }
-}
-
-pub(crate) unsafe fn fd_install(f: FileRef) -> Option<c_int> {
-    let p = unsafe { myproc_ptr() };
-    let mut fd = 0usize;
-    while fd < NOFILE {
-        if unsafe { (*p).ofile[fd].as_ref() }.is_none() {
-            unsafe { (*p).ofile[fd] = Some(f) };
-            return Some(fd as c_int);
-        }
-        fd += 1;
-    }
-    drop(f);
-    None
-}
-
-pub(crate) unsafe fn fd_init(fd: c_int, kind: FileKind, readable: bool, writable: bool) {
-    if fd < 0 || fd as usize >= NOFILE {
-        panic!("fd_init: bad fd");
-    }
-    let p = unsafe { myproc_ptr() };
-    let Some(f) = (unsafe { (*p).ofile[fd as usize].as_mut() }) else {
-        panic!("fd_init: empty fd");
-    };
-    f.init(kind, readable, writable);
 }
 
 fn allocpid() -> c_int {
@@ -769,9 +760,9 @@ pub(crate) unsafe fn userinit() {
 }
 
 pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
-    let p = unsafe { myproc_ptr() };
-    let mut sz = unsafe { (*p).sz };
-    let pagetable = unsafe { (*p).pagetable.expect("process pagetable") };
+    let mut current = unsafe { myproc() };
+    let mut sz = current.sz();
+    let pagetable = current.pagetable();
 
     if n > 0 {
         if sz + n as u64 > TRAPFRAME {
@@ -782,43 +773,44 @@ pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
         sz = unsafe { pagetable.uvmdealloc(sz, sz.wrapping_add(n as i64 as u64)) };
     }
 
-    unsafe { (*p).sz = sz };
+    current.set_sz(sz);
     Ok(())
 }
 
 pub(crate) unsafe fn fork() -> KResult<c_int> {
-    let p = unsafe { myproc_ptr() };
+    let current = unsafe { myproc() };
+    let parent_slot = current.slot();
     let Some(mut np_guard) = (unsafe { allocproc() }) else {
         return Err(Errno::NoMem);
     };
     let np = np_guard.ptr();
 
-    let parent_pt = unsafe { (*p).pagetable.expect("parent pagetable") };
+    let parent_pt = current.pagetable();
     let child_pt = unsafe { (*np).pagetable.expect("child pagetable") };
-    if unsafe { parent_pt.uvmcopy(child_pt, (*p).sz) }.is_err() {
+    if unsafe { parent_pt.uvmcopy(child_pt, current.sz()) }.is_err() {
         unsafe { freeproc(&mut np_guard) };
         return Err(Errno::NoMem);
     }
-    unsafe { (*np).sz = (*p).sz };
+    unsafe { (*np).sz = current.sz() };
 
-    unsafe {
-        let parent_tf = (*p).trapframe.as_ref().expect("parent trapframe");
-        let child_tf = (*np).trapframe.as_mut().expect("child trapframe");
+    {
+        let parent_tf = current.trapframe_page();
+        let child_tf = unsafe { (*np).trapframe.as_mut().expect("child trapframe") };
         child_tf.copy_from(parent_tf);
         child_tf.frame_mut().a0 = 0;
     }
 
     let mut i = 0usize;
     while i < NOFILE {
-        if let Some(f) = unsafe { (*p).ofile[i].as_ref() } {
-            unsafe { (*np).ofile[i] = Some(f.dup()) };
+        if let Some(f) = current.fd_get(i as c_int) {
+            unsafe { (*np).ofile[i] = Some(f) };
         }
         i += 1;
     }
-    unsafe { (*np).cwd = (*p).cwd.as_ref().map(InodeRef::dup) };
-
-    let parent_name = unsafe { (*p).name };
-    unsafe { copy_cstr(&mut (*np).name, &parent_name) };
+    unsafe {
+        (*np).cwd = current.dup_cwd();
+        copy_cstr(&mut (*np).name, current.name());
+    }
 
     let pid = np_guard.pid();
     drop(np_guard);
@@ -826,20 +818,19 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     {
         let _wait = WAIT_LOCK.lock();
         let mut guard = ProcGuard::lock(NonNull::new(np).expect("child proc"));
-        guard.set_parent(NonNull::new(p));
+        guard.set_parent(Some(parent_slot));
         guard.set_state(ProcState::Runnable);
     }
 
     Ok(pid)
 }
 
-unsafe fn reparent(p: *mut Proc) {
+unsafe fn reparent(p: NonNull<Proc>) {
     let initproc = INITPROC.load(Ordering::Acquire);
-    let parent_slot = NonNull::new(p);
     let init_slot = NonNull::new(initproc);
     for pp in PROCS.iter() {
         let mut guard = ProcGuard::lock(pp);
-        if guard.parent() == parent_slot {
+        if guard.parent() == Some(p) {
             guard.set_parent(init_slot);
             drop(guard);
             if let Some(init_slot) = init_slot {
@@ -850,28 +841,27 @@ unsafe fn reparent(p: *mut Proc) {
 }
 
 pub(crate) unsafe fn exit(status: c_int) -> ! {
-    let p = unsafe { myproc_ptr() };
+    let mut current = unsafe { myproc() };
+    let p_slot = current.slot();
 
-    if p == INITPROC.load(Ordering::Acquire) {
+    if p_slot.as_ptr() == INITPROC.load(Ordering::Acquire) {
         panic!("init exiting");
     }
 
-    let mut fd = 0usize;
-    while fd < NOFILE {
-        drop(unsafe { (*p).ofile[fd].take() });
+    let mut fd = 0i32;
+    while fd < NOFILE as i32 {
+        drop(current.fd_take(fd));
         fd += 1;
     }
 
     {
         let _txn = Txn::begin();
-        let mut current = unsafe { myproc() };
         let cwd = current.take_cwd();
         drop(cwd);
     }
 
-    let p_slot = NonNull::new(p).expect("current proc");
     let wait_guard = WAIT_LOCK.lock();
-    unsafe { reparent(p) };
+    unsafe { reparent(p_slot) };
     let parent = {
         let guard = ProcGuard::lock(p_slot);
         guard.parent()
