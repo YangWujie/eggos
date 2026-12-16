@@ -367,6 +367,40 @@ impl CurrentProc {
         unsafe { (*self.ptr()).ofile[fd as usize].take() }
     }
 
+    /// Find a free descriptor number in this process, if any.
+    pub(crate) fn find_free_fd(&self) -> Option<usize> {
+        let p = self.ptr();
+        let mut fd = 0usize;
+        while fd < NOFILE {
+            // SAFETY: `self` is the current process and owns its fd table.
+            if unsafe { (*p).ofile[fd].is_none() } {
+                return Some(fd);
+            }
+            fd += 1;
+        }
+        None
+    }
+
+    /// Install `f` at a descriptor previously found free with [`Self::find_free_fd`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `fd` is out of range or no longer free. Only the owning
+    /// process mutates its fd table, so a checked-free fd stays free until
+    /// installation in `sys_open`'s no-other-fd-mutation window.
+    pub(crate) fn fd_install_at(&mut self, fd: usize, f: FileRef) {
+        if fd >= NOFILE {
+            panic!("fd_install_at: bad fd");
+        }
+        let p = self.ptr();
+        // SAFETY: `self` is the current process and owns its fd table.
+        if unsafe { (*p).ofile[fd].is_some() } {
+            panic!("fd_install_at: fd occupied");
+        }
+        // SAFETY: as above, and the fd was checked free immediately before.
+        unsafe { (*p).ofile[fd] = Some(f) };
+    }
+
     pub(crate) fn fd_install(&mut self, f: FileRef) -> Option<c_int> {
         let p = self.ptr();
         let mut fd = 0usize;

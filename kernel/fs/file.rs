@@ -4,7 +4,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use core::ptr::{self, NonNull};
+use core::ptr;
 
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
@@ -66,36 +66,41 @@ pub(crate) enum FileKind {
     Device { ip: InodeRef, major: i16 },
 }
 
-/// The contents of a live file-table slot.
+/// The immutable-while-live contents of a file-table slot.
 struct LiveFile {
     kind: FileKind,
-    refs: c_int,
     readable: bool,
     writable: bool,
-    off: u32,
 }
 
-enum FileSlotState {
+/// Lifecycle and refcount metadata for a file-table slot.
+///
+/// This is kept separate from the slot payload so that refcount updates never
+/// create a mutable reference to a live payload.
+#[derive(Clone, Copy)]
+enum SlotMeta {
     Empty,
     Reserved,
-    Live(LiveFile),
+    Live(u32),
 }
 
 struct File {
-    state: FileSlotState,
+    payload: UnsafeCell<Option<LiveFile>>,
+    off: UnsafeCell<u32>,
 }
 
 impl File {
     const fn new() -> Self {
         Self {
-            state: FileSlotState::Empty,
+            payload: UnsafeCell::new(None),
+            off: UnsafeCell::new(0),
         }
     }
 }
 
 /// An owned reference to a live file-table slot.
 pub(crate) struct FileRef {
-    f: NonNull<File>,
+    idx: usize,
 }
 
 /// An owned reservation for a file-table slot.
@@ -104,21 +109,22 @@ pub(crate) struct FileRef {
 /// turns the slot into a live [`FileRef`].
 #[must_use = "dropping a FileReservation returns the reserved slot"]
 pub(crate) struct FileReservation {
-    f: NonNull<File>,
+    idx: usize,
 }
 
 struct FileTable {
-    lock: SpinLock,
+    meta: SpinLock<[SlotMeta; NFILE]>,
     slots: [UnsafeCell<File>; NFILE],
 }
 
-// SAFETY: `lock` serializes slot allocation and `refs` updates; individual
-// `File` slots are accessed via raw pointers from `UnsafeCell::get` without
-// creating `&mut` references that alias active slots.
+// SAFETY: `meta` serializes slot lifecycle transitions and refcount updates.
+// The payload is mutated only while Reserved (commit) or during final
+// extraction under the same meta lock, and is strictly read-only while Live;
+// `off` is accessed only under the inode lock (or while Reserved).
 unsafe impl Sync for FileTable {}
 
 static FTABLE: FileTable = FileTable {
-    lock: SpinLock::new(b"ftable\0"),
+    meta: SpinLock::new_with(b"ftable\0", [SlotMeta::Empty; NFILE]),
     slots: [const { UnsafeCell::new(File::new()) }; NFILE],
 };
 
@@ -127,17 +133,11 @@ static FTABLE: FileTable = FileTable {
 /// The returned [`FileReservation`] owns the slot until it is committed into
 /// a [`FileRef`] or dropped.
 pub(crate) fn reserve_file_slot() -> Option<FileReservation> {
-    let _guard = FTABLE.lock.lock();
-    for slot in &FTABLE.slots {
-        let f = slot.get();
-        // SAFETY: FTABLE lock serializes slot allocation/refcount changes and
-        // the static slot pointer is valid for the kernel lifetime.
-        let state = unsafe { &(*f).state };
-        if matches!(state, FileSlotState::Empty) {
-            // SAFETY: Empty proves no reservation or FileRef owns this slot
-            // while the FTABLE lock is held.
-            unsafe { (*f).state = FileSlotState::Reserved };
-            return NonNull::new(f).map(|f| FileReservation { f });
+    let mut meta = FTABLE.meta.lock();
+    for (idx, slot) in meta.iter_mut().enumerate() {
+        if matches!(slot, SlotMeta::Empty) {
+            *slot = SlotMeta::Reserved;
+            return Some(FileReservation { idx });
         }
     }
 
@@ -147,71 +147,69 @@ pub(crate) fn reserve_file_slot() -> Option<FileReservation> {
 impl FileReservation {
     /// Commit this reservation with its file resource and access flags.
     pub(crate) fn commit(self, kind: FileKind, readable: bool, writable: bool) -> FileRef {
-        let f = self.f.as_ptr();
+        let idx = self.idx;
         {
-            let _guard = FTABLE.lock.lock();
-            // SAFETY: the FTABLE lock serializes slot state transitions and
-            // this reservation owns the slot.
-            let state = unsafe { &mut (*f).state };
-            if !matches!(state, FileSlotState::Reserved) {
+            let mut meta = FTABLE.meta.lock();
+            if !matches!(meta[idx], SlotMeta::Reserved) {
                 panic!("FileReservation::commit: slot not reserved");
             }
-            // SAFETY: as above, replacing Reserved with the live contents
-            // while the FTABLE lock is held.
+            let slot = FTABLE.slots[idx].get();
+            // SAFETY: the slot is Reserved and its payload is None, so no
+            // live reference exists; the meta lock excludes other transitions.
             unsafe {
-                (*f).state = FileSlotState::Live(LiveFile {
-                    kind,
-                    refs: 1,
-                    readable,
-                    writable,
-                    off: 0,
-                });
-            }
+                ptr::write(
+                    (*slot).payload.get(),
+                    Some(LiveFile {
+                        kind,
+                        readable,
+                        writable,
+                    }),
+                )
+            };
+            // SAFETY: as above; resetting the offset while Reserved.
+            unsafe { *(*slot).off.get() = 0 };
+            meta[idx] = SlotMeta::Live(1);
         }
         core::mem::forget(self);
-        FileRef {
-            f: NonNull::new(f).expect("reserved file slot"),
-        }
+        FileRef { idx }
     }
 }
 
 impl Drop for FileReservation {
     fn drop(&mut self) {
-        let f = self.f.as_ptr();
-        let _guard = FTABLE.lock.lock();
-        // SAFETY: this reservation owns the slot and the FTABLE lock
-        // serializes the transition back to Empty.
-        let state = unsafe { &mut (*f).state };
-        if !matches!(state, FileSlotState::Reserved) {
+        let mut meta = FTABLE.meta.lock();
+        if !matches!(meta[self.idx], SlotMeta::Reserved) {
             panic!("FileReservation::drop: slot not reserved");
         }
-        // SAFETY: as above.
-        unsafe { (*f).state = FileSlotState::Empty };
+        meta[self.idx] = SlotMeta::Empty;
     }
 }
 
 impl FileRef {
     /// Give this file one extra reference to the same open-file slot.
     pub(crate) fn dup(&self) -> Self {
-        let _guard = FTABLE.lock.lock();
-        let f = self.f.as_ptr();
-        // SAFETY: the existing `FileRef` keeps the static slot live and the
-        // FTABLE lock serializes refcount updates.
-        let state = unsafe { &mut (*f).state };
-        match state {
-            FileSlotState::Live(live) if live.refs >= 1 => live.refs += 1,
+        let mut meta = FTABLE.meta.lock();
+        match &mut meta[self.idx] {
+            SlotMeta::Live(refs) if *refs >= 1 => {
+                *refs = refs.checked_add(1).expect("filedup overflow");
+            }
             _ => panic!("filedup"),
         }
-        Self { f: self.f }
+        Self { idx: self.idx }
+    }
+
+    fn slot(&self) -> *mut File {
+        FTABLE.slots[self.idx].get()
     }
 
     fn live(&self) -> &LiveFile {
-        let f = self.f.as_ptr();
-        // SAFETY: `FileRef` keeps the static slot live for this borrow.
-        let state = unsafe { &(*f).state };
-        match state {
-            FileSlotState::Live(live) => live,
-            FileSlotState::Empty | FileSlotState::Reserved => panic!("FileRef: slot not live"),
+        let slot = self.slot();
+        // SAFETY: `FileRef` keeps the slot Live and its payload is Some and
+        // read-only for the lifetime of this borrow.
+        let payload = unsafe { &*(*slot).payload.get() };
+        match payload {
+            Some(live) => live,
+            None => panic!("FileRef: slot not live"),
         }
     }
 
@@ -228,18 +226,19 @@ impl FileRef {
     }
 
     fn offset(&self) -> u32 {
-        self.live().off
+        let slot = self.slot();
+        // SAFETY: `FileRef` keeps the slot live; callers read the offset only
+        // while holding the inode lock that serializes it.
+        unsafe { *(*slot).off.get() }
     }
 
     fn set_offset(&self, off: u32) {
-        let f = self.f.as_ptr();
-        // SAFETY: `FileRef` keeps the static slot live; callers update the
-        // offset only while holding the inode lock that serializes it.
-        let state = unsafe { &mut (*f).state };
-        match state {
-            FileSlotState::Live(live) => live.off = off,
-            FileSlotState::Empty | FileSlotState::Reserved => panic!("FileRef: slot not live"),
-        }
+        let slot = self.slot();
+        // SAFETY: `FileRef` keeps the slot live; callers update the offset
+        // only while holding the inode lock that serializes it. Writing
+        // through the UnsafeCell pointer creates no mutable reference to the
+        // payload.
+        unsafe { *(*slot).off.get() = off };
     }
 
     pub(crate) fn stat(&self, current: &mut CurrentProc, addr: UserAddr) -> KResult<()> {
@@ -351,39 +350,34 @@ impl FileRef {
 
 impl Drop for FileRef {
     fn drop(&mut self) {
-        let f = self.f.as_ptr();
-        let guard = FTABLE.lock.lock();
-
-        // SAFETY: `FileRef` owns one reference to this static slot; the
-        // FTABLE lock serializes refcount updates and slot transitions.
-        let state_ptr = unsafe { ptr::addr_of_mut!((*f).state) };
-        // SAFETY: as above, the slot is live while this reference is dropped.
-        let refs = match unsafe { &*state_ptr } {
-            FileSlotState::Live(live) => live.refs,
-            FileSlotState::Empty | FileSlotState::Reserved => panic!("fileclose"),
-        };
-        if refs < 1 {
-            panic!("fileclose");
-        }
-        if refs > 1 {
-            // SAFETY: as above, the live refcount is decremented under the
-            // FTABLE lock.
-            match unsafe { &mut *state_ptr } {
-                FileSlotState::Live(live) => live.refs -= 1,
-                FileSlotState::Empty | FileSlotState::Reserved => panic!("fileclose"),
+        let slot = self.slot();
+        let live = {
+            let mut meta = FTABLE.meta.lock();
+            match meta[self.idx] {
+                SlotMeta::Live(1) => {
+                    // Extract the payload while still holding the meta lock
+                    // so the slot cannot be reused until extraction is done.
+                    meta[self.idx] = SlotMeta::Empty;
+                    // SAFETY: refs == 1 and the meta lock is held, so no
+                    // other FileRef can observe or use the payload; the
+                    // payload is Some while Live.
+                    let payload = unsafe { ptr::replace((*slot).payload.get(), None) };
+                    // SAFETY: as above; resetting the offset while the slot
+                    // is being returned to the table.
+                    unsafe { *(*slot).off.get() = 0 };
+                    match payload {
+                        Some(live) => live,
+                        None => panic!("fileclose"),
+                    }
+                }
+                SlotMeta::Live(refs @ 2..) => {
+                    meta[self.idx] = SlotMeta::Live(refs - 1);
+                    return;
+                }
+                SlotMeta::Live(0) | SlotMeta::Empty | SlotMeta::Reserved => panic!("fileclose"),
             }
-            return;
-        }
-
-        // SAFETY: refs == 1 means this is the last reference; replacing the
-        // live state with Empty under the FTABLE lock is unobservable by any
-        // other FileRef.
-        let old = unsafe { ptr::replace(state_ptr, FileSlotState::Empty) };
-        drop(guard);
-
-        let FileSlotState::Live(live) = old else {
-            panic!("fileclose");
         };
+
         if matches!(&live.kind, FileKind::Inode(_) | FileKind::Device { .. }) {
             let _txn = Txn::begin();
             drop(live.kind);

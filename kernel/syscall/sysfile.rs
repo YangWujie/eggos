@@ -292,13 +292,21 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
         }
     }
 
+    // Reserve both resources before any side effect (O_TRUNC). After this
+    // point commit() and fd_install_at() are infallible, so a failed open
+    // cannot truncate the file or drop a live FileRef (which could start a
+    // nested transaction) inside this syscall's transaction.
+    let Some(fd) = current.find_free_fd() else {
+        return Err(Errno::Fault);
+    };
+    let Some(slot) = reserve_file_slot() else {
+        return Err(Errno::NoMem);
+    };
+
     if omode & O_TRUNC != 0 && ip.kind() == T_FILE {
         ip.truncate();
     }
 
-    let Some(slot) = reserve_file_slot() else {
-        return Err(Errno::NoMem);
-    };
     let is_device = ip.kind() == T_DEVICE;
     let major = ip.major();
     let ip_ref = ip.into_inode_ref();
@@ -312,9 +320,7 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
         omode & O_WRONLY == 0,
         omode & O_WRONLY != 0 || omode & O_RDWR != 0,
     );
-    let Some(fd) = current.fd_install(f) else {
-        return Err(Errno::Fault);
-    };
+    current.fd_install_at(fd, f);
 
     Ok(fd as u64)
 }
