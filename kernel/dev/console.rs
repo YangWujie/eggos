@@ -11,8 +11,8 @@ use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{register_dev, Devsw};
-use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
-use crate::proc::process::{either_copyin, either_copyout, myproc, procdump, wakeup};
+use crate::mm::vm::UserAddr;
+use crate::proc::process::{myproc, procdump, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -70,6 +70,10 @@ pub(crate) unsafe fn consputc(c: c_int) {
 pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
+    // SAFETY: console writes run in current process syscall context.
+    let current = unsafe { myproc() };
+    let sz = current.sz();
+    let pagetable = current.pagetable();
 
     while i < n {
         let mut nn = buf.len() as c_int;
@@ -77,11 +81,9 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
             nn = n - i;
         }
 
-        if either_copyin(
-            CopySource::User(src.wrapping_add(i as u64)),
-            &mut buf[..nn as usize],
-        )
-        .is_err()
+        if pagetable
+            .copyin(sz, src.wrapping_add(i as u64), &mut buf[..nn as usize])
+            .is_err()
         {
             break;
         }
@@ -100,11 +102,12 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
     let target = n;
     let mut remaining = n;
     let mut cons = CONS.lock();
+    // SAFETY: console reads run in current process syscall context.
+    let current = unsafe { myproc() };
 
     while remaining > 0 {
         while cons.r == cons.w {
-            // SAFETY: console reads happen in current process context.
-            if unsafe { myproc() }.killed() {
+            if current.killed() {
                 return Err(Errno::Fault);
             }
 
@@ -122,7 +125,11 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
             break;
         }
 
-        if either_copyout(CopyTarget::User(dst), &[ch]).is_err() {
+        if current
+            .pagetable()
+            .copyout(current.sz(), dst, &[ch])
+            .is_err()
+        {
             break;
         }
 

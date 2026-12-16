@@ -54,19 +54,6 @@ impl UserAddr {
     }
 }
 
-/// Source memory for a copy into kernel-owned storage.
-#[derive(Clone, Copy)]
-pub(crate) enum CopySource<'a> {
-    User(UserAddr),
-    Kernel(&'a [u8]),
-}
-
-/// Destination memory for a copy out of kernel-owned storage.
-pub(crate) enum CopyTarget<'a> {
-    User(UserAddr),
-    Kernel(&'a mut [u8]),
-}
-
 /// A typed handle to an Sv39 page-table root page.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PageTable {

@@ -1,4 +1,4 @@
-//! Processes, scheduling, sleep/wakeup, and user/kernel copy helpers.
+//! Processes, scheduling, and sleep/wakeup.
 //!
 //! # Safety invariants
 //!
@@ -26,7 +26,7 @@ use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::{CopySource, CopyTarget, PageTable, UserAddr};
+use crate::mm::vm::{PageTable, UserAddr};
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::{load, ExecArgs};
 use crate::string::{copy_cstr, cstr_as_str};
@@ -1103,38 +1103,6 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
     }
 
     Err(Errno::Inval)
-}
-
-pub(crate) fn either_copyout(dst: CopyTarget<'_>, src: &[u8]) -> KResult<()> {
-    match dst {
-        CopyTarget::User(addr) => {
-            let p = unsafe { myproc() };
-            p.pagetable().copyout(p.sz(), addr, src)
-        }
-        CopyTarget::Kernel(dst) => {
-            if dst.len() != src.len() {
-                return Err(Errno::Fault);
-            }
-            dst.copy_from_slice(src);
-            Ok(())
-        }
-    }
-}
-
-pub(crate) fn either_copyin(src: CopySource<'_>, dst: &mut [u8]) -> KResult<()> {
-    match src {
-        CopySource::User(addr) => {
-            let p = unsafe { myproc() };
-            p.pagetable().copyin(p.sz(), addr, dst)
-        }
-        CopySource::Kernel(src) => {
-            if src.len() != dst.len() {
-                return Err(Errno::Fault);
-            }
-            dst.copy_from_slice(src);
-            Ok(())
-        }
-    }
 }
 
 pub(crate) unsafe fn procdump() {

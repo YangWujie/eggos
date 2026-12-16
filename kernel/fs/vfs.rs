@@ -15,9 +15,9 @@ use crate::fs_layout::{
     MAXFILE, NDIRECT, NINDIRECT, ROOTDEV, ROOTINO, T_DIR,
 };
 use crate::kprintln;
-use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
+use crate::mm::vm::UserAddr;
 use crate::param::NINODE;
-use crate::proc::process::{either_copyin, either_copyout, myproc};
+use crate::proc::process::myproc;
 use crate::string::{bytes_mut_of, bytes_of, c_str_len};
 use crate::sync::sleeplock::Sleeplock;
 use crate::sync::spinlock::SpinLock;
@@ -465,7 +465,10 @@ impl<'a> LockedInode<'a> {
         st.size = self.size() as u64;
     }
 
-    fn read_impl(&mut self, mut dst: CopyTarget<'_>, mut off: u32, mut n: u32) -> KResult<u32> {
+    fn read_impl<F>(&mut self, mut off: u32, mut n: u32, mut copy_out: F) -> KResult<u32>
+    where
+        F: FnMut(usize, &[u8]) -> KResult<()>,
+    {
         let size = self.size();
         let end = match off.checked_add(n) {
             Some(end) => end,
@@ -491,19 +494,7 @@ impl<'a> LockedInode<'a> {
                 break;
             };
 
-            let chunk_dst = match &mut dst {
-                CopyTarget::User(addr) => CopyTarget::User(addr.wrapping_add(tot as u64)),
-                CopyTarget::Kernel(buf) => {
-                    let start = tot as usize;
-                    let end = start + m as usize;
-                    let Some(slot) = buf.get_mut(start..end) else {
-                        return Err(Errno::Fault);
-                    };
-                    CopyTarget::Kernel(slot)
-                }
-            };
-
-            if either_copyout(chunk_dst, src).is_err() {
+            if copy_out(tot as usize, src).is_err() {
                 return Err(Errno::Fault);
             }
 
@@ -514,7 +505,10 @@ impl<'a> LockedInode<'a> {
         Ok(tot)
     }
 
-    fn write_impl(&mut self, src: CopySource<'_>, mut off: u32, n: u32) -> KResult<u32> {
+    fn write_impl<F>(&mut self, mut off: u32, n: u32, mut copy_in: F) -> KResult<u32>
+    where
+        F: FnMut(usize, &mut [u8]) -> KResult<()>,
+    {
         let size = self.size();
         let end = match off.checked_add(n) {
             Some(end) => end,
@@ -537,19 +531,7 @@ impl<'a> LockedInode<'a> {
                 break;
             };
 
-            let chunk_src = match src {
-                CopySource::User(addr) => CopySource::User(addr.wrapping_add(tot as u64)),
-                CopySource::Kernel(bytes) => {
-                    let start = tot as usize;
-                    let end = start + m as usize;
-                    let Some(part) = bytes.get(start..end) else {
-                        return Err(Errno::Fault);
-                    };
-                    CopySource::Kernel(part)
-                }
-            };
-
-            if either_copyin(chunk_src, dst).is_err() {
+            if copy_in(tot as usize, dst).is_err() {
                 log_write(&mut bp);
                 break;
             }
@@ -571,20 +553,46 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn read_kernel(&mut self, dst: &mut [u8], off: u32) -> KResult<u32> {
         let n = u32::try_from(dst.len()).map_err(|_| Errno::Inval)?;
-        self.read_impl(CopyTarget::Kernel(dst), off, n)
+        self.read_impl(off, n, |copied, src| {
+            let end = copied.checked_add(src.len()).ok_or(Errno::Fault)?;
+            let Some(slot) = dst.get_mut(copied..end) else {
+                return Err(Errno::Fault);
+            };
+            slot.copy_from_slice(src);
+            Ok(())
+        })
     }
 
     pub(crate) fn read_user(&mut self, dst: UserAddr, off: u32, n: u32) -> KResult<u32> {
-        self.read_impl(CopyTarget::User(dst), off, n)
+        // SAFETY: inode reads run in current process context for user copies.
+        let p = unsafe { myproc() };
+        let pt = p.pagetable();
+        let sz = p.sz();
+        self.read_impl(off, n, |copied, src| {
+            pt.copyout(sz, dst.wrapping_add(copied as u64), src)
+        })
     }
 
     pub(crate) fn write_kernel(&mut self, src: &[u8], off: u32) -> KResult<u32> {
         let n = u32::try_from(src.len()).map_err(|_| Errno::Inval)?;
-        self.write_impl(CopySource::Kernel(src), off, n)
+        self.write_impl(off, n, |copied, dst| {
+            let end = copied.checked_add(dst.len()).ok_or(Errno::Fault)?;
+            let Some(part) = src.get(copied..end) else {
+                return Err(Errno::Fault);
+            };
+            dst.copy_from_slice(part);
+            Ok(())
+        })
     }
 
     pub(crate) fn write_user(&mut self, src: UserAddr, off: u32, n: u32) -> KResult<u32> {
-        self.write_impl(CopySource::User(src), off, n)
+        // SAFETY: inode writes run in current process context for user copies.
+        let p = unsafe { myproc() };
+        let pt = p.pagetable();
+        let sz = p.sz();
+        self.write_impl(off, n, |copied, dst| {
+            pt.copyin(sz, src.wrapping_add(copied as u64), dst)
+        })
     }
 
     pub(crate) fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
