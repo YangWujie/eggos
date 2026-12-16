@@ -27,17 +27,4 @@ impl WaitChannel {
             addr: ptr.as_ptr() as usize,
         }
     }
-
-    /// Create a channel token from an address expression.
-    ///
-    /// This is for embedded fields whose address is derived through a raw
-    /// pointer; the pointer is only used as an identity, never dereferenced.
-    #[inline]
-    pub(crate) fn from_raw<T>(ptr: *const T) -> Self {
-        let addr = ptr as usize;
-        if addr == 0 {
-            panic!("WaitChannel::from_raw: null pointer");
-        }
-        Self { addr }
-    }
 }
