@@ -114,7 +114,13 @@ pub(crate) struct FileReservation {
 
 struct FileTable {
     meta: SpinLock<[SlotMeta; NFILE]>,
-    slots: [UnsafeCell<File>; NFILE],
+    // Both fields of `File` are `UnsafeCell`s, so slots themselves need no
+    // outer `UnsafeCell`: `meta` serializes lifecycle transitions and
+    // refcounts, the payload is mutated only while Reserved (commit) or
+    // during final extraction under the same meta lock and is read-only
+    // while Live, and `off` is accessed only under the inode lock (or while
+    // Reserved).
+    slots: [File; NFILE],
 }
 
 // SAFETY: `meta` serializes slot lifecycle transitions and refcount updates.
@@ -125,7 +131,7 @@ unsafe impl Sync for FileTable {}
 
 static FTABLE: FileTable = FileTable {
     meta: SpinLock::new_with(b"ftable\0", [SlotMeta::Empty; NFILE]),
-    slots: [const { UnsafeCell::new(File::new()) }; NFILE],
+    slots: [const { File::new() }; NFILE],
 };
 
 /// Reserve a free file-table slot.
@@ -153,12 +159,12 @@ impl FileReservation {
             if !matches!(meta[idx], SlotMeta::Reserved) {
                 panic!("FileReservation::commit: slot not reserved");
             }
-            let slot = FTABLE.slots[idx].get();
+            let slot = &FTABLE.slots[idx];
             // SAFETY: the slot is Reserved and its payload is None, so no
             // live reference exists; the meta lock excludes other transitions.
             unsafe {
                 ptr::write(
-                    (*slot).payload.get(),
+                    slot.payload.get(),
                     Some(LiveFile {
                         kind,
                         readable,
@@ -167,7 +173,7 @@ impl FileReservation {
                 )
             };
             // SAFETY: as above; resetting the offset while Reserved.
-            unsafe { *(*slot).off.get() = 0 };
+            unsafe { *slot.off.get() = 0 };
             meta[idx] = SlotMeta::Live(1);
         }
         core::mem::forget(self);
@@ -198,15 +204,15 @@ impl FileRef {
         Self { idx: self.idx }
     }
 
-    fn slot(&self) -> *mut File {
-        FTABLE.slots[self.idx].get()
+    fn slot(&self) -> &'static File {
+        &FTABLE.slots[self.idx]
     }
 
     fn live(&self) -> &LiveFile {
         let slot = self.slot();
         // SAFETY: `FileRef` keeps the slot Live and its payload is Some and
         // read-only for the lifetime of this borrow.
-        let payload = unsafe { &*(*slot).payload.get() };
+        let payload = unsafe { &*slot.payload.get() };
         match payload {
             Some(live) => live,
             None => panic!("FileRef: slot not live"),
@@ -229,7 +235,7 @@ impl FileRef {
         let slot = self.slot();
         // SAFETY: `FileRef` keeps the slot live; callers read the offset only
         // while holding the inode lock that serializes it.
-        unsafe { *(*slot).off.get() }
+        unsafe { *slot.off.get() }
     }
 
     fn set_offset(&self, off: u32) {
@@ -238,7 +244,7 @@ impl FileRef {
         // only while holding the inode lock that serializes it. Writing
         // through the UnsafeCell pointer creates no mutable reference to the
         // payload.
-        unsafe { *(*slot).off.get() = off };
+        unsafe { *slot.off.get() = off };
     }
 
     pub(crate) fn stat(&self, current: &mut CurrentProc, addr: UserAddr) -> KResult<()> {
@@ -361,10 +367,10 @@ impl Drop for FileRef {
                     // SAFETY: refs == 1 and the meta lock is held, so no
                     // other FileRef can observe or use the payload; the
                     // payload is Some while Live.
-                    let payload = unsafe { ptr::replace((*slot).payload.get(), None) };
+                    let payload = unsafe { ptr::replace(slot.payload.get(), None) };
                     // SAFETY: as above; resetting the offset while the slot
                     // is being returned to the table.
-                    unsafe { *(*slot).off.get() = 0 };
+                    unsafe { *slot.off.get() = 0 };
                     match payload {
                         Some(live) => live,
                         None => panic!("fileclose"),
