@@ -58,8 +58,6 @@ impl<T> Sleeplock<T> {
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
-    // Guarded-data API kept for generic `Sleeplock<T>` users.
-    #[allow(dead_code)]
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SleepGuard<'_, T> {
         // SAFETY: `SleepGuard` releases the lock exactly once on drop.
@@ -68,6 +66,16 @@ impl<T> Sleeplock<T> {
             lock: self,
             _not_send: PhantomData,
         }
+    }
+
+    /// Return a raw pointer to the protected data.
+    ///
+    /// The pointer does not by itself create a reference; callers must hold
+    /// the lock (or otherwise prove exclusivity) before dereferencing it.
+    /// Device DMA address computation uses it without materializing a
+    /// reference to the data.
+    pub(crate) fn data_ptr(&self) -> *mut T {
+        self.data.get()
     }
 
     pub(crate) unsafe fn acquire_raw(&self) {
@@ -96,11 +104,16 @@ impl<T> Sleeplock<T> {
 }
 
 /// Releases its `Sleeplock` when dropped and dereferences to the protected data.
-// Guarded-data API kept for generic `Sleeplock<T>` users.
-#[allow(dead_code)]
 pub struct SleepGuard<'a, T = ()> {
     lock: &'a Sleeplock<T>,
     _not_send: PhantomData<*mut ()>,
+}
+
+impl<T> SleepGuard<'_, T> {
+    /// Return a raw pointer to the protected data; see [`Sleeplock::data_ptr`].
+    pub(crate) fn data_ptr(&self) -> *mut T {
+        self.lock.data_ptr()
+    }
 }
 
 impl<T> core::ops::Deref for SleepGuard<'_, T> {
