@@ -84,9 +84,7 @@ pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: c_int) -
             break;
         }
 
-        // SAFETY: console writes run in process context where the UART
-        // driver's sleeping wait is permitted.
-        unsafe { uartwrite(&buf[..nn as usize]) };
+        uartwrite(current, &buf[..nn as usize]);
         i += nn;
     }
 

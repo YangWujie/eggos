@@ -8,7 +8,7 @@ use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
-use crate::proc::process::{pop_off, push_off, wakeup};
+use crate::proc::process::{pop_off, push_off, wakeup, CurrentProc};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -65,11 +65,9 @@ pub(crate) unsafe fn uartinit() {
 /// Transmit `buf` through the UART.
 ///
 /// This may sleep and therefore must not be called from interrupt context.
-///
-/// # Safety
-///
-/// Must be called in process context where sleeping is permitted.
-pub(crate) unsafe fn uartwrite(buf: &[u8]) {
+/// The current-process token identifies the process context permitted to
+/// sleep here.
+pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
     let mut busy = TX_BUSY.lock();
 
     for &c in buf {

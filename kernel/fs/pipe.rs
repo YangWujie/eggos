@@ -75,7 +75,9 @@ impl PipeEnd {
         addr: UserAddr,
         n: c_int,
     ) -> KResult<c_int> {
-        piperead(self.as_ptr(), current, addr, n)
+        // SAFETY: `PipeEnd` owns a live, initialized `NonNull<Pipe>` for the
+        // duration of this call.
+        unsafe { piperead(self.as_ptr(), current, addr, n) }
     }
 
     pub(crate) fn write(
@@ -84,7 +86,9 @@ impl PipeEnd {
         addr: UserAddr,
         n: c_int,
     ) -> KResult<c_int> {
-        pipewrite(self.as_ptr(), current, addr, n)
+        // SAFETY: `PipeEnd` owns a live, initialized `NonNull<Pipe>` for the
+        // duration of this call.
+        unsafe { pipewrite(self.as_ptr(), current, addr, n) }
     }
 }
 
@@ -151,7 +155,18 @@ unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
     }
 }
 
-fn pipewrite(pi: *mut Pipe, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
+/// Write to a pipe page.
+///
+/// # Safety
+///
+/// `pi` must point to a live, initialized `Pipe` that remains valid and
+/// exclusively accessible through the pipe endpoints for the call.
+unsafe fn pipewrite(
+    pi: *mut Pipe,
+    current: &mut CurrentProc,
+    addr: UserAddr,
+    n: c_int,
+) -> KResult<c_int> {
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
@@ -197,7 +212,18 @@ fn pipewrite(pi: *mut Pipe, current: &mut CurrentProc, addr: UserAddr, n: c_int)
     Ok(i)
 }
 
-fn piperead(pi: *mut Pipe, current: &mut CurrentProc, addr: UserAddr, n: c_int) -> KResult<c_int> {
+/// Read from a pipe page.
+///
+/// # Safety
+///
+/// `pi` must point to a live, initialized `Pipe` that remains valid and
+/// exclusively accessible through the pipe endpoints for the call.
+unsafe fn piperead(
+    pi: *mut Pipe,
+    current: &mut CurrentProc,
+    addr: UserAddr,
+    n: c_int,
+) -> KResult<c_int> {
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
