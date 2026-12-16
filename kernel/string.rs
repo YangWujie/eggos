@@ -83,6 +83,20 @@ pub fn copy_cstr(dst: &mut [u8], src: &[u8]) -> usize {
     n
 }
 
+/// Borrow a value's object representation as bytes.
+pub fn bytes_of<T>(value: &T) -> &[u8] {
+    unsafe {
+        core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>())
+    }
+}
+
+/// Mutably borrow a value's object representation as bytes.
+pub fn bytes_mut_of<T>(value: &mut T) -> &mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut((value as *mut T).cast::<u8>(), core::mem::size_of::<T>())
+    }
+}
+
 /// Return the length of a C-style string, excluding the NUL terminator.
 ///
 /// If no NUL byte is present, returns the full slice length.

@@ -16,7 +16,7 @@ use crate::kprintln;
 use crate::mm::vm::{CopySource, CopyTarget, UserAddr};
 use crate::param::NINODE;
 use crate::proc::process::{either_copyin, either_copyout, myproc};
-use crate::string::c_str_len;
+use crate::string::{bytes_mut_of, bytes_of, c_str_len};
 use crate::sync::sleeplock::Sleeplock;
 use crate::sync::spinlock::SpinLock;
 
@@ -549,9 +549,7 @@ impl<'a> LockedInode<'a> {
     pub(crate) fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
         let mut de = Dirent::default();
         let n = core::mem::size_of::<Dirent>();
-        let bytes =
-            unsafe { core::slice::from_raw_parts_mut(&mut de as *mut Dirent as *mut u8, n) };
-        if self.read_kernel(bytes, off)? != n as u32 {
+        if self.read_kernel(bytes_mut_of(&mut de), off)? != n as u32 {
             return Err(Errno::Fault);
         }
         Ok(de)
@@ -559,8 +557,7 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn write_dirent(&mut self, de: &Dirent, off: u32) -> KResult<()> {
         let n = core::mem::size_of::<Dirent>();
-        let bytes = unsafe { core::slice::from_raw_parts(de as *const Dirent as *const u8, n) };
-        if self.write_kernel(bytes, off)? != n as u32 {
+        if self.write_kernel(bytes_of(de), off)? != n as u32 {
             return Err(Errno::Fault);
         }
         Ok(())

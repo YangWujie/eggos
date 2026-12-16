@@ -1,6 +1,7 @@
 //! RISC-V Sv39 page-table helpers, CSR constants, and register accessors.
 
 use core::arch::asm;
+use core::ptr::NonNull;
 
 pub(crate) const PGSIZE: u64 = 4096;
 pub(crate) const MAXVA: u64 = 1 << 38;
@@ -65,8 +66,8 @@ pub(crate) const fn px(level: u32, va: u64) -> usize {
 }
 
 #[inline]
-pub(crate) fn make_satp(pagetable: *mut u64) -> u64 {
-    SATP_SV39 | ((pagetable as u64) >> 12)
+pub(crate) fn make_satp(pagetable: NonNull<u64>) -> u64 {
+    SATP_SV39 | ((pagetable.as_ptr() as u64) >> 12)
 }
 
 #[inline(always)]

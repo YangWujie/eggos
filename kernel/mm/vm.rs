@@ -85,7 +85,7 @@ impl PageTable {
 
     #[inline]
     pub(crate) fn make_satp(&self) -> u64 {
-        crate::arch::riscv::make_satp(self.root())
+        crate::arch::riscv::make_satp(self.root)
     }
 
     unsafe fn walk(&self, va: u64, alloc: bool) -> Option<NonNull<Pte>> {
@@ -312,10 +312,7 @@ impl PageTable {
 
     /// Copy one value's object representation to user memory.
     pub(crate) fn copyout_value<T>(&self, psz: u64, dst: UserAddr, value: &T) -> KResult<()> {
-        let bytes = unsafe {
-            core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>())
-        };
-        self.copyout(psz, dst, bytes)
+        self.copyout(psz, dst, crate::string::bytes_of(value))
     }
 
     fn copyout_raw(

@@ -6,9 +6,10 @@
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
 use xv6user::sys;
+use xv6user::testing::{free_raw, malloc_raw};
 use xv6user::{
-    format, free_raw, malloc_raw, print, print_to, println, vec, Stat, String, Vec, O_CREATE,
-    O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, T_DIR,
+    format, print, print_to, println, vec, Stat, String, Vec, O_CREATE, O_RDONLY, O_RDWR, O_TRUNC,
+    O_WRONLY, T_DIR,
 };
 
 const BSIZE: usize = 1024;

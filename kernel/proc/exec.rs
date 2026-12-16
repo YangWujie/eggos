@@ -11,7 +11,7 @@ use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::{PageTable, UserAddr};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
 use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
-use crate::string::c_str_len;
+use crate::string::{bytes_mut_of, c_str_len};
 
 /// Owned, NUL-terminated argument strings collected for `exec`.
 pub(crate) struct ExecArgs {
@@ -44,12 +44,6 @@ impl ExecArgs {
     #[inline]
     fn get(&self, index: usize) -> Option<&[u8]> {
         self.pages.get(index)?.as_ref().map(PhysPage::bytes)
-    }
-}
-
-fn bytes_mut<T>(value: &mut T) -> &mut [u8] {
-    unsafe {
-        core::slice::from_raw_parts_mut(value as *mut T as *mut u8, core::mem::size_of::<T>())
     }
 }
 
@@ -104,7 +98,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             };
             let mut ilock = ip_ref.lock();
             let elf_size = core::mem::size_of::<Elfhdr>() as u32;
-            if ilock.read_kernel(bytes_mut(&mut elf), 0)? != elf_size {
+            if ilock.read_kernel(bytes_mut_of(&mut elf), 0)? != elf_size {
                 break 'body -1;
             }
 
@@ -125,7 +119,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             while i < elf.phnum {
                 let mut ph = Proghdr::default();
                 let ph_size = core::mem::size_of::<Proghdr>() as u32;
-                if ilock.read_kernel(bytes_mut(&mut ph), off)? != ph_size {
+                if ilock.read_kernel(bytes_mut_of(&mut ph), off)? != ph_size {
                     break 'body -1;
                 }
 

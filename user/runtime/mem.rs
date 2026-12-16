@@ -1,6 +1,5 @@
 //! Allocator: a port of xv6's Kernighan & Ritchie `umalloc.c`, exposed as
-//! Rust's `GlobalAlloc` for `Vec`/`String`, plus raw helpers used by the
-//! memory-exhaustion test.
+//! Rust's `GlobalAlloc` for `Vec`/`String`.
 //!
 //! # Invariants
 //!
@@ -33,10 +32,77 @@ const MIN_UNITS: usize = 4096;
 const _: () = assert!(HEADER_SIZE == 2 * core::mem::size_of::<usize>());
 const _: () = assert!(core::mem::align_of::<Header>() <= HEADER_SIZE);
 
+/// A non-null pointer to an allocator block header.
+///
+/// The pointer is either the static sentinel in `State::base`, a free-list
+/// entry, or the header immediately before an allocated payload.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BlockPtr(NonNull<Header>);
+
+impl BlockPtr {
+    #[inline]
+    fn header(self) -> *mut Header {
+        self.0.as_ptr()
+    }
+
+    #[inline]
+    fn addr(self) -> usize {
+        self.0.as_ptr() as usize
+    }
+
+    #[inline]
+    fn size(self) -> usize {
+        unsafe { (*self.header()).size }
+    }
+
+    #[inline]
+    fn set_size(self, units: usize) {
+        unsafe { (*self.header()).size = units }
+    }
+
+    #[inline]
+    fn next(self) -> Option<Self> {
+        unsafe { NonNull::new((*self.header()).next).map(Self) }
+    }
+
+    #[inline]
+    fn set_next(self, next: Option<Self>) {
+        let next = next.map_or(ptr::null_mut(), Self::header);
+        unsafe { (*self.header()).next = next };
+    }
+
+    #[inline]
+    fn payload(self) -> NonNull<u8> {
+        // SAFETY: every `BlockPtr` refers to a full `Header` allocation.
+        unsafe { NonNull::new_unchecked(self.header().add(1).cast::<u8>()) }
+    }
+
+    /// Recover the header immediately before an allocated payload.
+    ///
+    /// # Safety
+    ///
+    /// `payload` must point just past a valid allocator `Header`.
+    #[inline]
+    unsafe fn from_payload(payload: NonNull<u8>) -> Self {
+        let header = unsafe { payload.as_ptr().cast::<Header>().sub(1) };
+        Self(NonNull::new(header).expect("allocator header"))
+    }
+
+    /// Advance by `units` header-sized units within the same heap block.
+    ///
+    /// # Safety
+    ///
+    /// The resulting address must remain within the block containing `self`.
+    #[inline]
+    unsafe fn add_units(self, units: usize) -> Self {
+        Self(unsafe { NonNull::new_unchecked(self.header().add(units)) })
+    }
+}
+
 struct State {
     base: Header,
-    /// Null until `init` runs.
-    freep: *mut Header,
+    /// `None` until `init` runs.
+    freep: Option<BlockPtr>,
 }
 
 pub struct UserAlloc {
@@ -54,7 +120,7 @@ static GLOBAL: UserAlloc = UserAlloc {
             next: ptr::null_mut(),
             size: 0,
         },
-        freep: ptr::null_mut(),
+        freep: None,
     }),
 };
 
@@ -71,22 +137,23 @@ impl UserAlloc {
     /// The caller must have exclusive access to the allocator state.
     unsafe fn init(&self) {
         let st = unsafe { self.state() };
-        let base = unsafe { ptr::addr_of_mut!((*st).base) };
-        unsafe {
-            (*base).next = base;
-            (*base).size = 0;
-            (*st).freep = base;
-        }
+        let base = BlockPtr(
+            NonNull::new(unsafe { ptr::addr_of_mut!((*st).base) })
+                .expect("allocator base sentinel"),
+        );
+        base.set_next(Some(base));
+        base.set_size(0);
+        unsafe { (*st).freep = Some(base) };
     }
 
     /// Grow the heap and add the new block to the free list.
     ///
-    /// Returns the free-list sentinel, as the K&R allocator does.
+    /// Returns the new free-list cursor, as the K&R allocator does.
     ///
     /// # Safety
     ///
     /// The caller must have exclusive access to the allocator state.
-    unsafe fn morecore(&self, nu: usize) -> Option<NonNull<Header>> {
+    unsafe fn morecore(&self, nu: usize) -> Option<BlockPtr> {
         let nu = nu.max(MIN_UNITS);
         let bytes = nu.checked_mul(HEADER_SIZE)?;
         if bytes > i32::MAX as usize {
@@ -98,18 +165,15 @@ impl UserAlloc {
             return None;
         }
 
-        let hp = p.cast::<Header>();
-        unsafe {
-            (*hp).size = nu;
-            (*hp).next = ptr::null_mut();
-        }
+        let hp = BlockPtr(NonNull::new(p.cast::<Header>())?);
+        hp.set_size(nu);
+        hp.set_next(None);
 
         // Insert the payload of the new block, just like free((hp + 1)).
-        let payload = unsafe { NonNull::new_unchecked(hp.add(1).cast::<u8>()) };
+        let payload = hp.payload();
         unsafe { self.free_impl(payload) };
 
-        let freep = unsafe { (*self.state()).freep };
-        NonNull::new(freep)
+        unsafe { (*self.state()).freep }
     }
 
     /// Allocate at least `nbytes` bytes. Returns `None` when out of memory.
@@ -124,35 +188,33 @@ impl UserAlloc {
             .checked_add(1)?;
 
         let st = unsafe { self.state() };
-        if unsafe { (*st).freep }.is_null() {
+        if unsafe { (*st).freep }.is_none() {
             unsafe { self.init() };
         }
 
-        let mut prevp = unsafe { (*st).freep };
-        let mut p = unsafe { (*prevp).next };
+        let mut prevp = unsafe { (*st).freep.expect("allocator initialized") };
+        let mut p = prevp.next().expect("free list next");
         loop {
-            let psize = unsafe { (*p).size };
+            let psize = p.size();
 
             if psize >= nunits {
                 if psize == nunits {
-                    unsafe { (*prevp).next = (*p).next };
+                    prevp.set_next(p.next());
                 } else {
-                    unsafe {
-                        (*p).size = psize - nunits;
-                        p = p.add((*p).size);
-                        (*p).size = nunits;
-                    }
+                    p.set_size(psize - nunits);
+                    p = unsafe { p.add_units(psize - nunits) };
+                    p.set_size(nunits);
                 }
-                unsafe { (*st).freep = prevp };
-                return NonNull::new(unsafe { p.add(1).cast::<u8>() });
+                unsafe { (*st).freep = Some(prevp) };
+                return Some(p.payload());
             }
 
-            if p == unsafe { (*st).freep } {
-                p = unsafe { self.morecore(nunits) }?.as_ptr();
+            if Some(p) == unsafe { (*st).freep } {
+                p = unsafe { self.morecore(nunits)? };
             }
 
             prevp = p;
-            p = unsafe { (*p).next };
+            p = p.next().expect("free list next");
         }
     }
 
@@ -164,48 +226,48 @@ impl UserAlloc {
     /// caller must have exclusive access to the allocator state.
     unsafe fn free_impl(&self, ap: NonNull<u8>) {
         let st = unsafe { self.state() };
-        if unsafe { (*st).freep }.is_null() {
+        if unsafe { (*st).freep }.is_none() {
             unsafe { self.init() };
         }
 
-        let bp = unsafe { ap.as_ptr().cast::<Header>().sub(1) };
+        let bp = unsafe { BlockPtr::from_payload(ap) };
+        let freep = unsafe { (*st).freep.expect("allocator initialized") };
 
         // Find the free-list predecessor of bp.
-        let mut p = unsafe { (*st).freep };
+        let mut p = freep;
         loop {
-            let pnext = unsafe { (*p).next };
-            if (bp > p && bp < pnext) || (p >= pnext && (bp > p || bp < pnext)) {
+            let pnext = p.next().expect("free list next");
+            let (bp_addr, p_addr, pnext_addr) = (bp.addr(), p.addr(), pnext.addr());
+            if (bp_addr > p_addr && bp_addr < pnext_addr)
+                || (p_addr >= pnext_addr && (bp_addr > p_addr || bp_addr < pnext_addr))
+            {
                 break;
             }
             p = pnext;
-            if p == unsafe { (*st).freep } {
+            if p == freep {
                 break;
             }
         }
 
-        let pnext = unsafe { (*p).next };
-        let bsize = unsafe { (*bp).size };
-        if unsafe { bp.add(bsize) } == pnext {
-            unsafe {
-                (*bp).size = bsize + (*pnext).size;
-                (*bp).next = (*pnext).next;
-            }
+        let pnext = p.next().expect("free list next");
+        let bsize = bp.size();
+        if unsafe { bp.add_units(bsize) } == pnext {
+            bp.set_size(bsize + pnext.size());
+            bp.set_next(pnext.next());
         } else {
-            unsafe { (*bp).next = pnext };
+            bp.set_next(Some(pnext));
         }
 
-        let psize = unsafe { (*p).size };
-        let bsize = unsafe { (*bp).size };
-        if unsafe { p.add(psize) } == bp {
-            unsafe {
-                (*p).size = psize + bsize;
-                (*p).next = (*bp).next;
-            }
+        let psize = p.size();
+        let bsize = bp.size();
+        if unsafe { p.add_units(psize) } == bp {
+            p.set_size(psize + bsize);
+            p.set_next(bp.next());
         } else {
-            unsafe { (*p).next = bp };
+            p.set_next(Some(bp));
         }
 
-        unsafe { (*st).freep = p };
+        unsafe { (*st).freep = Some(p) };
     }
 }
 
@@ -228,22 +290,28 @@ unsafe impl GlobalAlloc for UserAlloc {
     }
 }
 
-/// Raw allocation used by `usertests::mem` to exhaust memory.
-///
-/// # Safety
-///
-/// The returned pointer must be freed with [`free_raw`].
-#[doc(hidden)]
-pub unsafe fn malloc_raw(n: usize) -> Option<NonNull<u8>> {
-    unsafe { GLOBAL.malloc_impl(n) }
-}
+/// Raw allocation hooks used only by memory-exhaustion tests.
+pub mod testing {
+    use super::GLOBAL;
+    use core::ptr::NonNull;
 
-/// Free a pointer returned by [`malloc_raw`].
-///
-/// # Safety
-///
-/// `p` must come from [`malloc_raw`] and must not already be freed.
-#[doc(hidden)]
-pub unsafe fn free_raw(p: NonNull<u8>) {
-    unsafe { GLOBAL.free_impl(p) };
+    /// Allocate `n` bytes directly from the user allocator.
+    ///
+    /// # Safety
+    ///
+    /// The returned pointer must be freed with [`free_raw`].
+    #[doc(hidden)]
+    pub unsafe fn malloc_raw(n: usize) -> Option<NonNull<u8>> {
+        unsafe { GLOBAL.malloc_impl(n) }
+    }
+
+    /// Free a pointer returned by [`malloc_raw`].
+    ///
+    /// # Safety
+    ///
+    /// `p` must come from [`malloc_raw`] and must not already be freed.
+    #[doc(hidden)]
+    pub unsafe fn free_raw(p: NonNull<u8>) {
+        unsafe { GLOBAL.free_impl(p) };
+    }
 }

@@ -24,8 +24,12 @@ pub use alloc::string::{String, ToString};
 pub use alloc::vec;
 pub use alloc::vec::Vec;
 pub use layout::{DIRSIZ, T_DEVICE, T_DIR, T_FILE};
-pub use mem::{free_raw, malloc_raw};
 pub use ulib::{args, atoi_str};
+
+/// Test-only runtime hooks that intentionally expose raw allocations.
+pub mod testing {
+    pub use crate::mem::testing::{free_raw, malloc_raw};
+}
 
 pub mod consts {
     pub use crate::{

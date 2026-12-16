@@ -319,7 +319,7 @@ impl CurrentProc {
 
 #[derive(Clone, Copy)]
 struct Cpu {
-    proc: *mut Proc,
+    proc: Option<NonNull<Proc>>,
     context: Context,
     noff: c_int,
     intena: bool,
@@ -328,11 +328,21 @@ struct Cpu {
 impl Cpu {
     const fn new() -> Self {
         Self {
-            proc: ptr::null_mut(),
+            proc: None,
             context: Context::new(),
             noff: 0,
             intena: false,
         }
+    }
+
+    #[inline]
+    fn proc(&self) -> Option<NonNull<Proc>> {
+        self.proc
+    }
+
+    #[inline]
+    fn set_proc(&mut self, proc: Option<NonNull<Proc>>) {
+        self.proc = proc;
     }
 
     #[inline]
@@ -590,9 +600,9 @@ pub(crate) unsafe fn pop_off() {
 
 unsafe fn myproc_ptr() -> *mut Proc {
     unsafe { push_off() };
-    let p = unsafe { (*mycpu().as_ptr()).proc };
+    let p = unsafe { (*mycpu().as_ptr()).proc() };
     unsafe { pop_off() };
-    p
+    p.map_or(ptr::null_mut(), |p| p.as_ptr())
 }
 
 pub(crate) unsafe fn myproc() -> CurrentProc {
@@ -931,7 +941,7 @@ pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
 
 pub(crate) unsafe fn scheduler() -> ! {
     let c = unsafe { mycpu().as_ptr() };
-    unsafe { (*c).proc = ptr::null_mut() };
+    unsafe { (*c).set_proc(None) };
 
     loop {
         unsafe {
@@ -949,7 +959,7 @@ pub(crate) unsafe fn scheduler() -> ! {
             }
 
             guard.set_state(ProcState::Running);
-            unsafe { (*c).proc = p_ptr };
+            unsafe { (*c).set_proc(Some(p)) };
             guard.disarm();
             unsafe {
                 swtch(
@@ -960,7 +970,7 @@ pub(crate) unsafe fn scheduler() -> ! {
             let guard = unsafe { ProcGuard::assume_locked(p) };
             unsafe {
                 (*c).set_intena(false);
-                (*c).proc = ptr::null_mut();
+                (*c).set_proc(None);
             }
             drop(guard);
             found = true;
