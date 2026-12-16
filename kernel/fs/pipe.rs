@@ -105,8 +105,9 @@ pub(crate) unsafe fn pipealloc() -> KResult<(FileRef, FileRef)> {
     };
     let pi = page.into_ptr().cast::<Pipe>();
 
-    // SAFETY: `page` is a freshly allocated zeroed page transferred to the pipe
-    // lifetime; `ptr::write` initializes it before endpoints can access it.
+    // SAFETY: `page` is a freshly allocated page transferred to the pipe
+    // lifetime; `ptr::write` initializes the whole `Pipe` value before
+    // endpoints can access it (the allocator's junk bytes remain outside it).
     unsafe { ptr::write(pi, Pipe::new()) };
 
     file0.init(FileKind::Pipe(PipeEnd::new(pi, false)), true, false);

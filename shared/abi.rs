@@ -44,4 +44,18 @@ pub struct Stat {
     pub size: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<Stat>() == 24);
+pub const STAT_SIZE: usize = 24;
+const _: () = assert!(core::mem::size_of::<Stat>() == STAT_SIZE);
+
+impl Stat {
+    /// Encode the ABI layout with explicit zero padding.
+    pub fn to_bytes(self) -> [u8; STAT_SIZE] {
+        let mut bytes = [0u8; STAT_SIZE];
+        bytes[0..4].copy_from_slice(&self.dev.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&self.ino.to_ne_bytes());
+        bytes[8..10].copy_from_slice(&self.kind.to_ne_bytes());
+        bytes[10..12].copy_from_slice(&self.nlink.to_ne_bytes());
+        bytes[16..24].copy_from_slice(&self.size.to_ne_bytes());
+        bytes
+    }
+}

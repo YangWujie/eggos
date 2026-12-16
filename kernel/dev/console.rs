@@ -104,6 +104,8 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
     let mut cons = CONS.lock();
     // SAFETY: console reads run in current process syscall context.
     let current = unsafe { myproc() };
+    let sz = current.sz();
+    let pagetable = current.pagetable();
 
     while remaining > 0 {
         while cons.r == cons.w {
@@ -125,11 +127,7 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
             break;
         }
 
-        if current
-            .pagetable()
-            .copyout(current.sz(), dst, &[ch])
-            .is_err()
-        {
+        if pagetable.copyout(sz, dst, &[ch]).is_err() {
             break;
         }
 
@@ -150,8 +148,8 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
     let mut cons = CONS.lock();
 
     match c {
-        // SAFETY: ^P is handled on the current hart from the UART interrupt
-        // and procdump acquires each process lock before reading its state.
+        // SAFETY: ^P is handled from the UART interrupt path and procdump is
+        // an intentionally lock-free diagnostic dump of process state fields.
         CTRL_P => unsafe { procdump() },
         CTRL_U => {
             while cons.e != cons.w

@@ -180,7 +180,7 @@ impl FileRef {
             FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
         }
 
-        if p.pagetable().copyout_value(p.sz(), addr, &st).is_err() {
+        if p.pagetable().copyout(p.sz(), addr, &st.to_bytes()).is_err() {
             return Err(Errno::Fault);
         }
 

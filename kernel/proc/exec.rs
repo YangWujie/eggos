@@ -61,7 +61,7 @@ pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
 }
 
 unsafe fn loadseg(
-    pagetable: PageTable,
+    pagetable: &PageTable,
     va: u64,
     ip: &mut LockedInode<'_>,
     offset: u32,
@@ -105,7 +105,9 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             };
             let mut ilock = ip_ref.lock();
             let elf_size = core::mem::size_of::<Elfhdr>() as u32;
-            if ilock.read_kernel(bytes_mut_of(&mut elf), 0)? != elf_size {
+            // SAFETY: `Elfhdr` is a fixed-size POD header with no padding and
+            // all byte patterns valid for its integer fields.
+            if ilock.read_kernel(unsafe { bytes_mut_of(&mut elf) }, 0)? != elf_size {
                 break 'body -1;
             }
 
@@ -120,6 +122,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                 None => break 'body -1,
             };
             pagetable = Some(pt);
+            let pt = pagetable.as_ref().expect("new page table");
 
             let Ok(mut off) = u32::try_from(elf.phoff) else {
                 break 'body -1;
@@ -128,7 +131,9 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             while i < elf.phnum {
                 let mut ph = Proghdr::default();
                 let ph_size = core::mem::size_of::<Proghdr>() as u32;
-                if ilock.read_kernel(bytes_mut_of(&mut ph), off)? != ph_size {
+                // SAFETY: `Proghdr` is a fixed-size POD header with no padding
+                // and all byte patterns valid for its integer fields.
+                if ilock.read_kernel(unsafe { bytes_mut_of(&mut ph) }, off)? != ph_size {
                     break 'body -1;
                 }
 
@@ -164,7 +169,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
         }
 
         let oldsz = p.sz();
-        let Some(pt) = pagetable else {
+        let Some(pt) = pagetable.as_ref() else {
             break 'body -1;
         };
 
@@ -247,6 +252,9 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
         };
         p.set_name(last);
 
+        let Some(pt) = pagetable.take() else {
+            break 'body -1;
+        };
         let oldpagetable = p.replace_pagetable(pt);
         p.set_sz(sz);
         {

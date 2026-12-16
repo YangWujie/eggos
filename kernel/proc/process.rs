@@ -226,24 +226,21 @@ impl Proc {
 /// A handle to the currently running process.
 ///
 /// Process-owned fields are only accessed through this handle. Scheduling
-/// fields remain behind `ProcGuard`.
-#[derive(Clone, Copy)]
+/// fields remain behind `ProcGuard`. The handle is move-only because mutable
+/// accessors hand out references to process-owned fields.
 pub(crate) struct CurrentProc {
-    p: Option<NonNull<Proc>>,
+    p: NonNull<Proc>,
 }
 
 impl CurrentProc {
+    #[inline]
     fn slot(&self) -> NonNull<Proc> {
-        self.p.expect("myproc: no current process")
-    }
-
-    fn ptr(&self) -> *mut Proc {
-        self.slot().as_ptr()
+        self.p
     }
 
     #[inline]
-    pub(crate) fn is_null(&self) -> bool {
-        self.p.is_none()
+    fn ptr(&self) -> *mut Proc {
+        self.p.as_ptr()
     }
 
     #[inline]
@@ -262,8 +259,8 @@ impl CurrentProc {
     }
 
     #[inline]
-    pub(crate) fn pagetable(&self) -> PageTable {
-        unsafe { (*self.ptr()).pagetable.expect("process pagetable") }
+    pub(crate) fn pagetable(&self) -> &PageTable {
+        unsafe { (*self.ptr()).pagetable.as_ref().expect("process pagetable") }
     }
 
     #[inline]
@@ -604,7 +601,7 @@ impl Drop for ProcGuard {
     }
 }
 
-pub(crate) unsafe fn proc_mapstacks(kpgtbl: PageTable) {
+pub(crate) unsafe fn proc_mapstacks(kpgtbl: &PageTable) {
     let mut i = 0usize;
     while i < NPROC {
         let Some(page) = PhysPage::alloc() else {
@@ -645,11 +642,15 @@ pub(crate) unsafe fn pop_off() {
     cpu.pop_off();
 }
 
-pub(crate) unsafe fn myproc() -> CurrentProc {
+pub(crate) unsafe fn try_myproc() -> Option<CurrentProc> {
     unsafe { push_off() };
     let p = unsafe { (*mycpu().as_ptr()).proc() };
     unsafe { pop_off() };
-    CurrentProc { p }
+    p.map(|p| CurrentProc { p })
+}
+
+pub(crate) unsafe fn myproc() -> CurrentProc {
+    unsafe { try_myproc() }.expect("myproc: no current process")
 }
 
 fn allocpid() -> c_int {
@@ -802,7 +803,7 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     let np = np_guard.ptr();
 
     let parent_pt = current.pagetable();
-    let child_pt = unsafe { (*np).pagetable.expect("child pagetable") };
+    let child_pt = unsafe { (*np).pagetable.as_ref().expect("child pagetable") };
     if unsafe { parent_pt.uvmcopy(child_pt, current.sz()) }.is_err() {
         unsafe { freeproc(&mut np_guard) };
         return Err(Errno::NoMem);
@@ -920,7 +921,7 @@ pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
                 let pid = child.pid();
                 let xstate = child.xstate();
 
-                if !addr.is_null() && p_pt.copyout_value(p_sz, addr, &xstate).is_err() {
+                if !addr.is_null() && p_pt.copyout(p_sz, addr, &xstate.to_ne_bytes()).is_err() {
                     return Err(Errno::Fault);
                 }
 
@@ -1105,6 +1106,10 @@ pub(crate) unsafe fn kill(pid: c_int) -> KResult<()> {
     Err(Errno::Inval)
 }
 
+/// Print a lock-free diagnostic snapshot of live process slots (^P handler).
+///
+/// This is intentionally called without acquiring process locks so the UART
+/// interrupt path cannot deadlock; fields are read only for display.
 pub(crate) unsafe fn procdump() {
     kprintln!();
 

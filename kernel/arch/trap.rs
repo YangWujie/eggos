@@ -21,7 +21,7 @@ use crate::arch::uart::uartintr;
 use crate::dev::virtio_disk::virtio_disk_intr;
 use crate::kprintln;
 use crate::param::{TRAMPOLINE, UART0_IRQ, VIRTIO0_IRQ};
-use crate::proc::process::{cpuid, exit, myproc, wakeup, yield_now};
+use crate::proc::process::{cpuid, exit, myproc, try_myproc, wakeup, yield_now};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 use crate::syscall::dispatch::syscall;
@@ -204,7 +204,7 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
 
     // SAFETY: checking/current-process switch on timer interrupt in current
     // process context.
-    if which_dev == DevIntr::Timer && !(unsafe { myproc() }).is_null() {
+    if which_dev == DevIntr::Timer && unsafe { try_myproc() }.is_some() {
         // SAFETY: timer-driven yield runs in current process context.
         unsafe { yield_now() };
     }

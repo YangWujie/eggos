@@ -16,13 +16,24 @@ const BSIZE: usize = BSIZE_U32 as usize;
 const HEAD: usize = NBUF;
 
 /// On-disk values that can be read from and written to a cached block.
-pub(crate) trait BlockValue: Copy {}
+///
+/// # Safety
+///
+/// Implementors must be fixed-size on-disk integer/record types with no
+/// padding or invalid bit patterns, so any byte pattern read from disk is a
+/// valid `T` and writing `T` initializes all bytes.
+pub(crate) unsafe trait BlockValue: Copy {}
 
-impl BlockValue for u32 {}
-impl BlockValue for Dinode {}
-impl BlockValue for Dirent {}
-impl BlockValue for Superblock {}
-impl BlockValue for Logheader {}
+// SAFETY: fixed-size integer/on-disk structures with no padding.
+unsafe impl BlockValue for u32 {}
+// SAFETY: fixed-size on-disk inode record with no padding.
+unsafe impl BlockValue for Dinode {}
+// SAFETY: fixed-size on-disk directory entry with no padding.
+unsafe impl BlockValue for Dirent {}
+// SAFETY: fixed-size on-disk superblock with no padding.
+unsafe impl BlockValue for Superblock {}
+// SAFETY: fixed-size on-disk log header with no padding.
+unsafe impl BlockValue for Logheader {}
 
 /// 8-byte aligned sector buffer so on-disk structs are always properly aligned
 /// regardless of `Buf` field layout.

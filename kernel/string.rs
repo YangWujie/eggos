@@ -94,16 +94,28 @@ pub fn copy_cstr(dst: &mut [u8], src: &[u8]) -> usize {
 }
 
 /// Borrow a value's object representation as bytes.
-pub fn bytes_of<T>(value: &T) -> &[u8] {
-    // SAFETY: the slice covers exactly the live value referenced by `value`.
+///
+/// # Safety
+///
+/// `T` must be plain-old-data with no uninitialized padding bytes, and all of
+/// its byte patterns must be initialized.
+pub(crate) unsafe fn bytes_of<T>(value: &T) -> &[u8] {
+    // SAFETY: caller guarantees the value has no uninitialized padding and is
+    // fully initialized; the slice covers exactly the live value.
     unsafe {
         core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>())
     }
 }
 
 /// Mutably borrow a value's object representation as bytes.
-pub fn bytes_mut_of<T>(value: &mut T) -> &mut [u8] {
-    // SAFETY: `value` is exclusively borrowed and the slice covers exactly it.
+///
+/// # Safety
+///
+/// `T` must be plain-old-data with no invalid bit patterns; callers must not
+/// write bytes that do not form a valid `T`.
+pub(crate) unsafe fn bytes_mut_of<T>(value: &mut T) -> &mut [u8] {
+    // SAFETY: `value` is exclusively borrowed, the slice covers exactly it, and
+    // the caller guarantees writes will keep `T` valid.
     unsafe {
         core::slice::from_raw_parts_mut((value as *mut T).cast::<u8>(), core::mem::size_of::<T>())
     }

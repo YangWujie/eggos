@@ -455,10 +455,12 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
         return Err(Errno::Fault);
     };
 
-    let fds = [fd0, fd1];
+    let mut fds = [0u8; 8];
+    fds[..4].copy_from_slice(&fd0.to_ne_bytes());
+    fds[4..].copy_from_slice(&fd1.to_ne_bytes());
     if current
         .pagetable()
-        .copyout_value(current.sz(), fdarray, &fds)
+        .copyout(current.sz(), fdarray, &fds)
         .is_err()
     {
         drop(current.fd_take(fd0));

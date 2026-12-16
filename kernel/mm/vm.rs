@@ -2,11 +2,13 @@
 //!
 //! # Safety invariants
 //!
-//! `PageTable` handles refer to page-aligned physical root pages owned by the
-//! process or kernel. Page-table walks and raw physical copies are only valid
-//! while the owning process has exclusive access to its page table (or while
-//! the kernel page table is fixed after boot); all user-supplied addresses go
-//! through `UserAddr` validation before raw physical copies.
+//! `PageTable` is a move-only handle referring to a page-aligned physical root
+//! page owned by the process or kernel. Page-table walks and raw physical
+//! copies are only valid while the owning process has exclusive access to its
+//! page table (or while the kernel page table is fixed after boot); all
+//! user-supplied addresses go through `UserAddr` validation before raw
+//! physical copies. Freeing consumes the handle, so a stale handle cannot be
+//! used after teardown.
 
 use core::ffi::c_int;
 use core::ptr::{self, NonNull};
@@ -54,8 +56,7 @@ impl UserAddr {
     }
 }
 
-/// A typed handle to an Sv39 page-table root page.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A move-only handle to an Sv39 page-table root page.
 pub(crate) struct PageTable {
     root: NonNull<Pte>,
 }
@@ -250,14 +251,14 @@ impl PageTable {
         newsz
     }
 
-    pub(crate) unsafe fn uvmfree(&self, sz: u64) {
+    pub(crate) unsafe fn uvmfree(self, sz: u64) {
         if sz > 0 {
             unsafe { self.uvmunmap(0, pg_round_up(sz) / PGSIZE, true) };
         }
         unsafe { freewalk(self.root()) };
     }
 
-    pub(crate) unsafe fn uvmcopy(&self, new: PageTable, sz: u64) -> KResult<()> {
+    pub(crate) unsafe fn uvmcopy(&self, new: &PageTable, sz: u64) -> KResult<()> {
         let mut i = 0u64;
 
         while i < sz {
@@ -301,13 +302,9 @@ impl PageTable {
         unsafe { *pte &= !PTE_U };
     }
 
+    /// Copy one value's object representation to user memory.
     pub(crate) fn copyout(&self, psz: u64, dst: UserAddr, src: &[u8]) -> KResult<()> {
         self.copyout_raw(psz, dst.0, src.as_ptr(), src.len() as u64)
-    }
-
-    /// Copy one value's object representation to user memory.
-    pub(crate) fn copyout_value<T>(&self, psz: u64, dst: UserAddr, value: &T) -> KResult<()> {
-        self.copyout(psz, dst, crate::string::bytes_of(value))
     }
 
     fn copyout_raw(
@@ -511,7 +508,7 @@ unsafe fn kvmmake() -> PageTable {
             (PTE_R | PTE_X) as c_int,
         );
 
-        proc_mapstacks(kpgtbl);
+        proc_mapstacks(&kpgtbl);
     }
 
     kpgtbl
@@ -526,7 +523,8 @@ pub(crate) unsafe fn kvminit() {
 pub(crate) unsafe fn kvminithart() {
     unsafe { sfence_vma() };
 
-    let pagetable = (*KERNEL_PAGETABLE.lock()).expect("kernel pagetable");
+    let guard = KERNEL_PAGETABLE.lock();
+    let pagetable = guard.as_ref().expect("kernel pagetable");
     unsafe { w_satp(pagetable.make_satp()) };
 
     unsafe { sfence_vma() };

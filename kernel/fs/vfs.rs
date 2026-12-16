@@ -4,7 +4,6 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use core::ptr;
 
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
@@ -598,7 +597,8 @@ impl<'a> LockedInode<'a> {
     pub(crate) fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
         let mut de = Dirent::default();
         let n = core::mem::size_of::<Dirent>();
-        if self.read_kernel(bytes_mut_of(&mut de), off)? != n as u32 {
+        // SAFETY: `Dirent` is a fixed-size POD on-disk struct with no padding.
+        if self.read_kernel(unsafe { bytes_mut_of(&mut de) }, off)? != n as u32 {
             return Err(Errno::Fault);
         }
         Ok(de)
@@ -606,7 +606,8 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn write_dirent(&mut self, de: &Dirent, off: u32) -> KResult<()> {
         let n = core::mem::size_of::<Dirent>();
-        if self.write_kernel(bytes_of(de), off)? != n as u32 {
+        // SAFETY: `Dirent` is fully initialized POD with no padding bytes.
+        if self.write_kernel(unsafe { bytes_of(de) }, off)? != n as u32 {
             return Err(Errno::Fault);
         }
         Ok(())
@@ -702,11 +703,9 @@ impl core::ops::DerefMut for LockedInodeRef {
 impl LockedInodeRef {
     /// Unlock the inode and return its owned reference without releasing it.
     pub(crate) fn into_inode_ref(self) -> InodeRef {
-        let this = core::mem::ManuallyDrop::new(self);
-        iunlock(this.ip.id);
-        // SAFETY: `ManuallyDrop` forgets the guard/lock wrapper; `ip` is a
-        // valid owned InodeRef being moved out after explicitly unlocking.
-        unsafe { ptr::read(&this.ip) }
+        let Self { lock, ip } = self;
+        drop(lock);
+        ip
     }
 }
 

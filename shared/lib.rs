@@ -28,6 +28,21 @@ mod tests {
         assert_eq!(BSIZE as usize % DINODE_SIZE, 0);
         assert_eq!(BSIZE as usize % DIRENT_SIZE, 0);
         assert_eq!(IPB, 16);
+
+        let st = Stat {
+            dev: 0x1122_3344,
+            ino: 0x5566_7788,
+            kind: 2,
+            nlink: 3,
+            size: 0x0102_0304_0506_0708,
+        };
+        let bytes = st.to_bytes();
+        assert_eq!(&bytes[0..4], &st.dev.to_ne_bytes());
+        assert_eq!(&bytes[4..8], &st.ino.to_ne_bytes());
+        assert_eq!(&bytes[8..10], &st.kind.to_ne_bytes());
+        assert_eq!(&bytes[10..12], &st.nlink.to_ne_bytes());
+        assert_eq!(&bytes[12..16], &[0u8; 4]);
+        assert_eq!(&bytes[16..24], &st.size.to_ne_bytes());
     }
 
     #[test]
