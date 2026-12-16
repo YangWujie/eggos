@@ -16,7 +16,7 @@ use crate::fs::bio::{DmaBlock, DmaWait};
 use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::mm::kalloc::PhysPage;
 use crate::param::VIRTIO0;
-use crate::proc::process::wakeup;
+use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 

@@ -12,7 +12,9 @@ use crate::fs::bio::binit;
 use crate::kprintln;
 use crate::mm::kalloc::kinit;
 use crate::mm::vm::{kvminit, kvminithart};
-use crate::proc::process::{cpuid, procinit, scheduler, userinit};
+use crate::proc::cpu::cpuid;
+use crate::proc::process::{procinit, userinit};
+use crate::proc::sched::scheduler;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 

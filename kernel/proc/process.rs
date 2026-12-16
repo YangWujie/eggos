@@ -1,4 +1,4 @@
-//! Processes, scheduling, and sleep/wakeup.
+//! Processes, process table, lifecycle, and diagnostics.
 //!
 //! # Safety invariants
 //!
@@ -8,27 +8,22 @@
 //! Raw context/assembly calls (`swtch`, trap return) only run with the current
 //! process lock owned across the context switch and interrupts disabled.
 
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
-use crate::arch::riscv::{
-    intr_get, intr_off, intr_on, r_tp, rc_sstatus, PGSIZE, PTE_R, PTE_W, SSTATUS_SIE,
-};
-use crate::arch::trap::prepare_return;
+use crate::arch::riscv::{PGSIZE, PTE_R, PTE_W};
 use crate::error::{Errno, KResult};
 use crate::fs::file::FileRef;
 use crate::fs::log::Txn;
-use crate::fs::vfs::{fsinit, namei_root, InodeRef};
-use crate::fs_layout::ROOTDEV;
+use crate::fs::vfs::{namei_root, InodeRef};
 use crate::kprintln;
 use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::{PageTable, UserAddr, UserSpace};
-use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
-use crate::proc::exec::{load, ExecArgs};
+use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
+use crate::proc::cpu::{mycpu, pop_off, push_off};
+use crate::proc::sched::{forkret, sched, wakeup, ProcGuard};
 use crate::string::{copy_cstr, cstr_as_str};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
@@ -78,7 +73,7 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             ra: 0,
             sp: 0,
@@ -177,16 +172,16 @@ impl TrapframePage {
 #[allow(dead_code)]
 pub struct Proc {
     lock: SpinLock,
-    state: ProcState,
-    chan: Option<WaitChannel>,
-    killed: bool,
-    xstate: c_int,
-    pid: c_int,
-    parent: Option<NonNull<Proc>>,
+    pub(super) state: ProcState,
+    pub(super) chan: Option<WaitChannel>,
+    pub(super) killed: bool,
+    pub(super) xstate: c_int,
+    pub(super) pid: c_int,
+    pub(super) parent: Option<NonNull<Proc>>,
     kstack: u64,
     space: Option<UserSpace>,
     trapframe: Option<TrapframePage>,
-    context: Context,
+    pub(super) context: Context,
     ofile: [Option<FileRef>; NOFILE],
     cwd: Option<InodeRef>,
     name: [u8; 16],
@@ -214,7 +209,7 @@ impl Proc {
 
     /// Borrow the embedded spin lock for a process slot.
     #[inline]
-    fn lock_at(p: NonNull<Proc>) -> &'static SpinLock {
+    pub(super) fn lock_at(p: NonNull<Proc>) -> &'static SpinLock {
         // SAFETY: process slots live in the static `PROCS` table for the
         // lifetime of the kernel.
         unsafe { &*ptr::addr_of!((*p.as_ptr()).lock) }
@@ -232,7 +227,7 @@ pub(crate) struct CurrentProc {
 
 impl CurrentProc {
     #[inline]
-    fn slot(&self) -> NonNull<Proc> {
+    pub(super) fn slot(&self) -> NonNull<Proc> {
         self.p
     }
 
@@ -426,76 +421,6 @@ impl CurrentProc {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Cpu {
-    proc: Option<NonNull<Proc>>,
-    context: Context,
-    noff: c_int,
-    intena: bool,
-}
-
-impl Cpu {
-    const fn new() -> Self {
-        Self {
-            proc: None,
-            context: Context::new(),
-            noff: 0,
-            intena: false,
-        }
-    }
-
-    #[inline]
-    fn proc(&self) -> Option<NonNull<Proc>> {
-        self.proc
-    }
-
-    #[inline]
-    fn set_proc(&mut self, proc: Option<NonNull<Proc>>) {
-        self.proc = proc;
-    }
-
-    #[inline]
-    fn noff(&self) -> c_int {
-        self.noff
-    }
-
-    #[inline]
-    fn intena(&self) -> bool {
-        self.intena
-    }
-
-    #[inline]
-    fn set_intena(&mut self, intena: bool) {
-        self.intena = intena;
-    }
-
-    /// Disable interrupts, tracking nested calls on this hart.
-    #[inline]
-    fn push_off(&mut self) {
-        let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
-        if self.noff == 0 {
-            self.intena = old;
-        }
-        self.noff += 1;
-    }
-
-    /// Re-enable interrupts when the outermost nested disable is undone.
-    #[inline]
-    fn pop_off(&mut self) {
-        if unsafe { intr_get() } {
-            panic!("pop_off - interruptible");
-        }
-        if self.noff < 1 {
-            panic!("pop_off");
-        }
-
-        self.noff -= 1;
-        if self.noff == 0 && self.intena {
-            unsafe { intr_on() };
-        }
-    }
-}
-
 const _: () = assert!(core::mem::size_of::<Context>() == 112);
 const _: () = assert!(core::mem::size_of::<Trapframe>() == TRAPFRAME_SIZE);
 const _: () = assert!(core::mem::offset_of!(Trapframe, sp) == 48);
@@ -503,7 +428,7 @@ const _: () = assert!(core::mem::offset_of!(Trapframe, a0) == 112);
 const _: () = assert!(core::mem::offset_of!(Trapframe, a1) == 120);
 const _: () = assert!(core::mem::offset_of!(Trapframe, a7) == 168);
 
-struct ProcTable([UnsafeCell<Proc>; NPROC]);
+pub(super) struct ProcTable([UnsafeCell<Proc>; NPROC]);
 
 // SAFETY: each process's lock serializes cross-hart access to its scheduling
 // fields (state, chan, killed, xstate, parent). Process-owned fields are only
@@ -511,150 +436,18 @@ struct ProcTable([UnsafeCell<Proc>; NPROC]);
 unsafe impl Sync for ProcTable {}
 
 impl ProcTable {
-    fn iter(&self) -> impl Iterator<Item = NonNull<Proc>> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = NonNull<Proc>> + '_ {
         self.0
             .iter()
             .map(|slot| NonNull::new(slot.get()).expect("proc slot"))
     }
 }
 
-static PROCS: ProcTable = ProcTable([const { UnsafeCell::new(Proc::new()) }; NPROC]);
-
-struct CpuTable([UnsafeCell<Cpu>; NCPU]);
-
-// SAFETY: each Cpu slot is accessed only by the hart whose hartid selects it.
-unsafe impl Sync for CpuTable {}
-
-impl CpuTable {
-    fn get(&self, id: usize) -> NonNull<Cpu> {
-        if id >= NCPU {
-            panic!("cpuid out of range");
-        }
-        NonNull::new(self.0[id].get()).expect("cpu slot")
-    }
-}
-
-static CPUS: CpuTable = CpuTable([const { UnsafeCell::new(Cpu::new()) }; NCPU]);
+pub(super) static PROCS: ProcTable = ProcTable([const { UnsafeCell::new(Proc::new()) }; NPROC]);
 
 static INITPROC: AtomicPtr<Proc> = AtomicPtr::new(ptr::null_mut());
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static WAIT_LOCK: SpinLock = SpinLock::new(b"wait_lock\0");
-static FIRST_FORKRET: AtomicBool = AtomicBool::new(true);
-
-extern "C" {
-    fn swtch(old: *mut Context, new: *const Context);
-
-    static trampoline: u8;
-    static userret: u8;
-}
-
-/// A locked process-table slot.
-///
-/// The lock can be explicitly disarmed across a context switch; the receiving
-/// context then reconstructs the guard with `assume_locked`.
-struct ProcGuard {
-    p: NonNull<Proc>,
-    _not_send: PhantomData<*mut ()>,
-}
-
-impl ProcGuard {
-    fn lock(p: NonNull<Proc>) -> Self {
-        unsafe { Proc::lock_at(p).acquire_raw() };
-        Self {
-            p,
-            _not_send: PhantomData,
-        }
-    }
-
-    unsafe fn assume_locked(p: NonNull<Proc>) -> Self {
-        if !unsafe { Proc::lock_at(p).is_holding() } {
-            panic!("ProcGuard::assume_locked: lock not held");
-        }
-        Self {
-            p,
-            _not_send: PhantomData,
-        }
-    }
-
-    /// Give up the guard without unlocking for the handoff across `swtch`.
-    fn disarm(self) {
-        if !unsafe { Proc::lock_at(self.p).is_holding() } {
-            panic!("ProcGuard::disarm: lock not held");
-        }
-        core::mem::forget(self);
-    }
-
-    #[inline]
-    fn ptr(&self) -> *mut Proc {
-        self.p.as_ptr()
-    }
-
-    #[inline]
-    fn state(&self) -> ProcState {
-        unsafe { (*self.p.as_ptr()).state }
-    }
-
-    #[inline]
-    fn set_state(&mut self, state: ProcState) {
-        unsafe { (*self.p.as_ptr()).state = state };
-    }
-
-    #[inline]
-    fn chan(&self) -> Option<WaitChannel> {
-        unsafe { (*self.p.as_ptr()).chan }
-    }
-
-    #[inline]
-    fn set_chan(&mut self, chan: Option<WaitChannel>) {
-        unsafe { (*self.p.as_ptr()).chan = chan };
-    }
-
-    #[inline]
-    fn killed(&self) -> bool {
-        unsafe { (*self.p.as_ptr()).killed }
-    }
-
-    #[inline]
-    fn set_killed(&mut self, killed: bool) {
-        unsafe { (*self.p.as_ptr()).killed = killed };
-    }
-
-    #[inline]
-    fn xstate(&self) -> c_int {
-        unsafe { (*self.p.as_ptr()).xstate }
-    }
-
-    #[inline]
-    fn set_xstate(&mut self, xstate: c_int) {
-        unsafe { (*self.p.as_ptr()).xstate = xstate };
-    }
-
-    #[inline]
-    fn pid(&self) -> c_int {
-        unsafe { (*self.p.as_ptr()).pid }
-    }
-
-    #[inline]
-    fn set_pid(&mut self, pid: c_int) {
-        unsafe { (*self.p.as_ptr()).pid = pid };
-    }
-
-    #[inline]
-    fn parent(&self) -> Option<NonNull<Proc>> {
-        unsafe { (*self.p.as_ptr()).parent }
-    }
-
-    #[inline]
-    fn set_parent(&mut self, parent: Option<NonNull<Proc>>) {
-        unsafe { (*self.p.as_ptr()).parent = parent };
-    }
-}
-
-impl Drop for ProcGuard {
-    fn drop(&mut self) {
-        unsafe { Proc::lock_at(self.p).release_raw() };
-    }
-}
 
 pub(crate) unsafe fn proc_mapstacks(kpgtbl: &PageTable) {
     let mut i = 0usize;
@@ -676,25 +469,6 @@ pub(crate) unsafe fn procinit() {
             (*p).kstack = kstack(i);
         }
     }
-}
-
-pub(crate) unsafe fn cpuid() -> c_int {
-    unsafe { r_tp() as c_int }
-}
-
-unsafe fn mycpu() -> NonNull<Cpu> {
-    let id = unsafe { cpuid() } as usize;
-    CPUS.get(id)
-}
-
-pub(crate) unsafe fn push_off() {
-    let cpu = unsafe { &mut *mycpu().as_ptr() };
-    cpu.push_off();
-}
-
-pub(crate) unsafe fn pop_off() {
-    let cpu = unsafe { &mut *mycpu().as_ptr() };
-    cpu.pop_off();
 }
 
 /// Return the process currently running on this hart, if any.
@@ -948,150 +722,6 @@ pub(crate) fn wait(current: &mut CurrentProc, addr: UserAddr) -> KResult<c_int> 
         }
 
         wait_guard = wait_guard.sleep(p_wait_chan);
-    }
-}
-
-pub(crate) unsafe fn scheduler() -> ! {
-    let c = unsafe { mycpu().as_ptr() };
-    unsafe { (*c).set_proc(None) };
-
-    loop {
-        unsafe {
-            intr_on();
-            intr_off();
-        }
-
-        let mut found = false;
-
-        for p in PROCS.iter() {
-            let p_ptr = p.as_ptr();
-            let mut guard = ProcGuard::lock(p);
-            if guard.state() != ProcState::Runnable {
-                continue;
-            }
-
-            guard.set_state(ProcState::Running);
-            unsafe { (*c).set_proc(Some(p)) };
-            guard.disarm();
-            unsafe {
-                swtch(
-                    ptr::addr_of_mut!((*c).context),
-                    ptr::addr_of!((*p_ptr).context),
-                );
-            }
-            let guard = unsafe { ProcGuard::assume_locked(p) };
-            unsafe {
-                (*c).set_intena(false);
-                (*c).set_proc(None);
-            }
-            drop(guard);
-            found = true;
-        }
-
-        if !found {
-            unsafe { asm!("wfi", options(nomem, nostack)) };
-        }
-    }
-}
-
-unsafe fn sched(guard: ProcGuard) -> ProcGuard {
-    let p = guard.ptr();
-    let p_slot = guard.p;
-    let c = unsafe { mycpu().as_ptr() };
-
-    if !unsafe { Proc::lock_at(p_slot).is_holding() } {
-        panic!("sched p->lock");
-    }
-    if unsafe { (*c).noff() } != 1 {
-        panic!("sched locks");
-    }
-    if guard.state() == ProcState::Running {
-        panic!("sched RUNNING");
-    }
-    if unsafe { intr_get() } {
-        panic!("sched interruptible");
-    }
-
-    let intena = unsafe { (*c).intena() };
-    guard.disarm();
-    unsafe {
-        swtch(ptr::addr_of_mut!((*p).context), ptr::addr_of!((*c).context));
-        let guard = ProcGuard::assume_locked(p_slot);
-        // A process can resume on a different hart after a context switch.
-        (*mycpu().as_ptr()).set_intena(intena);
-        guard
-    }
-}
-
-pub(crate) fn yield_now(current: &mut CurrentProc) {
-    let mut guard = ProcGuard::lock(current.slot());
-    guard.set_state(ProcState::Runnable);
-    let guard = unsafe { sched(guard) };
-    drop(guard);
-}
-
-pub(crate) unsafe fn forkret() {
-    // SAFETY: forkret runs as the newly scheduled current process.
-    let mut current = unsafe { myproc() };
-
-    // The scheduler transferred ownership of p->lock across swtch.
-    {
-        let guard = unsafe { ProcGuard::assume_locked(current.slot()) };
-        drop(guard);
-    }
-
-    if FIRST_FORKRET.swap(false, Ordering::Relaxed) {
-        unsafe { fsinit(ROOTDEV as c_int) };
-
-        let mut init_arg = PhysPage::alloc().expect("init argv page");
-        let init_cstr = b"/init\0";
-        init_arg.bytes_mut()[..init_cstr.len()].copy_from_slice(init_cstr);
-        let mut argv = ExecArgs::new();
-        argv.push(init_arg).expect("init argv");
-        let argc = load(&mut current, b"/init", &argv).unwrap_or(-1);
-        current.trapframe_mut().a0 = argc as u64;
-        if argc == -1 {
-            panic!("exec");
-        }
-    }
-
-    prepare_return(&mut current);
-
-    let satp = current.make_satp();
-    let trampoline_addr = ptr::addr_of!(trampoline) as u64;
-    let userret_addr = ptr::addr_of!(userret) as u64;
-    let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);
-    type UserRet = unsafe extern "C" fn(u64) -> !;
-    let f: UserRet = unsafe { core::mem::transmute(trampoline_userret as usize) };
-    unsafe { f(satp) };
-}
-
-pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
-    let current = unsafe { myproc() };
-    let mut guard = ProcGuard::lock(current.slot());
-    guard.set_chan(Some(chan));
-}
-
-pub(crate) unsafe fn sleep() {
-    let current = unsafe { myproc() };
-    let mut guard = ProcGuard::lock(current.slot());
-    if guard.chan().is_none() {
-        return;
-    }
-    guard.set_state(ProcState::Sleeping);
-    let guard = unsafe { sched(guard) };
-    drop(guard);
-}
-
-pub(crate) fn wakeup(chan: WaitChannel) {
-    for p in PROCS.iter() {
-        let mut guard = ProcGuard::lock(p);
-        if guard.chan() == Some(chan) {
-            guard.set_chan(None);
-            if guard.state() == ProcState::Sleeping {
-                guard.set_state(ProcState::Runnable);
-            }
-        }
     }
 }
 

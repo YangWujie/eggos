@@ -8,7 +8,9 @@ use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
-use crate::proc::process::{pop_off, push_off, wakeup, CurrentProc};
+use crate::proc::cpu::{pop_off, push_off};
+use crate::proc::process::CurrentProc;
+use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 

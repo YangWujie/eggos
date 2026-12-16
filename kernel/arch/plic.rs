@@ -9,7 +9,7 @@ use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;
 use crate::param::{PLIC, UART0_IRQ, VIRTIO0_IRQ};
-use crate::proc::process::cpuid;
+use crate::proc::cpu::cpuid;
 
 const REGS: Mmio = Mmio::new(PLIC);
 const UART0_IRQ_USIZE: usize = UART0_IRQ as usize;

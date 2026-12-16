@@ -6,7 +6,8 @@ use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use crate::proc::process::{cpuid, pop_off, push_off, sleep, sleep_prepare};
+use crate::proc::cpu::{cpuid, pop_off, push_off};
+use crate::proc::sched::{sleep, sleep_prepare};
 use crate::sync::wait::WaitChannel;
 
 /// A spin lock, optionally protecting a value.

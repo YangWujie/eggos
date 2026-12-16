@@ -12,7 +12,8 @@ use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{register_dev, Devsw};
 use crate::mm::vm::UserAddr;
-use crate::proc::process::{procdump, wakeup, CurrentProc};
+use crate::proc::process::{procdump, CurrentProc};
+use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 

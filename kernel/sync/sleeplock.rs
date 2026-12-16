@@ -6,7 +6,8 @@ use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 
-use crate::proc::process::{myproc, wakeup};
+use crate::proc::process::myproc;
+use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 

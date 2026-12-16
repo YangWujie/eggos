@@ -8,7 +8,8 @@ use crate::error::KResult;
 use crate::fs::bio::{bread, BufGuard};
 use crate::fs_layout::{Logheader, Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
-use crate::proc::process::{wakeup, CurrentProc};
+use crate::proc::process::CurrentProc;
+use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 

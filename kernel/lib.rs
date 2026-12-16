@@ -47,8 +47,10 @@ pub mod mm {
 pub mod param;
 
 pub mod proc {
+    pub mod cpu;
     pub mod exec;
     pub mod process;
+    pub mod sched;
 }
 
 pub mod string;
