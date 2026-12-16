@@ -15,13 +15,40 @@ struct Run {
     next: *mut Run,
 }
 
-struct Freelist(*mut Run);
+/// A page currently linked into the physical-page free list.
+#[derive(Clone, Copy)]
+struct FreePage(NonNull<Run>);
+
+impl FreePage {
+    #[inline]
+    fn from_page(ptr: *mut u8) -> Option<Self> {
+        NonNull::new(ptr.cast::<Run>()).map(Self)
+    }
+
+    #[inline]
+    fn as_page(self) -> *mut u8 {
+        self.0.as_ptr().cast::<u8>()
+    }
+
+    #[inline]
+    fn next(self) -> Option<Self> {
+        unsafe { NonNull::new((*self.0.as_ptr()).next).map(Self) }
+    }
+
+    #[inline]
+    fn set_next(self, next: Option<Self>) {
+        let next = next.map_or(ptr::null_mut(), |page| page.0.as_ptr());
+        unsafe { (*self.0.as_ptr()).next = next };
+    }
+}
+
+struct Freelist(Option<FreePage>);
 
 // SAFETY: `Freelist` is only accessed while holding `KMEM`; physical page
 // addresses are valid across all harts.
 unsafe impl Send for Freelist {}
 
-static KMEM: SpinLock<Freelist> = SpinLock::new_with(b"kmem\0", Freelist(ptr::null_mut()));
+static KMEM: SpinLock<Freelist> = SpinLock::new_with(b"kmem\0", Freelist(None));
 
 extern "C" {
     // First address after the kernel, defined by kernel.ld.
@@ -47,12 +74,10 @@ unsafe fn free_page(ptr: *mut u8) {
     // Fill with junk to catch dangling references.
     unsafe { core::slice::from_raw_parts_mut(ptr, PGSIZE) }.fill(1);
 
-    let r = ptr.cast::<Run>();
+    let page = FreePage::from_page(ptr).expect("free page");
     let mut freelist = KMEM.lock();
-    unsafe {
-        (*r).next = freelist.0;
-    }
-    freelist.0 = r;
+    page.set_next(freelist.0);
+    freelist.0 = Some(page);
 }
 
 unsafe fn freerange(start: usize, limit: usize) {
@@ -82,19 +107,17 @@ pub(crate) struct PhysPage {
 impl PhysPage {
     /// Allocate one 4096-byte physical page.
     pub(crate) fn alloc() -> Option<Self> {
-        let r = {
+        let page = {
             let mut freelist = KMEM.lock();
-            let r = freelist.0;
-            if !r.is_null() {
-                freelist.0 = unsafe { (*r).next };
-            }
-            r
+            let page = freelist.0?;
+            freelist.0 = page.next();
+            page
         };
 
-        let ptr = NonNull::new(r.cast::<u8>())?;
-        let mut page = Self { ptr };
-        page.fill(5);
-        Some(page)
+        let ptr = NonNull::new(page.as_page())?;
+        let mut phys = Self { ptr };
+        phys.fill(5);
+        Some(phys)
     }
 
     #[inline]

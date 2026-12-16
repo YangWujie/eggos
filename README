@@ -46,3 +46,29 @@ You will need a RISC-V "newlib" tool chain from
 https://github.com/riscv/riscv-gnu-toolchain, and qemu compiled for
 riscv64-softmmu.  Once they are installed, and in your shell
 search path, you can run "make qemu".
+
+TESTING
+
+Host-side unit tests and static checks:
+
+    make clippy
+    make test-host
+
+QEMU tests (QEMU >= 7.2, Python 3, and the RISC-V toolchain required):
+
+    make test-qemu
+
+Run both host and QEMU suites with "make test".  The QEMU suites are
+"usertests" (the full xv6 user test run) and "crash" (log and orphaned-inode
+recovery tests); they can also be run individually with
+"python3 test-xv6.py usertests" and "python3 test-xv6.py crash".
+
+RUST PORT NOTES
+
+This tree is a Rust port of xv6's kernel and user programs.  The assembly
+entry/trap/trampoline files remain in their original form, while kernel and
+user ownership boundaries are represented by typed handles such as
+`PhysPage`, `PageTable`, `TrapframePage`, `InodeRef`, `FileRef`, `WaitChannel`,
+and the VirtIO ring/DMA types.  Raw pointers are confined to low-level
+boundaries: assembly and trap entry, MMIO/DMA access, physical-address page
+table conversion, the user/kernel ABI wrappers, and the allocator internals.
