@@ -13,10 +13,11 @@ use crate::sync::wait::WaitChannel;
 struct SleepState {
     locked: bool,
     pid: c_int,
+    waiters: u32,
 }
 
 /// A sleeping lock protecting a value.
-pub struct Sleeplock<T = ()> {
+pub struct Sleeplock<T> {
     state: SpinLock<SleepState>,
     // Retained for diagnostics; not read on the lock hot path.
     #[allow(dead_code)]
@@ -37,6 +38,7 @@ impl<T> Sleeplock<T> {
                 SleepState {
                     locked: false,
                     pid: 0,
+                    waiters: 0,
                 },
             ),
             name,
@@ -93,7 +95,9 @@ impl<T> Sleeplock<T> {
     fn acquire(&self) {
         let mut st = self.state.lock();
         while st.locked {
+            st.waiters += 1;
             st = st.sleep(self.chan());
+            st.waiters -= 1;
         }
         st.locked = true;
         // SAFETY: called in the current process context while acquiring a
@@ -105,12 +109,14 @@ impl<T> Sleeplock<T> {
         let mut st = self.state.lock();
         st.locked = false;
         st.pid = 0;
-        wakeup(self.chan());
+        if st.waiters > 0 {
+            wakeup(self.chan());
+        }
     }
 }
 
 /// Releases its `Sleeplock` when dropped and dereferences to the protected data.
-pub struct SleepGuard<'a, T = ()> {
+pub struct SleepGuard<'a, T> {
     lock: &'a Sleeplock<T>,
     _not_send: PhantomData<*mut ()>,
 }

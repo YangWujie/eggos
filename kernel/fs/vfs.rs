@@ -30,6 +30,8 @@ struct InodeMeta {
 
 struct InodeData {
     valid: bool,
+    dev: u32,
+    inum: u32,
     kind: i16,
     major: i16,
     minor: i16,
@@ -49,6 +51,8 @@ impl Inode {
                 b"inode\0",
                 InodeData {
                     valid: false,
+                    dev: 0,
+                    inum: 0,
                     kind: 0,
                     major: 0,
                     minor: 0,
@@ -211,7 +215,11 @@ fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     for (index, entry) in meta.iter_mut().enumerate() {
         if entry.refs > 0 && entry.dev == dev && entry.inum == inum {
             entry.refs += 1;
-            return Some(InodeRef { id: InodeId(index) });
+            return Some(InodeRef {
+                id: InodeId(index),
+                dev,
+                inum,
+            });
         }
         if empty.is_none() && entry.refs == 0 {
             empty = Some(index);
@@ -225,7 +233,11 @@ fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     // Final-release `iput` invalidates the cache, so the reused slot starts
     // with `valid == false` and is reloaded under the sleeplock on first use.
     meta[index] = InodeMeta { dev, inum, refs: 1 };
-    Some(InodeRef { id: InodeId(index) })
+    Some(InodeRef {
+        id: InodeId(index),
+        dev,
+        inum,
+    })
 }
 
 pub(crate) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
@@ -255,17 +267,7 @@ pub(crate) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     None
 }
 
-fn identity(id: InodeId) -> (u32, u32) {
-    let meta = ITABLE.lock.lock();
-    let entry = &meta[id.0];
-    if entry.refs < 1 {
-        panic!("inode identity: no refs");
-    }
-    (entry.dev, entry.inum)
-}
-
-fn update_inode(id: InodeId, cache: &InodeData) {
-    let (dev, inum) = identity(id);
+fn update_inode(cache: &InodeData) {
     let dinode = Dinode {
         kind: cache.kind,
         major: cache.major,
@@ -275,8 +277,8 @@ fn update_inode(id: InodeId, cache: &InodeData) {
         addrs: cache.addrs,
     };
 
-    let mut bp = bread(dev, iblock(inum));
-    bp.write_at(dinode_offset(inum), dinode);
+    let mut bp = bread(cache.dev, iblock(cache.inum));
+    bp.write_at(dinode_offset(cache.inum), dinode);
     log_write(&mut bp);
 }
 
@@ -290,17 +292,18 @@ fn idup(id: InodeId) -> InodeId {
     id
 }
 
-fn lock_inode(id: InodeId) -> SleepGuard<'static, InodeData> {
-    let (dev, inum) = identity(id);
+fn lock_inode(id: InodeId, dev: u32, inum: u32) -> SleepGuard<'static, InodeData> {
     let mut guard = id.slot().cache.lock();
 
-    if !guard.valid {
+    if !guard.valid || guard.dev != dev || guard.inum != inum {
         let bp = bread(dev, iblock(inum));
         let dinode = bp.read_at::<Dinode>(dinode_offset(inum));
         if !dinode.is_valid_live() {
             panic!("ilock: invalid inode {}", inum);
         }
 
+        guard.dev = dev;
+        guard.inum = inum;
         guard.kind = dinode.kind;
         guard.major = dinode.major;
         guard.minor = dinode.minor;
@@ -320,19 +323,24 @@ fn lock_inode(id: InodeId) -> SleepGuard<'static, InodeData> {
 #[must_use = "dropping an InodeRef releases its reference via iput"]
 pub(crate) struct InodeRef {
     id: InodeId,
+    dev: u32,
+    inum: u32,
 }
 
 impl InodeRef {
     /// Increment this inode's reference count.
     pub(crate) fn dup(&self) -> Self {
-        Self { id: idup(self.id) }
+        Self {
+            id: idup(self.id),
+            dev: self.dev,
+            inum: self.inum,
+        }
     }
 
     /// Lock this inode for the lifetime of the returned guard.
     pub(crate) fn lock(&self) -> LockedInode<'_> {
         LockedInode {
-            id: self.id,
-            lock: lock_inode(self.id),
+            lock: lock_inode(self.id, self.dev, self.inum),
             _borrow: core::marker::PhantomData,
         }
     }
@@ -340,11 +348,10 @@ impl InodeRef {
     /// Lock this inode while transferring ownership of the reference to the
     /// returned guard.
     pub(crate) fn lock_owned(self) -> LockedInodeRef {
-        let id = self.id;
+        let guard = lock_inode(self.id, self.dev, self.inum);
         LockedInodeRef {
             lock: LockedInode {
-                id,
-                lock: lock_inode(id),
+                lock: guard,
                 _borrow: core::marker::PhantomData,
             },
             ip: self,
@@ -361,7 +368,6 @@ impl Drop for InodeRef {
 /// A locked inode guard; calls `iunlock` on drop.
 #[must_use = "the inode is unlocked when the guard is dropped"]
 pub(crate) struct LockedInode<'a> {
-    id: InodeId,
     lock: SleepGuard<'static, InodeData>,
     _borrow: core::marker::PhantomData<&'a Inode>,
 }
@@ -369,12 +375,12 @@ pub(crate) struct LockedInode<'a> {
 impl<'a> LockedInode<'a> {
     #[inline]
     pub(crate) fn dev(&self) -> u32 {
-        identity(self.id).0
+        self.lock.dev
     }
 
     #[inline]
     pub(crate) fn inum(&self) -> u32 {
-        identity(self.id).1
+        self.lock.inum
     }
 
     #[inline]
@@ -409,11 +415,11 @@ impl<'a> LockedInode<'a> {
     }
 
     pub(crate) fn update(&self) {
-        update_inode(self.id, &self.lock);
+        update_inode(&self.lock);
     }
 
     pub(crate) fn truncate(&mut self) {
-        itrunc_locked(self.id, &mut self.lock);
+        itrunc_locked(&mut self.lock);
     }
 
     pub(crate) fn stat(&self, st: &mut Stat) {
@@ -442,7 +448,7 @@ impl<'a> LockedInode<'a> {
 
         let mut tot = 0u32;
         while tot < n {
-            let Some(addr) = bmap_locked(self.id, &mut self.lock, off / BSIZE) else {
+            let Some(addr) = bmap_locked(&mut self.lock, off / BSIZE) else {
                 break;
             };
             let bp = bread(self.dev(), addr);
@@ -479,7 +485,7 @@ impl<'a> LockedInode<'a> {
 
         let mut tot = 0u32;
         while tot < n {
-            let Some(addr) = bmap_locked(self.id, &mut self.lock, off / BSIZE) else {
+            let Some(addr) = bmap_locked(&mut self.lock, off / BSIZE) else {
                 break;
             };
             let mut bp = bread(self.dev(), addr);
@@ -675,33 +681,41 @@ fn ifree(dev: u32, inum: u32) {
 }
 
 fn iput(id: InodeId) {
-    let (dev, inum, last, mut cache) = {
-        let mut meta = ITABLE.lock.lock();
-        let entry = &mut meta[id.0];
-        if entry.refs > 1 {
-            entry.refs -= 1;
-            return;
-        }
-        if entry.refs != 1 {
-            panic!("iput");
-        }
-        let (dev, inum) = (entry.dev, entry.inum);
-        // Non-sleeping acquisition: inspect the cache under a real guard
-        // without ever sleeping while holding the ITABLE spinlock. When this
-        // is the last reference, no other guard can hold the sleeplock.
-        let cache = id
-            .slot()
-            .cache
-            .try_lock()
-            .expect("iput: inode locked on last reference");
-        let last = cache.valid && cache.nlink == 0;
-        (dev, inum, last, cache)
-        // `meta` drops here; `cache` (a 'static guard) lives on.
-    };
-
-    if last {
-        itrunc_locked(id, &mut cache);
+    let mut meta = ITABLE.lock.lock();
+    let entry = &mut meta[id.0];
+    if entry.refs > 1 {
+        entry.refs -= 1;
+        return;
     }
+    if entry.refs != 1 {
+        panic!("iput");
+    }
+    let (dev, inum) = (entry.dev, entry.inum);
+
+    // Non-sleeping acquisition: inspect the cache under a real guard without
+    // ever sleeping while holding the ITABLE spinlock. When this is the last
+    // reference, no other InodeRef can hold or wait on the inode sleeplock,
+    // so dropping it below cannot call wakeup() while ITABLE.lock is held.
+    let mut cache = id
+        .slot()
+        .cache
+        .try_lock()
+        .expect("iput: inode locked on last reference");
+    let last = cache.valid && cache.dev == dev && cache.inum == inum && cache.nlink == 0;
+
+    if !last {
+        // Keep this transition atomic under ITABLE.lock so a concurrent iget
+        // cannot attach while refs is still 1 and reload/leave valid == true
+        // for this slot before it is released back to the table.
+        cache.valid = false;
+        drop(cache);
+        entry.refs = 0;
+        return;
+    }
+
+    drop(meta);
+
+    itrunc_locked(&mut cache);
     cache.valid = false;
     drop(cache);
 
@@ -715,7 +729,7 @@ fn iput(id: InodeId) {
         entry.refs == 0
     };
 
-    if last && became_empty {
+    if became_empty {
         ifree(dev, inum);
     }
 }
@@ -748,8 +762,8 @@ pub(crate) fn ireclaim(dev: c_int) {
     }
 }
 
-fn bmap_locked(id: InodeId, cache: &mut InodeData, bn: u32) -> Option<u32> {
-    let (dev, _) = identity(id);
+fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
+    let dev = cache.dev;
 
     if bn < NDIRECT as u32 {
         let idx = bn as usize;
@@ -792,8 +806,8 @@ fn bmap_locked(id: InodeId, cache: &mut InodeData, bn: u32) -> Option<u32> {
     panic!("bmap: out of range");
 }
 
-fn itrunc_locked(id: InodeId, cache: &mut InodeData) {
-    let (dev, _) = identity(id);
+fn itrunc_locked(cache: &mut InodeData) {
+    let dev = cache.dev;
 
     for i in 0..NDIRECT {
         let addr = cache.addrs[i];
@@ -821,7 +835,7 @@ fn itrunc_locked(id: InodeId, cache: &mut InodeData) {
     }
 
     cache.size = 0;
-    update_inode(id, cache);
+    update_inode(cache);
 }
 
 #[inline]
