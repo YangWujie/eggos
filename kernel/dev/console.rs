@@ -71,9 +71,7 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
     let mut buf = [0u8; 32];
     let mut i = 0i32;
     // SAFETY: console writes run in current process syscall context.
-    let current = unsafe { myproc() };
-    let sz = current.sz();
-    let pagetable = current.pagetable();
+    let mut current = unsafe { myproc() };
 
     while i < n {
         let mut nn = buf.len() as c_int;
@@ -81,8 +79,8 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
             nn = n - i;
         }
 
-        if pagetable
-            .copyin(sz, src.wrapping_add(i as u64), &mut buf[..nn as usize])
+        if current
+            .copyin(src.wrapping_add(i as u64), &mut buf[..nn as usize])
             .is_err()
         {
             break;
@@ -103,9 +101,7 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
     let mut remaining = n;
     let mut cons = CONS.lock();
     // SAFETY: console reads run in current process syscall context.
-    let current = unsafe { myproc() };
-    let sz = current.sz();
-    let pagetable = current.pagetable();
+    let mut current = unsafe { myproc() };
 
     while remaining > 0 {
         while cons.r == cons.w {
@@ -127,7 +123,7 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
             break;
         }
 
-        if pagetable.copyout(sz, dst, &[ch]).is_err() {
+        if current.copyout(dst, &[ch]).is_err() {
             break;
         }
 

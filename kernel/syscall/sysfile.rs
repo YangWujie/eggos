@@ -407,9 +407,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     unsafe { arg_str(0, &mut path)? };
 
     // SAFETY: syscall runs in current process context.
-    let p = unsafe { myproc() };
-    let sz = p.sz();
-    let pt = p.pagetable();
+    let mut p = unsafe { myproc() };
     let mut i = 0usize;
     loop {
         if i >= MAXARG {
@@ -426,7 +424,7 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         let Some(mut page) = PhysPage::alloc() else {
             return Err(Errno::NoMem);
         };
-        pt.copyinstr(sz, uarg, page.bytes_mut())?;
+        p.copyinstr(uarg, page.bytes_mut())?;
         argv.push(page)?;
         i += 1;
     }
@@ -458,11 +456,7 @@ pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
     let mut fds = [0u8; 8];
     fds[..4].copy_from_slice(&fd0.to_ne_bytes());
     fds[4..].copy_from_slice(&fd1.to_ne_bytes());
-    if current
-        .pagetable()
-        .copyout(current.sz(), fdarray, &fds)
-        .is_err()
-    {
+    if current.copyout(fdarray, &fds).is_err() {
         drop(current.fd_take(fd0));
         drop(current.fd_take(fd1));
         return Err(Errno::Fault);

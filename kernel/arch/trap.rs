@@ -98,11 +98,9 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
         // with the current process's kernel stack active.
         which_dev = unsafe { devintr() };
         if which_dev == DevIntr::None {
-            if (scause == 15 || scause == 13)
-                // SAFETY: page-fault handling mutates the current process's
-                // page table while handling its user trap.
-                && unsafe { p.pagetable().vmfault(p.sz(), r_stval(), scause == 13) }.is_some()
-            {
+            // SAFETY: CSR read of the fault address on the current hart.
+            let stval = unsafe { r_stval() };
+            if (scause == 15 || scause == 13) && p.vmfault(stval, scause == 13).is_some() {
                 // Lazily allocated page.
             } else {
                 kprintln!(
@@ -135,7 +133,7 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     // SAFETY: prepares the current hart's trapframe/CSRs for user return.
     unsafe { prepare_return() };
 
-    p.pagetable().make_satp()
+    p.make_satp()
 }
 
 pub(crate) unsafe fn prepare_return() {

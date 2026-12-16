@@ -10,9 +10,9 @@ use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei, LockedInode};
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::{PageTable, UserAddr};
+use crate::mm::vm::{UserAddr, UserSpace};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
-use crate::proc::process::{myproc, proc_freepagetable, proc_pagetable};
+use crate::proc::process::myproc;
 use crate::string::{bytes_mut_of, c_str_len};
 
 /// Owned, NUL-terminated argument strings collected for `exec`.
@@ -61,7 +61,7 @@ pub(crate) unsafe fn flags2perm(flags: c_int) -> c_int {
 }
 
 unsafe fn loadseg(
-    pagetable: &PageTable,
+    space: &UserSpace,
     va: u64,
     ip: &mut LockedInode<'_>,
     offset: u32,
@@ -70,9 +70,9 @@ unsafe fn loadseg(
     let mut i = 0u32;
     while i < sz {
         let va = va.checked_add(i as u64).ok_or(Errno::Fault)?;
-        // SAFETY: `pagetable` is the new process page table created for this
-        // exec and `va` is within a validated loadable segment mapping.
-        let pa = unsafe { pagetable.walkaddr(va) }.ok_or(Errno::Fault)?;
+        // SAFETY: `space` is the new page table created for this exec and `va`
+        // is within a validated loadable segment mapping.
+        let pa = space.walkaddr(va).ok_or(Errno::Fault)?;
         let n = core::cmp::min(sz - i, PGSIZE as u32);
         let off = offset.checked_add(i).ok_or(Errno::Fault)?;
         // SAFETY: `uvmalloc` mapped this fresh page writable for the segment;
@@ -92,11 +92,10 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
     let path = &path[..c_str_len(path)];
     // SAFETY: exec runs in the current process context.
     let mut p = unsafe { myproc() };
-    let mut pagetable: Option<PageTable> = None;
-    let mut sz = 0u64;
 
     let result = 'body: {
         let mut elf = Elfhdr::default();
+        let mut new_space: Option<UserSpace>;
 
         {
             let _txn = Txn::begin();
@@ -115,14 +114,14 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                 break 'body -1;
             }
 
-            // SAFETY: creates a fresh page table for the current process's
-            // existing trapframe page before installing it on success.
-            let pt = match unsafe { proc_pagetable(p.trapframe_page()) } {
-                Some(pt) => pt,
-                None => break 'body -1,
+            // SAFETY: creates a fresh user address space containing the
+            // current process's existing trapframe page; it is only installed
+            // on success and drops automatically on every failure path.
+            let Some(created) = (unsafe { UserSpace::new(p.trapframe_page()) }) else {
+                break 'body -1;
             };
-            pagetable = Some(pt);
-            let pt = pagetable.as_ref().expect("new page table");
+            new_space = Some(created);
+            let space = new_space.as_mut().expect("new user space");
 
             let Ok(mut off) = u32::try_from(elf.phoff) else {
                 break 'body -1;
@@ -142,18 +141,18 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
                         break 'body -1;
                     };
 
-                    let sz1 =
-                        // SAFETY: `pt` is the privately owned new page table;
-                        // segment bounds were validated by `validate_load_segment`.
-                        match unsafe { pt.uvmalloc(sz, seg.end, flags2perm(ph.flags as c_int)) } {
-                            Ok(sz) => sz,
-                            Err(_) => break 'body -1,
-                        };
-                    sz = sz1;
+                    let perm =
+                        // SAFETY: converts validated ELF segment permission bits.
+                        unsafe { flags2perm(ph.flags as c_int) };
+                    // `space` is the privately owned new address space;
+                    // segment bounds were validated by `validate_load_segment`.
+                    if space.uvmalloc(seg.end, perm).is_err() {
+                        break 'body -1;
+                    }
 
                     // SAFETY: `loadseg` fills pages in the same private new
-                    // page table for this validated segment.
-                    if unsafe { loadseg(pt, seg.vaddr, &mut ilock, seg.file_off, seg.file_size) }
+                    // address space for this validated segment.
+                    if unsafe { loadseg(space, seg.vaddr, &mut ilock, seg.file_off, seg.file_size) }
                         .is_err()
                     {
                         break 'body -1;
@@ -168,31 +167,23 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             }
         }
 
-        let oldsz = p.sz();
-        let Some(pt) = pagetable.as_ref() else {
+        let Some(mut new_space) = new_space.take() else {
             break 'body -1;
         };
-
-        let Some(rounded_sz) = pg_round_up_checked(sz) else {
+        let Some(rounded_sz) = pg_round_up_checked(new_space.sz()) else {
             break 'body -1;
         };
-        sz = rounded_sz;
-        let Some(stack_end) = sz.checked_add((USERSTACK + 1) * PGSIZE) else {
+        new_space.set_sz(rounded_sz);
+        let Some(stack_end) = rounded_sz.checked_add((USERSTACK + 1) * PGSIZE) else {
             break 'body -1;
         };
         if stack_end > TRAPFRAME {
             break 'body -1;
         }
-        // SAFETY: mapping the user stack into the privately owned new page
-        // table; `stack_end` was bounds-checked against `TRAPFRAME`.
-        let sz1 = match unsafe { pt.uvmalloc(sz, stack_end, PTE_W as c_int) } {
-            Ok(sz) => sz,
-            Err(_) => break 'body -1,
+        let Ok(sz) = new_space.uvmalloc(stack_end, PTE_W as c_int) else {
+            break 'body -1;
         };
-        sz = sz1;
-        // SAFETY: clears the user bit on the guard page just below the mapped
-        // stack page range in `pt`.
-        unsafe { pt.uvmclear(sz - (USERSTACK + 1) * PGSIZE) };
+        new_space.uvmclear(sz - (USERSTACK + 1) * PGSIZE);
 
         let mut sp = sz;
         let stackbase = sp - USERSTACK * PGSIZE;
@@ -218,7 +209,7 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             let Some(bytes) = arg.get(..(len as usize + 1)) else {
                 break 'body -1;
             };
-            if pt.copyout(sz, UserAddr::new(sp), bytes).is_err() {
+            if new_space.copyout(UserAddr::new(sp), bytes).is_err() {
                 break 'body -1;
             }
 
@@ -237,47 +228,28 @@ pub(crate) unsafe fn load(path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
             break 'body -1;
         }
         let ustack_end = (argc + 1) * 8;
-        if pt
-            .copyout(sz, UserAddr::new(sp), &ustack[..ustack_end])
+        if new_space
+            .copyout(UserAddr::new(sp), &ustack[..ustack_end])
             .is_err()
         {
             break 'body -1;
         }
-
-        p.trapframe_mut().a1 = sp;
 
         let last = match path.iter().rposition(|&b| b == b'/') {
             Some(index) => &path[index + 1..],
             None => path,
         };
         p.set_name(last);
-
-        let Some(pt) = pagetable.take() else {
-            break 'body -1;
-        };
-        let oldpagetable = p.replace_pagetable(pt);
-        p.set_sz(sz);
         {
             let trapframe = p.trapframe_mut();
+            trapframe.a1 = sp;
             trapframe.epc = elf.entry;
             trapframe.sp = sp;
         }
-        if let Some(old) = oldpagetable {
-            // SAFETY: the old page table is no longer installed in the current
-            // process after `replace_pagetable`; free it with its old size.
-            unsafe { proc_freepagetable(old, oldsz) };
-        }
+        p.install_space(new_space);
 
         argc as c_int
     };
-
-    if result < 0 {
-        if let Some(pagetable) = pagetable {
-            // SAFETY: the new page table was never installed on the failure
-            // path; free its mapped pages and page-table pages.
-            unsafe { proc_freepagetable(pagetable, sz) };
-        }
-    }
 
     if result < 0 {
         Err(Errno::Fault)

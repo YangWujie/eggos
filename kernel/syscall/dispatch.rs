@@ -56,12 +56,12 @@ static SYSCALLS: [Option<SyscallFn>; 23] = {
 /// Fetch an 8-byte pointer value from user memory.
 pub(crate) unsafe fn fetchaddr(addr: UserAddr) -> KResult<UserAddr> {
     // SAFETY: syscall argument fetching runs in current process context.
-    let p = unsafe { myproc() };
+    let mut p = unsafe { myproc() };
     let sz = p.sz();
     addr.check_range(sz, 8)?;
 
     let mut bytes = [0u8; 8];
-    p.pagetable().copyin(sz, addr, &mut bytes)?;
+    p.copyin(addr, &mut bytes)?;
     Ok(UserAddr::new(u64::from_ne_bytes(bytes)))
 }
 
@@ -95,8 +95,8 @@ pub(crate) unsafe fn arg_str(n: usize, buf: &mut [u8]) -> KResult<()> {
     // SAFETY: syscall argument fetch from the current trapframe.
     let addr = unsafe { arg_addr(n) };
     // SAFETY: syscall string copy runs in current process context.
-    let p = unsafe { myproc() };
-    p.pagetable().copyinstr(p.sz(), addr, buf)
+    let mut p = unsafe { myproc() };
+    p.copyinstr(addr, buf)
 }
 
 pub(crate) unsafe fn syscall() {

@@ -146,7 +146,7 @@ unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {
 unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
     // SAFETY: pipewrite runs in current process context while the endpoint
     // keeps the pipe page alive.
-    let pr = unsafe { myproc() };
+    let mut pr = unsafe { myproc() };
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
@@ -165,11 +165,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             guard = guard.sleep(Pipe::write_chan(pi));
         } else {
             let mut buf = [0u8; 1];
-            if pr
-                .pagetable()
-                .copyin(pr.sz(), addr.wrapping_add(i as u64), &mut buf)
-                .is_err()
-            {
+            if pr.copyin(addr.wrapping_add(i as u64), &mut buf).is_err() {
                 if i == 0 {
                     return Err(Errno::Fault);
                 }
@@ -196,7 +192,7 @@ unsafe fn pipewrite(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
 unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
     // SAFETY: piperead runs in current process context while the endpoint
     // keeps the pipe page alive.
-    let pr = unsafe { myproc() };
+    let mut pr = unsafe { myproc() };
     // SAFETY: `pi` is valid for the endpoint lifetime; the lock serializes
     // buffer fields and open flags with the other pipe operations.
     let mut guard = unsafe { (*pi).lock.lock() };
@@ -228,11 +224,7 @@ unsafe fn piperead(pi: *mut Pipe, addr: UserAddr, n: c_int) -> KResult<c_int> {
             (*pi).data[index]
         };
 
-        if pr
-            .pagetable()
-            .copyout(pr.sz(), addr.wrapping_add(i as u64), &[ch])
-            .is_err()
-        {
+        if pr.copyout(addr.wrapping_add(i as u64), &[ch]).is_err() {
             if i == 0 {
                 return Err(Errno::Fault);
             }

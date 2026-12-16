@@ -16,7 +16,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::arch::riscv::{
-    intr_get, intr_off, intr_on, r_tp, rc_sstatus, PGSIZE, PTE_R, PTE_W, PTE_X, SSTATUS_SIE,
+    intr_get, intr_off, intr_on, r_tp, rc_sstatus, PGSIZE, PTE_R, PTE_W, SSTATUS_SIE,
 };
 use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
@@ -26,7 +26,7 @@ use crate::fs::vfs::{fsinit, namei, InodeRef};
 use crate::fs_layout::ROOTDEV;
 use crate::kprintln;
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::{PageTable, UserAddr};
+use crate::mm::vm::{PageTable, UserAddr, UserSpace};
 use crate::param::{kstack, NCPU, NOFILE, NPROC, TRAMPOLINE, TRAPFRAME};
 use crate::proc::exec::{load, ExecArgs};
 use crate::string::{copy_cstr, cstr_as_str};
@@ -153,7 +153,7 @@ impl TrapframePage {
     }
 
     #[inline]
-    fn page_addr(&self) -> u64 {
+    pub(crate) fn page_addr(&self) -> u64 {
         self.page.addr()
     }
 
@@ -184,8 +184,7 @@ pub struct Proc {
     pid: c_int,
     parent: Option<NonNull<Proc>>,
     kstack: u64,
-    sz: u64,
-    pagetable: Option<PageTable>,
+    space: Option<UserSpace>,
     trapframe: Option<TrapframePage>,
     context: Context,
     ofile: [Option<FileRef>; NOFILE],
@@ -204,8 +203,7 @@ impl Proc {
             pid: 0,
             parent: None,
             kstack: 0,
-            sz: 0,
-            pagetable: None,
+            space: None,
             trapframe: None,
             context: Context::new(),
             ofile: [const { None }; NOFILE],
@@ -249,23 +247,57 @@ impl CurrentProc {
     }
 
     #[inline]
+    fn space(&self) -> &UserSpace {
+        unsafe { (*self.ptr()).space.as_ref().expect("process user space") }
+    }
+
+    #[inline]
+    fn space_mut(&mut self) -> &mut UserSpace {
+        unsafe { (*self.ptr()).space.as_mut().expect("process user space") }
+    }
+
+    #[inline]
     pub(crate) fn sz(&self) -> u64 {
-        unsafe { (*self.ptr()).sz }
+        self.space().sz()
     }
 
     #[inline]
     pub(crate) fn set_sz(&mut self, sz: u64) {
-        unsafe { (*self.ptr()).sz = sz };
+        self.space_mut().set_sz(sz);
     }
 
     #[inline]
-    pub(crate) fn pagetable(&self) -> &PageTable {
-        unsafe { (*self.ptr()).pagetable.as_ref().expect("process pagetable") }
+    pub(crate) fn make_satp(&self) -> u64 {
+        self.space().make_satp()
     }
 
     #[inline]
-    pub(crate) fn replace_pagetable(&mut self, pagetable: PageTable) -> Option<PageTable> {
-        unsafe { (*self.ptr()).pagetable.replace(pagetable) }
+    pub(crate) fn copyout(&mut self, dst: UserAddr, src: &[u8]) -> KResult<()> {
+        self.space_mut().copyout(dst, src)
+    }
+
+    #[inline]
+    pub(crate) fn copyin(&mut self, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
+        self.space_mut().copyin(src, dst)
+    }
+
+    #[inline]
+    pub(crate) fn copyinstr(&mut self, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
+        self.space_mut().copyinstr(src, dst)
+    }
+
+    #[inline]
+    pub(crate) fn vmfault(&mut self, va: u64, read: bool) -> Option<u64> {
+        self.space_mut().vmfault(va, read)
+    }
+
+    /// Install a new user address space, dropping the previous one.
+    ///
+    /// The kernel executes on the kernel page table during `exec`, so the old
+    /// user mappings are not active when they are freed here.
+    pub(crate) fn install_space(&mut self, space: UserSpace) {
+        let old = unsafe { (*self.ptr()).space.replace(space) };
+        drop(old);
     }
 
     #[inline]
@@ -688,13 +720,13 @@ unsafe fn allocproc() -> Option<ProcGuard> {
             return None;
         };
 
-        let Some(pt) = (unsafe { proc_pagetable(&trapframe) }) else {
+        let Some(space) = (unsafe { UserSpace::new(&trapframe) }) else {
             unsafe { freeproc(&mut guard) };
             return None;
         };
         unsafe {
             (*p).trapframe = Some(trapframe);
-            (*p).pagetable = Some(pt);
+            (*p).space = Some(space);
             (*p).context = Context::new();
             (*p).context.ra = forkret as *const () as u64;
             (*p).context.sp = (*p).kstack + PGSIZE;
@@ -708,68 +740,17 @@ unsafe fn allocproc() -> Option<ProcGuard> {
 
 unsafe fn freeproc(guard: &mut ProcGuard) {
     let p = guard.ptr();
+    drop(unsafe { (*p).space.take() });
     drop(unsafe { (*p).trapframe.take() });
 
-    let sz = unsafe { (*p).sz };
-    if let Some(pagetable) = unsafe { (*p).pagetable.take() } {
-        unsafe { proc_freepagetable(pagetable, sz) };
-    }
-
-    unsafe {
-        (*p).sz = 0;
-        (*p).name[0] = 0;
-    }
+    // SAFETY: the process slot is locked and no references to its owned fields
+    // remain after the space and trapframe were taken above.
+    unsafe { (*p).name[0] = 0 };
     guard.set_pid(0);
     guard.set_chan(None);
     guard.set_killed(false);
     guard.set_xstate(0);
     guard.set_state(ProcState::Unused);
-}
-
-pub(crate) unsafe fn proc_pagetable(trapframe: &TrapframePage) -> Option<PageTable> {
-    let pagetable = unsafe { PageTable::create() }?;
-
-    let trampoline_addr = ptr::addr_of!(trampoline) as u64;
-    if unsafe {
-        pagetable.map(
-            TRAMPOLINE,
-            trampoline_addr,
-            PGSIZE,
-            (PTE_R | PTE_X) as c_int,
-        )
-    }
-    .is_err()
-    {
-        unsafe { pagetable.uvmfree(0) };
-        return None;
-    }
-
-    if unsafe {
-        pagetable.map(
-            TRAPFRAME,
-            trapframe.page_addr(),
-            PGSIZE,
-            (PTE_R | PTE_W) as c_int,
-        )
-    }
-    .is_err()
-    {
-        unsafe {
-            pagetable.uvmunmap(TRAMPOLINE, 1, false);
-            pagetable.uvmfree(0);
-        }
-        return None;
-    }
-
-    Some(pagetable)
-}
-
-pub(crate) unsafe fn proc_freepagetable(pagetable: PageTable, sz: u64) {
-    unsafe {
-        pagetable.uvmunmap(TRAMPOLINE, 1, false);
-        pagetable.uvmunmap(TRAPFRAME, 1, false);
-        pagetable.uvmfree(sz);
-    }
 }
 
 pub(crate) unsafe fn userinit() {
@@ -787,25 +768,23 @@ pub(crate) unsafe fn userinit() {
 
 pub(crate) unsafe fn growproc(n: c_int) -> KResult<()> {
     let mut current = unsafe { myproc() };
-    let mut sz = current.sz();
-    let pagetable = current.pagetable();
 
     if n > 0 {
-        let Some(newsz) = sz.checked_add(n as u64) else {
+        let Some(newsz) = current.sz().checked_add(n as u64) else {
             return Err(Errno::Inval);
         };
         if newsz > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        sz = unsafe { pagetable.uvmalloc(sz, newsz, PTE_W as c_int)? };
+        current.space_mut().uvmalloc(newsz, PTE_W as c_int)?;
     } else if n < 0 {
         let shrink = (n as i64).unsigned_abs();
+        let sz = current.sz();
         if shrink <= sz {
-            sz = unsafe { pagetable.uvmdealloc(sz, sz - shrink) };
+            current.space_mut().uvmdealloc(sz - shrink);
         }
     }
 
-    current.set_sz(sz);
     Ok(())
 }
 
@@ -817,13 +796,12 @@ pub(crate) unsafe fn fork() -> KResult<c_int> {
     };
     let np = np_guard.ptr();
 
-    let parent_pt = current.pagetable();
-    let child_pt = unsafe { (*np).pagetable.as_ref().expect("child pagetable") };
-    if unsafe { parent_pt.uvmcopy(child_pt, current.sz()) }.is_err() {
+    let parent_space = current.space();
+    let child_space = unsafe { (*np).space.as_mut().expect("child user space") };
+    if parent_space.uvmcopy(child_space).is_err() {
         unsafe { freeproc(&mut np_guard) };
         return Err(Errno::NoMem);
     }
-    unsafe { (*np).sz = current.sz() };
 
     {
         let parent_tf = current.trapframe_page();
@@ -915,11 +893,9 @@ pub(crate) unsafe fn exit(status: c_int) -> ! {
 }
 
 pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
-    let current = unsafe { myproc() };
+    let mut current = unsafe { myproc() };
     let p_slot = current.slot();
     let p_wait_chan = WaitChannel::from_non_null(p_slot);
-    let p_pt = current.pagetable();
-    let p_sz = current.sz();
     let mut wait_guard = WAIT_LOCK.lock();
 
     loop {
@@ -936,7 +912,7 @@ pub(crate) unsafe fn wait(addr: UserAddr) -> KResult<c_int> {
                 let pid = child.pid();
                 let xstate = child.xstate();
 
-                if !addr.is_null() && p_pt.copyout(p_sz, addr, &xstate.to_ne_bytes()).is_err() {
+                if !addr.is_null() && current.copyout(addr, &xstate.to_ne_bytes()).is_err() {
                     return Err(Errno::Fault);
                 }
 
@@ -1064,7 +1040,7 @@ pub(crate) unsafe fn forkret() {
 
     unsafe { prepare_return() };
 
-    let satp = unsafe { myproc() }.pagetable().make_satp();
+    let satp = unsafe { myproc() }.make_satp();
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     let userret_addr = ptr::addr_of!(userret) as u64;
     let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);

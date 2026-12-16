@@ -564,11 +564,9 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn read_user(&mut self, dst: UserAddr, off: u32, n: u32) -> KResult<u32> {
         // SAFETY: inode reads run in current process context for user copies.
-        let p = unsafe { myproc() };
-        let pt = p.pagetable();
-        let sz = p.sz();
+        let mut p = unsafe { myproc() };
         self.read_impl(off, n, |copied, src| {
-            pt.copyout(sz, dst.wrapping_add(copied as u64), src)
+            p.copyout(dst.wrapping_add(copied as u64), src)
         })
     }
 
@@ -586,11 +584,9 @@ impl<'a> LockedInode<'a> {
 
     pub(crate) fn write_user(&mut self, src: UserAddr, off: u32, n: u32) -> KResult<u32> {
         // SAFETY: inode writes run in current process context for user copies.
-        let p = unsafe { myproc() };
-        let pt = p.pagetable();
-        let sz = p.sz();
+        let mut p = unsafe { myproc() };
         self.write_impl(off, n, |copied, dst| {
-            pt.copyin(sz, src.wrapping_add(copied as u64), dst)
+            p.copyin(src.wrapping_add(copied as u64), dst)
         })
     }
 

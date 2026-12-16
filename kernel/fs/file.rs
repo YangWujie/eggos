@@ -166,7 +166,7 @@ impl FileRef {
 
     pub(crate) unsafe fn stat(&self, addr: UserAddr) -> KResult<()> {
         // SAFETY: file syscall runs in current process context.
-        let p = unsafe { myproc() };
+        let mut p = unsafe { myproc() };
         let f = self.f.as_ptr();
         let mut st = Stat::default();
 
@@ -180,7 +180,7 @@ impl FileRef {
             FileKind::None | FileKind::Pipe(_) => return Err(Errno::Inval),
         }
 
-        if p.pagetable().copyout(p.sz(), addr, &st.to_bytes()).is_err() {
+        if p.copyout(addr, &st.to_bytes()).is_err() {
             return Err(Errno::Fault);
         }
 
