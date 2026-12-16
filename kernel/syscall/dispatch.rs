@@ -1,7 +1,5 @@
 //! System-call argument fetching and dispatch.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::abi::{

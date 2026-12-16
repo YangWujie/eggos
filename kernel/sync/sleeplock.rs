@@ -1,7 +1,5 @@
 //! Sleeping locks.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::marker::PhantomData;

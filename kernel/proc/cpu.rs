@@ -57,6 +57,7 @@ impl Cpu {
     /// Disable interrupts, tracking nested calls on this hart.
     #[inline]
     fn push_off(&mut self) {
+        // SAFETY: reads the current hart's sstatus CSR while tracking nested interrupt masking.
         let old = (unsafe { rc_sstatus(SSTATUS_SIE) } & SSTATUS_SIE) != 0;
         if self.noff == 0 {
             self.intena = old;
@@ -67,6 +68,7 @@ impl Cpu {
     /// Re-enable interrupts when the outermost nested disable is undone.
     #[inline]
     fn pop_off(&mut self) {
+        // SAFETY: checks the current hart's interrupt-enable state before re-enabling interrupts.
         if unsafe { intr_get() } {
             panic!("pop_off - interruptible");
         }
@@ -76,6 +78,7 @@ impl Cpu {
 
         self.noff -= 1;
         if self.noff == 0 && self.intena {
+            // SAFETY: re-enables interrupts on the current hart after the outermost nested mask.
             unsafe { intr_on() };
         }
     }
@@ -98,20 +101,24 @@ impl CpuTable {
 static CPUS: CpuTable = CpuTable([const { UnsafeCell::new(Cpu::new()) }; NCPU]);
 
 pub(crate) unsafe fn cpuid() -> c_int {
+    // SAFETY: reads the current hart's tp register via the cpuid wrapper.
     unsafe { r_tp() as c_int }
 }
 
 pub(super) unsafe fn mycpu() -> NonNull<Cpu> {
+    // SAFETY: reads the current hart id from tp to select its CPU slot.
     let id = unsafe { cpuid() } as usize;
     CPUS.get(id)
 }
 
 pub(crate) unsafe fn push_off() {
+    // SAFETY: the selected Cpu slot belongs exclusively to the current hart while interrupts are disabled.
     let cpu = unsafe { &mut *mycpu().as_ptr() };
     cpu.push_off();
 }
 
 pub(crate) unsafe fn pop_off() {
+    // SAFETY: the selected Cpu slot belongs exclusively to the current hart while interrupts are disabled.
     let cpu = unsafe { &mut *mycpu().as_ptr() };
     cpu.pop_off();
 }

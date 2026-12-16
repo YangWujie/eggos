@@ -5,8 +5,6 @@
 //! use volatile/barrier accesses where required by the device, and reference
 //! physically contiguous kernel pages that remain allocated for device lifetime.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 

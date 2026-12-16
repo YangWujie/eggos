@@ -1,7 +1,5 @@
 //! Pipe implementation.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};

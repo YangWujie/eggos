@@ -1,7 +1,5 @@
 //! File system: blocks, inodes, directories, and path lookup.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 mod blocks;
 mod inode;
 mod path;

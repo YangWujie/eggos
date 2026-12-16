@@ -1,7 +1,5 @@
 //! Machine-mode entry setup, replacing the original `start.c`.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::arch::asm;
 use core::cell::UnsafeCell;
 

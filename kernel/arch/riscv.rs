@@ -77,6 +77,7 @@ pub(crate) fn make_satp(pagetable: NonNull<u64>) -> u64 {
 #[inline(always)]
 pub(crate) unsafe fn r_mhartid() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, mhartid", out(reg) x, options(nostack)) };
     x
 }
@@ -84,115 +85,135 @@ pub(crate) unsafe fn r_mhartid() -> u64 {
 #[inline(always)]
 pub(crate) unsafe fn r_mstatus() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, mstatus", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_mstatus(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw mstatus, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_mepc(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw mepc, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_satp() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, satp", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_satp(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw satp, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_medeleg(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw medeleg, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_mideleg(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw mideleg, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_sie() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, sie", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_sie(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw sie, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_pmpaddr0(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw pmpaddr0, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_pmpcfg0(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw pmpcfg0, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_menvcfg() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, 0x30a", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_menvcfg(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw 0x30a, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_mcounteren() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, mcounteren", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_mcounteren(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw mcounteren, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_time() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, time", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_stimecmp(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw 0x14d, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_sstatus() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, sstatus", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_sstatus(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw sstatus, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn rc_sstatus(mask: u64) -> u64 {
     let old: u64;
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrrc {}, sstatus, {}", out(reg) old, in(reg) mask, options(nostack)) };
     old
 }
@@ -200,18 +221,21 @@ pub(crate) unsafe fn rc_sstatus(mask: u64) -> u64 {
 #[inline(always)]
 pub(crate) unsafe fn r_sepc() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, sepc", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_sepc(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw sepc, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_scause() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, scause", out(reg) x, options(nostack)) };
     x
 }
@@ -219,48 +243,57 @@ pub(crate) unsafe fn r_scause() -> u64 {
 #[inline(always)]
 pub(crate) unsafe fn r_stval() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("csrr {}, stval", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_stvec(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrw stvec, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn r_tp() -> u64 {
     let x: u64;
+    // SAFETY: reads a RISC-V CSR/register on the current hart.
     unsafe { asm!("mv {}, tp", out(reg) x, options(nostack)) };
     x
 }
 
 #[inline(always)]
 pub(crate) unsafe fn w_tp(x: u64) {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("mv tp, {}", in(reg) x, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn sfence_vma() {
+    // SAFETY: flushes address-translation entries on the current hart after page-table updates.
     unsafe { asm!("sfence.vma zero, zero", options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn io_fence() {
+    // SAFETY: orders I/O reads/writes for the current hart.
     unsafe { asm!("fence iorw, iorw", options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn intr_on() {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn intr_off() {
+    // SAFETY: writes a RISC-V CSR on the current hart; caller guarantees the required privilege, mode, and valid value.
     unsafe { asm!("csrc sstatus, {}", in(reg) SSTATUS_SIE, options(nostack)) };
 }
 
 #[inline(always)]
 pub(crate) unsafe fn intr_get() -> bool {
+    // SAFETY: reads the current hart's sstatus CSR.
     (unsafe { r_sstatus() } & SSTATUS_SIE) != 0
 }

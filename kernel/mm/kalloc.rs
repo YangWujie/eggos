@@ -5,8 +5,6 @@
 //! traversed while holding `KMEM`; `PhysPage` handles exclusively own allocated
 //! pages until ownership is transferred with `into_ptr`/`into_addr`.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ptr::{self, NonNull};
 
 use crate::arch::riscv::PGSIZE as PGSIZE_U64;

@@ -1,7 +1,5 @@
 //! Kernel entry after `start()`: initialize devices and enter the scheduler.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::plic::{plicinit, plicinithart};

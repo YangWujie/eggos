@@ -9,8 +9,6 @@
 //! into these same implementations. The slice-level callers validate lengths
 //! and pointer validity before invoking those raw helpers.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::cmp::Ordering;
 use core::ffi::c_void;
 use core::ptr::{read_volatile, write_volatile};

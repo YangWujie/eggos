@@ -1,7 +1,5 @@
 //! Mutual exclusion spin locks.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};

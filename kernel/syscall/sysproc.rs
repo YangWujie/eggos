@@ -1,7 +1,5 @@
 //! Process-related system calls.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use crate::abi::SBRK_EAGER;
 use crate::arch::trap::{ticks_chan, TICKS};
 use crate::error::{Errno, KResult};

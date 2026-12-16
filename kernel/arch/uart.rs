@@ -1,7 +1,5 @@
 //! Low-level driver for the 16550a UART.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;

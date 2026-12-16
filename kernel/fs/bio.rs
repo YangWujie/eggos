@@ -1,7 +1,5 @@
 //! Buffer cache.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 

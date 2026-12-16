@@ -25,10 +25,12 @@ pub fn atoi_str(s: &str) -> i32 {
 pub unsafe fn args(argc: usize, argv: *const *const u8) -> Vec<String> {
     let mut v = Vec::with_capacity(argc);
     for i in 0..argc {
+        // SAFETY: args requires argv to contain at least argc valid pointers; reading argv[i] stays within that array.
         let p = unsafe { *argv.add(i) };
         if p.is_null() {
             break;
         }
+        // SAFETY: args requires each non-null argv pointer to reference a NUL-terminated byte string valid for the call.
         v.push(unsafe { sys::cstr_to_string(p) });
     }
     v

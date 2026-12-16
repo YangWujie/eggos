@@ -1,7 +1,5 @@
 //! Simple write-ahead logging for filesystem transactions.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::error::KResult;

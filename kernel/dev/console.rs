@@ -3,8 +3,6 @@
 //! Reads are line-oriented. Input editing supports backspace, kill-line,
 //! end-of-file, and the `^P` process dump.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::abi::CONSOLE;

@@ -1,7 +1,5 @@
 //! ELF executable loading and `exec`.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};

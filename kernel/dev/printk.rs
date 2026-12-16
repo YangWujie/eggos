@@ -1,7 +1,5 @@
 //! Formatted console output (`kprint!`, `kprintln!`) and kernel panic handler.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;

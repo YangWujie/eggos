@@ -1,7 +1,5 @@
 //! File descriptor table and file operations.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::cell::UnsafeCell;
 use core::ptr;
 

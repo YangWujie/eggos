@@ -56,6 +56,7 @@ impl ProcGuard {
     }
 
     pub(super) fn lock(p: NonNull<Proc>) -> Self {
+        // SAFETY: ProcGuard acquires the locking-protected ProcSched slot for this handoff guard.
         unsafe { Proc::lock_at(p).acquire_raw() };
         Self {
             p,
@@ -64,6 +65,7 @@ impl ProcGuard {
     }
 
     pub(super) unsafe fn assume_locked(p: NonNull<Proc>) -> Self {
+        // SAFETY: checks ownership on a lock assumed held across a context switch.
         if !unsafe { Proc::lock_at(p).is_holding() } {
             panic!("ProcGuard::assume_locked: lock not held");
         }
@@ -75,6 +77,7 @@ impl ProcGuard {
 
     /// Give up the guard without unlocking for the handoff across `swtch`.
     pub(super) fn disarm(self) {
+        // SAFETY: checks ownership of the process slot lock before disarming the guard.
         if !unsafe { Proc::lock_at(self.p).is_holding() } {
             panic!("ProcGuard::disarm: lock not held");
         }
@@ -90,11 +93,13 @@ impl ProcGuard {
     pub(super) fn state(&self) -> ProcState {
         // Atomic field; the scheduling lock still serializes compound state
         // transitions and protects the other fields in `ProcSched`.
+        // SAFETY: reads the atomic state field while this guard holds the scheduling lock.
         ProcState::from_u8(unsafe { (*self.p.as_ptr()).state.load(Ordering::Relaxed) })
     }
 
     #[inline]
     pub(super) fn set_state(&mut self, state: ProcState) {
+        // SAFETY: stores the atomic state field while this guard holds the scheduling lock.
         unsafe {
             (*self.p.as_ptr())
                 .state
@@ -134,11 +139,13 @@ impl ProcGuard {
 
     #[inline]
     pub(super) fn pid(&self) -> c_int {
+        // SAFETY: reads the atomic PID field of the locked process slot.
         unsafe { (*self.p.as_ptr()).pid.load(Ordering::Relaxed) }
     }
 
     #[inline]
     pub(super) fn set_pid(&mut self, pid: c_int) {
+        // SAFETY: stores the atomic PID field of the locked process slot.
         unsafe { (*self.p.as_ptr()).pid.store(pid, Ordering::Relaxed) };
     }
 
@@ -167,15 +174,19 @@ impl ProcGuard {
 
 impl Drop for ProcGuard {
     fn drop(&mut self) {
+        // SAFETY: releases the process slot lock acquired by ProcGuard.
         unsafe { Proc::lock_at(self.p).release_raw() };
     }
 }
 
 pub(crate) unsafe fn scheduler() -> ! {
+    // SAFETY: selects the current hart's CPU slot for scheduler bookkeeping.
     let c = unsafe { mycpu().as_ptr() };
+    // SAFETY: clears this hart's current process pointer while interrupts are disabled.
     unsafe { (*c).set_proc(None) };
 
     loop {
+        // SAFETY: enables and then disables interrupts on the current hart to observe pending timer interrupts.
         unsafe {
             intr_on();
             intr_off();
@@ -190,13 +201,17 @@ pub(crate) unsafe fn scheduler() -> ! {
             }
 
             guard.set_state(ProcState::Running);
+            // SAFETY: records the selected process as this hart's current process under its lock.
             unsafe { (*c).set_proc(Some(p)) };
             let proc_context = guard.context_ptr();
             guard.disarm();
+            // SAFETY: switches to the process context while its scheduling lock is handed off.
             unsafe {
                 swtch(ptr::addr_of_mut!((*c).context), proc_context);
             }
+            // SAFETY: reconstructs the process guard after the scheduler handoff; the lock was held across swtch.
             let guard = unsafe { ProcGuard::assume_locked(p) };
+            // SAFETY: updates this hart's interrupt-enable and current-process fields after resuming.
             unsafe {
                 (*c).set_intena(false);
                 (*c).set_proc(None);
@@ -206,6 +221,7 @@ pub(crate) unsafe fn scheduler() -> ! {
         }
 
         if !found {
+            // SAFETY: waits for an interrupt when no runnable process is available.
             unsafe { asm!("wfi", options(nomem, nostack)) };
         }
     }
@@ -213,24 +229,30 @@ pub(crate) unsafe fn scheduler() -> ! {
 
 pub(super) unsafe fn sched(guard: ProcGuard) -> ProcGuard {
     let p_slot = guard.p;
+    // SAFETY: selects the current hart's CPU slot for scheduler context switching.
     let c = unsafe { mycpu().as_ptr() };
 
+    // SAFETY: checks that the process scheduling lock is still held by this hart.
     if !unsafe { Proc::lock_at(p_slot).is_holding() } {
         panic!("sched p->lock");
     }
+    // SAFETY: checks the current hart's nested interrupt-disable count.
     if unsafe { (*c).noff() } != 1 {
         panic!("sched locks");
     }
     if guard.state() == ProcState::Running {
         panic!("sched RUNNING");
     }
+    // SAFETY: verifies interrupts are disabled before switching contexts.
     if unsafe { intr_get() } {
         panic!("sched interruptible");
     }
 
+    // SAFETY: reads this hart's saved interrupt-enable state.
     let intena = unsafe { (*c).intena() };
     let proc_context = guard.context_ptr();
     guard.disarm();
+    // SAFETY: switches to the scheduler context and restores this hart's state on resume.
     unsafe {
         swtch(proc_context, ptr::addr_of!((*c).context));
         let guard = ProcGuard::assume_locked(p_slot);
@@ -243,6 +265,7 @@ pub(super) unsafe fn sched(guard: ProcGuard) -> ProcGuard {
 pub(crate) fn yield_now(current: &mut CurrentProc) {
     let mut guard = ProcGuard::lock(current.slot());
     guard.set_state(ProcState::Runnable);
+    // SAFETY: schedules away from the current process with its scheduling lock held.
     let guard = unsafe { sched(guard) };
     drop(guard);
 }
@@ -253,11 +276,13 @@ pub(crate) unsafe fn forkret() {
 
     // The scheduler transferred ownership of p->lock across swtch.
     {
+        // SAFETY: reconstructs the process lock guard held across the context-switch handoff.
         let guard = unsafe { ProcGuard::assume_locked(current.slot()) };
         drop(guard);
     }
 
     if FIRST_FORKRET.swap(false, Ordering::Relaxed) {
+        // SAFETY: initializes the filesystem once in the first user process context.
         unsafe { fsinit(ROOTDEV as c_int) };
 
         let mut init_arg = PhysPage::alloc().expect("init argv page");
@@ -279,23 +304,28 @@ pub(crate) unsafe fn forkret() {
     let userret_addr = ptr::addr_of!(userret) as u64;
     let trampoline_userret = TRAMPOLINE + (userret_addr - trampoline_addr);
     type UserRet = unsafe extern "C" fn(u64) -> !;
+    // SAFETY: transmits the computed trampoline userret address into a callable function pointer.
     let f: UserRet = unsafe { core::mem::transmute(trampoline_userret as usize) };
+    // SAFETY: enters the user trampoline return path with the new address-space satp.
     unsafe { f(satp) };
 }
 
 pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
+    // SAFETY: sleep registration runs in current process context.
     let current = unsafe { myproc() };
     let mut guard = ProcGuard::lock(current.slot());
     guard.set_chan(Some(chan));
 }
 
 pub(crate) unsafe fn sleep() {
+    // SAFETY: sleep entry runs in current process context.
     let current = unsafe { myproc() };
     let mut guard = ProcGuard::lock(current.slot());
     if guard.chan().is_none() {
         return;
     }
     guard.set_state(ProcState::Sleeping);
+    // SAFETY: enters the scheduler with the current process scheduling lock held.
     let guard = unsafe { sched(guard) };
     drop(guard);
 }

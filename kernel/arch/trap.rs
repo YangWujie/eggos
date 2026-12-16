@@ -8,8 +8,6 @@
 //! page table active and its trapframe mapped at `TRAPFRAME`; interrupt state
 //! follows the xv6 trap protocol around each entry/return path.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};

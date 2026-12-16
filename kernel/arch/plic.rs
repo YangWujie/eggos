@@ -3,8 +3,6 @@
 //! These helpers are called during single-hart boot or from the owning hart's
 //! interrupt path with interrupts disabled; MMIO accesses use volatile `Mmio`.
 
-#![warn(clippy::undocumented_unsafe_blocks)]
-
 use core::ffi::c_int;
 
 use crate::arch::mmio::Mmio;
