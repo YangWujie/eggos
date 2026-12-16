@@ -155,7 +155,7 @@ impl AvailRing {
         let offset = core::mem::offset_of!(VirtqAvail, idx);
         let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
         // SAFETY: offset/layout assertions keep this within the owned ring page;
-        // the index is shared with the device and read vol at runtime.
+        // the index is shared with the device and read with a volatile load.
         unsafe { read_volatile(ptr.cast::<u16>()) }
     }
 

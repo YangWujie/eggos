@@ -9,6 +9,8 @@
 //! into these same implementations. The slice-level callers validate lengths
 //! and pointer validity before invoking those raw helpers.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cmp::Ordering;
 use core::ffi::c_void;
 use core::ptr::{read_volatile, write_volatile};
@@ -19,6 +21,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 /// Fill a byte slice with `value`.
 pub fn fill(dst: &mut [u8], value: u8) {
+    // SAFETY: `dst.as_mut_ptr()` is valid for `dst.len()` writable bytes.
     unsafe { fill_raw(dst.as_mut_ptr(), value, dst.len()) };
 }
 
@@ -27,6 +30,7 @@ pub fn fill(dst: &mut [u8], value: u8) {
 /// This compares all bytes, including embedded NUL bytes.
 pub fn compare(a: &[u8], b: &[u8]) -> Ordering {
     let n = a.len().min(b.len());
+    // SAFETY: both slices are valid for `n` readable bytes.
     let diff = unsafe { compare_raw(a.as_ptr(), b.as_ptr(), n) };
     if diff < 0 {
         Ordering::Less
@@ -51,6 +55,7 @@ pub fn compare_cstr(a: &[u8], b: &[u8], max: usize) -> Ordering {
 /// This does not stop at NUL bytes.
 pub fn copy(dst: &mut [u8], src: &[u8]) -> usize {
     let n = dst.len().min(src.len());
+    // SAFETY: `n <= src.len()` and `n <= dst.len()`, so both ranges are valid.
     unsafe { copy_raw(dst.as_mut_ptr(), src.as_ptr(), n) };
     n
 }
@@ -62,8 +67,11 @@ pub fn copy(dst: &mut [u8], src: &[u8]) -> usize {
 /// bytes copied, excluding padding.
 pub fn copy_fixed(dst: &mut [u8], src: &[u8]) -> usize {
     let n = dst.len().min(c_str_len(src));
+    // SAFETY: `n` is bounded by both source and destination slice lengths.
     unsafe { copy_raw(dst.as_mut_ptr(), src.as_ptr(), n) };
     if n < dst.len() {
+        // SAFETY: `dst.as_mut_ptr().add(n)` addresses the remaining
+        // `dst.len() - n` writable bytes of `dst`.
         unsafe { fill_raw(dst.as_mut_ptr().add(n), 0, dst.len() - n) };
     }
     n
@@ -79,6 +87,7 @@ pub fn copy_cstr(dst: &mut [u8], src: &[u8]) -> usize {
         return 0;
     }
     let n = c_str_len(src).min(dst.len() - 1);
+    // SAFETY: `n` is bounded by `src.len()` and `dst.len() - 1`.
     unsafe { copy_raw(dst.as_mut_ptr(), src.as_ptr(), n) };
     dst[n] = 0;
     n
@@ -120,6 +129,8 @@ pub fn cstr_as_str(buf: &[u8]) -> &str {
 unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
     let mut i = 0usize;
     while i < len {
+        // SAFETY: caller guarantees `dst` is writable for `len` bytes and
+        // `i < len`; volatile access prevents intrinsic recursion.
         unsafe { write_volatile(dst.add(i), value) };
         i += 1;
     }
@@ -133,7 +144,10 @@ unsafe fn fill_raw(dst: *mut u8, value: u8, len: usize) {
 unsafe fn compare_raw(a: *const u8, b: *const u8, len: usize) -> i32 {
     let mut i = 0usize;
     while i < len {
+        // SAFETY: caller guarantees both pointers are readable for `len`
+        // bytes and `i < len`; volatile loads prevent intrinsic recursion.
         let x = unsafe { read_volatile(a.add(i)) };
+        // SAFETY: same bounds as above for the second pointer.
         let y = unsafe { read_volatile(b.add(i)) };
         if x != y {
             return x as i32 - y as i32;
@@ -160,13 +174,19 @@ unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
         let mut i = len;
         while i > 0 {
             i -= 1;
+            // SAFETY: caller guarantees `src`/`dst` are valid for `len` bytes;
+            // backwards traversal preserves memmove semantics on overlap.
             let b = unsafe { read_volatile(src.add(i)) };
+            // SAFETY: same range validity for the destination write.
             unsafe { write_volatile(dst.add(i), b) };
         }
     } else {
         let mut i = 0usize;
         while i < len {
+            // SAFETY: caller guarantees `src`/`dst` are valid for `len` bytes;
+            // forward traversal is safe when ranges do not overlap this way.
             let b = unsafe { read_volatile(src.add(i)) };
+            // SAFETY: same range validity for the destination write.
             unsafe { write_volatile(dst.add(i), b) };
             i += 1;
         }
@@ -180,6 +200,7 @@ unsafe fn copy_raw(dst: *mut u8, src: *const u8, len: usize) {
 #[no_mangle]
 #[inline(never)]
 pub(crate) unsafe extern "C" fn memset(dst: *mut c_void, c: i32, n: usize) -> *mut c_void {
+    // SAFETY: compiler-intrinsic caller guarantees `dst` is valid for `n` bytes.
     unsafe { fill_raw(dst.cast::<u8>(), c as u8, n) };
     dst
 }
@@ -187,12 +208,14 @@ pub(crate) unsafe extern "C" fn memset(dst: *mut c_void, c: i32, n: usize) -> *m
 #[no_mangle]
 #[inline(never)]
 pub(crate) unsafe extern "C" fn memcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
+    // SAFETY: compiler-intrinsic caller guarantees both inputs cover `n` bytes.
     unsafe { compare_raw(v1.cast::<u8>(), v2.cast::<u8>(), n) }
 }
 
 #[no_mangle]
 #[inline(never)]
 pub(crate) unsafe extern "C" fn bcmp(v1: *const c_void, v2: *const c_void, n: usize) -> i32 {
+    // SAFETY: compiler-intrinsic caller guarantees both inputs cover `n` bytes.
     unsafe { compare_raw(v1.cast::<u8>(), v2.cast::<u8>(), n) }
 }
 
@@ -203,6 +226,8 @@ pub(crate) unsafe extern "C" fn memmove(
     src: *const c_void,
     n: usize,
 ) -> *mut c_void {
+    // SAFETY: compiler-intrinsic caller guarantees non-null buffers valid for
+    // `n` bytes; `copy_raw` handles overlap.
     unsafe { copy_raw(dst.cast::<u8>(), src.cast::<u8>(), n) };
     dst
 }
@@ -215,6 +240,8 @@ pub(crate) unsafe extern "C" fn memcpy(
     src: *const c_void,
     n: usize,
 ) -> *mut c_void {
+    // SAFETY: compiler-intrinsic caller guarantees non-null buffers valid for
+    // `n` bytes; `copy_raw` also handles accidental overlap safely.
     unsafe { copy_raw(dst.cast::<u8>(), src.cast::<u8>(), n) };
     dst
 }

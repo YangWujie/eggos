@@ -8,6 +8,8 @@
 //! page table active and its trapframe mapped at `TRAPFRAME`; interrupt state
 //! follows the xv6 trap protocol around each entry/return path.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ptr;
 
 use crate::arch::plic::{plic_claim, plic_complete};
@@ -66,15 +68,19 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     // SAFETY: switch this hart from the user trampoline vector to kernelvec.
     unsafe { w_stvec(kernelvec_addr()) };
 
+    // SAFETY: entering from a user trap with the current process active.
     let mut p = unsafe { myproc() };
+    // SAFETY: CSR reads/writes affect only the current hart's trap state.
     p.trapframe_mut().epc = unsafe { r_sepc() };
 
+    // SAFETY: trap cause CSR read on the current hart.
     let scause = unsafe { r_scause() };
     let mut which_dev = DevIntr::None;
 
     if scause == 8 {
         // System call.
         if p.killed() {
+            // SAFETY: exit runs in current process context and never returns.
             unsafe { exit(-1) };
         }
 
@@ -82,13 +88,19 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
 
         // An interrupt will change sepc, scause, and sstatus, so enable
         // interrupts only now that we are done with those registers.
+        // SAFETY: trap-frame registers were saved before enabling interrupts.
         unsafe { intr_on() };
 
+        // SAFETY: dispatch runs in user-trap context with interrupts enabled.
         unsafe { syscall() };
     } else {
+        // SAFETY: device/timer interrupt handling runs on the current hart
+        // with the current process's kernel stack active.
         which_dev = unsafe { devintr() };
         if which_dev == DevIntr::None {
             if (scause == 15 || scause == 13)
+                // SAFETY: page-fault handling mutates the current process's
+                // page table while handling its user trap.
                 && unsafe { p.pagetable().vmfault(p.sz(), r_stval(), scause == 13) }.is_some()
             {
                 // Lazily allocated page.
@@ -100,7 +112,9 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
                 );
                 kprintln!(
                     "            sepc=0x{:x} stval=0x{:x}",
+                    // SAFETY: CSR reads of fault PC/address for diagnostics.
                     unsafe { r_sepc() },
+                    // SAFETY: CSR read of fault virtual address for diagnostics.
                     unsafe { r_stval() }
                 );
                 p.set_killed();
@@ -109,19 +123,23 @@ pub(crate) unsafe extern "C" fn usertrap() -> u64 {
     }
 
     if p.killed() {
+        // SAFETY: exit runs in current process context and never returns.
         unsafe { exit(-1) };
     }
 
     if which_dev == DevIntr::Timer {
+        // SAFETY: timer-driven yield runs in current process context.
         unsafe { yield_now() };
     }
 
+    // SAFETY: prepares the current hart's trapframe/CSRs for user return.
     unsafe { prepare_return() };
 
     p.pagetable().make_satp()
 }
 
 pub(crate) unsafe fn prepare_return() {
+    // SAFETY: called in current process trap context with its trapframe active.
     let mut p = unsafe { myproc() };
     let kstack = p.kstack();
 
@@ -137,13 +155,15 @@ pub(crate) unsafe fn prepare_return() {
     let epc = {
         let trapframe = p.trapframe_mut();
         // SAFETY: CSR reads/writes affect only the current hart's state.
-        trapframe.kernel_satp = unsafe { r_satp() };
+        let (satp, hartid) = unsafe { (r_satp(), r_tp()) };
+        trapframe.kernel_satp = satp;
         trapframe.kernel_sp = kstack + PGSIZE;
         trapframe.kernel_trap = usertrap as *const () as u64;
-        trapframe.kernel_hartid = unsafe { r_tp() };
+        trapframe.kernel_hartid = hartid;
         trapframe.epc
     };
 
+    // SAFETY: CSR read of the current hart's status register.
     let mut x = unsafe { r_sstatus() };
     x &= !SSTATUS_SPP;
     x |= SSTATUS_SPIE;
@@ -156,32 +176,40 @@ pub(crate) unsafe fn prepare_return() {
 
 #[no_mangle]
 pub(crate) unsafe extern "C" fn kerneltrap() {
-    let sepc = unsafe { r_sepc() };
-    let sstatus = unsafe { r_sstatus() };
-    let scause = unsafe { r_scause() };
+    // SAFETY: entered from supervisor mode on the current hart with trap CSRs
+    // holding this trap's saved state; reads affect only the current hart.
+    let (sepc, sstatus, scause) = unsafe { (r_sepc(), r_sstatus(), r_scause()) };
 
     if sstatus & SSTATUS_SPP == 0 {
         panic!("kerneltrap: not from supervisor mode");
     }
+    // SAFETY: CSR read of current interrupt-enable state.
     if unsafe { intr_get() } {
         panic!("kerneltrap: interrupts enabled");
     }
 
+    // SAFETY: device/timer interrupt handling runs on the current hart.
     let which_dev = unsafe { devintr() };
     if which_dev == DevIntr::None {
         kprintln!(
             "scause=0x{:x} sepc=0x{:x} stval=0x{:x}",
             scause,
+            // SAFETY: CSR read of fault PC/address for kernel diagnostic output.
             unsafe { r_sepc() },
+            // SAFETY: CSR read of fault virtual address for diagnostics.
             unsafe { r_stval() }
         );
         panic!("kerneltrap");
     }
 
+    // SAFETY: checking/current-process switch on timer interrupt in current
+    // process context.
     if which_dev == DevIntr::Timer && !(unsafe { myproc() }).is_null() {
+        // SAFETY: timer-driven yield runs in current process context.
         unsafe { yield_now() };
     }
 
+    // SAFETY: restore the current hart's saved trap CSRs before returning.
     unsafe {
         w_sepc(sepc);
         w_sstatus(sstatus);
@@ -189,35 +217,43 @@ pub(crate) unsafe extern "C" fn kerneltrap() {
 }
 
 pub(crate) unsafe fn clockintr() {
+    // SAFETY: cpuid reads the current hart's tp register.
     if unsafe { cpuid() } == 0 {
         let mut t = TICKS.lock();
         *t = t.wrapping_add(1);
         wakeup(ticks_chan());
     }
 
+    // SAFETY: programs the current hart's supervisor timer compare CSR.
     unsafe { w_stimecmp(r_time() + 1_000_000) };
 }
 
 pub(crate) unsafe fn devintr() -> DevIntr {
+    // SAFETY: trap cause CSR read on the current hart.
     let scause = unsafe { r_scause() };
 
     if scause == 0x8000_0000_0000_0009 {
+        // SAFETY: claim current interrupt from the PLIC for this hart.
         let irq = unsafe { plic_claim() };
 
         if irq == UART0_IRQ {
+            // SAFETY: UART interrupt handler runs in current trap context.
             unsafe { uartintr() };
         } else if irq == VIRTIO0_IRQ {
+            // SAFETY: VirtIO interrupt handler runs in current trap context.
             unsafe { virtio_disk_intr() };
         } else if irq != 0 {
             kprintln!("unexpected interrupt irq={}", irq);
         }
 
         if irq != 0 {
+            // SAFETY: complete the previously claimed interrupt for this hart.
             unsafe { plic_complete(irq) };
         }
 
         DevIntr::Other
     } else if scause == 0x8000_0000_0000_0005 {
+        // SAFETY: timer interrupt handling runs on the current hart.
         unsafe { clockintr() };
         DevIntr::Timer
     } else {

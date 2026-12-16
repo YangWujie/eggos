@@ -1,5 +1,7 @@
 //! Filesystem-related system calls.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
@@ -16,6 +18,7 @@ use crate::proc::process::myproc;
 use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr};
 
 unsafe fn argfd(n: usize) -> Option<c_int> {
+    // SAFETY: syscall argument fetch from the current trapframe.
     let fd = unsafe { arg_i32(n) };
 
     if fd < 0 || fd as usize >= NOFILE {
@@ -26,9 +29,11 @@ unsafe fn argfd(n: usize) -> Option<c_int> {
 }
 
 pub(crate) unsafe fn sys_dup() -> KResult<u64> {
+    // SAFETY: syscall argument fetch from the current trapframe.
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
+    // SAFETY: syscall runs in current process context.
     let mut current = unsafe { myproc() };
     let Some(f) = current.fd_get(fd) else {
         return Err(Errno::BadFd);
@@ -42,37 +47,45 @@ pub(crate) unsafe fn sys_dup() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_read() -> KResult<u64> {
-    let p = unsafe { arg_addr(1) };
-    let n = unsafe { arg_i32(2) };
+    // SAFETY: syscall arguments fetched from the current trapframe.
+    let (p, n) = unsafe { (arg_addr(1), arg_i32(2)) };
 
+    // SAFETY: syscall argument fetch from the current trapframe.
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
+    // SAFETY: syscall runs in current process context.
     let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
+    // SAFETY: `FileRef` keeps the file resource alive for the read call.
     Ok(unsafe { f.read(p, n)? } as u64)
 }
 
 pub(crate) unsafe fn sys_write() -> KResult<u64> {
-    let p = unsafe { arg_addr(1) };
-    let n = unsafe { arg_i32(2) };
+    // SAFETY: syscall arguments fetched from the current trapframe.
+    let (p, n) = unsafe { (arg_addr(1), arg_i32(2)) };
 
+    // SAFETY: syscall argument fetch from the current trapframe.
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
+    // SAFETY: syscall runs in current process context.
     let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
+    // SAFETY: `FileRef` keeps the file resource alive for the write call.
     Ok(unsafe { f.write(p, n)? } as u64)
 }
 
 pub(crate) unsafe fn sys_close() -> KResult<u64> {
+    // SAFETY: syscall argument fetch from the current trapframe.
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
+    // SAFETY: syscall runs in current process context.
     let Some(f) = (unsafe { myproc() }).fd_take(fd) else {
         return Err(Errno::BadFd);
     };
@@ -81,15 +94,19 @@ pub(crate) unsafe fn sys_close() -> KResult<u64> {
 }
 
 pub(crate) unsafe fn sys_fstat() -> KResult<u64> {
+    // SAFETY: syscall argument fetch from the current trapframe.
     let st = unsafe { arg_addr(1) };
 
+    // SAFETY: syscall argument fetch from the current trapframe.
     let Some(fd) = (unsafe { argfd(0) }) else {
         return Err(Errno::BadFd);
     };
+    // SAFETY: syscall runs in current process context.
     let Some(f) = (unsafe { myproc() }).fd_get(fd) else {
         return Err(Errno::BadFd);
     };
 
+    // SAFETY: `FileRef` keeps the file resource alive for the stat call.
     unsafe { f.stat(st)? };
     Ok(0)
 }
@@ -107,6 +124,7 @@ pub(crate) unsafe fn sys_link() -> KResult<u64> {
     let mut new = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
 
+    // SAFETY: syscall string arguments copied from current user memory.
     unsafe {
         arg_str(0, &mut old)?;
         arg_str(1, &mut new)?;
@@ -164,6 +182,7 @@ pub(crate) unsafe fn sys_unlink() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
     let mut name = [0u8; DIRSIZ];
 
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
@@ -267,12 +286,16 @@ unsafe fn create(path: &[u8], kind: i16, major: i16, minor: i16) -> Option<Locke
 
 pub(crate) unsafe fn sys_open() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
+    // SAFETY: syscall arguments fetched from the current trapframe.
     let omode = unsafe { arg_i32(1) };
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
 
     let _txn = Txn::begin();
 
     let mut ip = if omode & O_CREATE != 0 {
+        // SAFETY: create operates on the current filesystem transaction and
+        // returns an owned locked inode reference.
         unsafe { create(&path, T_FILE, 0, 0) }.ok_or(Errno::Fault)?
     } else {
         namei(&path).ok_or(Errno::Fault)?.lock_owned()
@@ -289,9 +312,11 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
         }
     }
 
+    // SAFETY: file allocation returns a fresh slot owned by `f` until installed.
     let Some(f) = (unsafe { filealloc() }) else {
         return Err(Errno::NoMem);
     };
+    // SAFETY: syscall runs in current process context.
     let mut current = unsafe { myproc() };
     let Some(fd) = current.fd_install(f) else {
         return Err(Errno::Fault);
@@ -322,17 +347,21 @@ pub(crate) unsafe fn sys_open() -> KResult<u64> {
 pub(crate) unsafe fn sys_mkdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
 
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
+    // SAFETY: create operates on the current filesystem transaction and
+    // returns an owned locked inode reference.
     let _ip = unsafe { create(&path, T_DIR, 0, 0) }.ok_or(Errno::Fault)?;
     Ok(0)
 }
 
 pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
-    let major = unsafe { arg_i32(1) };
-    let minor = unsafe { arg_i32(2) };
+    // SAFETY: syscall arguments fetched from the current trapframe.
+    let (major, minor) = unsafe { (arg_i32(1), arg_i32(2)) };
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
 
     if !(0..=i16::MAX as c_int).contains(&major) || !(0..=i16::MAX as c_int).contains(&minor) {
@@ -340,14 +369,18 @@ pub(crate) unsafe fn sys_mknod() -> KResult<u64> {
     }
 
     let _txn = Txn::begin();
+    // SAFETY: create operates on the current filesystem transaction and
+    // returns an owned locked inode reference.
     let _ip = unsafe { create(&path, T_DEVICE, major as i16, minor as i16) }.ok_or(Errno::Fault)?;
     Ok(0)
 }
 
 pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
+    // SAFETY: syscall runs in current process context.
     let mut p = unsafe { myproc() };
 
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
     let _txn = Txn::begin();
 
@@ -366,11 +399,14 @@ pub(crate) unsafe fn sys_chdir() -> KResult<u64> {
 
 pub(crate) unsafe fn sys_exec() -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
+    // SAFETY: syscall argument fetch from the current trapframe.
     let uargv = unsafe { arg_addr(1) };
     let mut argv = ExecArgs::new();
 
+    // SAFETY: syscall string argument copied from current user memory.
     unsafe { arg_str(0, &mut path)? };
 
+    // SAFETY: syscall runs in current process context.
     let p = unsafe { myproc() };
     let sz = p.sz();
     let pt = p.pagetable();
@@ -380,6 +416,8 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
             return Err(Errno::Fault);
         }
 
+        // SAFETY: `uargv` was obtained from the syscall and `fetchaddr`
+        // validates the current user address range before reading.
         let uarg = unsafe { fetchaddr(uargv.wrapping_add((i * 8) as u64))? };
         if uarg.is_null() {
             break;
@@ -393,14 +431,19 @@ pub(crate) unsafe fn sys_exec() -> KResult<u64> {
         i += 1;
     }
 
+    // SAFETY: `load` replaces the current process image using an owned
+    // argument list and validated path.
     let ret = unsafe { load(&path, &argv)? };
     Ok(ret as u64)
 }
 
 pub(crate) unsafe fn sys_pipe() -> KResult<u64> {
+    // SAFETY: syscall runs in current process context.
     let mut current = unsafe { myproc() };
+    // SAFETY: syscall argument fetch from the current trapframe.
     let fdarray = unsafe { arg_addr(0) };
 
+    // SAFETY: allocates fresh pipe/file resources owned by the returned values.
     let (rf, wf) = unsafe { pipealloc()? };
 
     let Some(fd0) = current.fd_install(rf) else {

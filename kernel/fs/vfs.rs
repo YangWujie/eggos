@@ -1,5 +1,7 @@
 //! File system: blocks, inodes, directories, and path lookup.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::ptr;
@@ -61,6 +63,8 @@ impl SbCell {
     ///
     /// Must run once before any other hart or process reads the superblock.
     unsafe fn init(&self, sb: Superblock) {
+        // SAFETY: single-hart boot initialization publishes the superblock
+        // before any other hart or process can read it.
         unsafe { *self.0.get() = sb };
     }
 }
@@ -100,6 +104,8 @@ static ITABLE: Itable = Itable {
 
 #[inline]
 fn sb() -> &'static Superblock {
+    // SAFETY: `SB` is initialized once in `fsinit` before filesystem use and
+    // remains immutable for the kernel lifetime.
     unsafe { &*SB.0.get() }
 }
 
@@ -130,6 +136,7 @@ pub(crate) unsafe fn fsinit(dev: c_int) {
     if !sbp.validate() {
         panic!("invalid file system");
     }
+    // SAFETY: single-hart boot runs before any other hart or process reads SB.
     unsafe { SB.init(sbp) };
 
     initlog(dev, &sbp);
@@ -193,8 +200,11 @@ fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
 
     for (index, slot) in ITABLE.inodes.iter().enumerate() {
         let ip = slot.get();
+        // SAFETY: the static inode slot is valid; ITABLE lock serializes
+        // refcount/identity inspection and updates.
         let (refs, ip_dev, ip_inum) = unsafe { ((*ip).refs, (*ip).dev, (*ip).inum) };
         if refs > 0 && ip_dev == dev && ip_inum == inum {
+            // SAFETY: refs > 0 entry is owned while the ITABLE lock is held.
             unsafe { (*ip).refs += 1 };
             drop(guard);
             return Some(InodeRef { id: InodeId(index) });
@@ -209,6 +219,8 @@ fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     };
 
     let ip = id.ptr();
+    // SAFETY: refs == 0 slot is unowned while the ITABLE lock is held; its
+    // static storage is valid for the kernel lifetime.
     unsafe {
         (*ip).dev = dev;
         (*ip).inum = inum;
@@ -248,6 +260,8 @@ pub(crate) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
 
 fn iupdate_raw(id: InodeId) {
     let ip = id.ptr();
+    // SAFETY: inode fields are read from a live static slot while the caller
+    // holds the inode sleeplock (or is the owning locked guard).
     let (dev, inum, dinode) = unsafe {
         (
             (*ip).dev,
@@ -271,19 +285,26 @@ fn iupdate_raw(id: InodeId) {
 fn idup(id: InodeId) -> InodeId {
     let _guard = ITABLE.lock.lock();
     let ip = id.ptr();
+    // SAFETY: existing inode reference keeps slot live; ITABLE lock serializes
+    // refcount updates.
     unsafe { (*ip).refs += 1 };
     id
 }
 
 fn ilock(id: InodeId) {
     let ip = id.ptr();
+    // SAFETY: referenced inode slot is live; refcount/validity protected by
+    // ITABLE/inode lock protocol.
     if unsafe { (*ip).refs } < 1 {
         panic!("ilock");
     }
 
+    // SAFETY: acquires the inode's embedded sleeping lock for this reference.
     unsafe { (*ip).lock.acquire_raw() };
 
+    // SAFETY: `valid` is only modified while holding the inode sleeplock.
     if !unsafe { (*ip).valid } {
+        // SAFETY: dev/inum are immutable while an inode reference exists.
         let (dev, inum) = unsafe { ((*ip).dev, (*ip).inum) };
         let bp = bread(dev, iblock(inum));
         let dinode = bp.read_at::<Dinode>(dinode_offset(inum));
@@ -291,6 +312,8 @@ fn ilock(id: InodeId) {
             panic!("ilock: invalid inode {}", inum);
         }
 
+        // SAFETY: the inode sleeplock is held, so caching fields/validity is
+        // synchronized with other lockers.
         unsafe {
             (*ip).kind = dinode.kind;
             (*ip).major = dinode.major;
@@ -305,10 +328,13 @@ fn ilock(id: InodeId) {
 
 fn iunlock(id: InodeId) {
     let ip = id.ptr();
+    // SAFETY: the caller is unlocking a held inode lock; ownership check and
+    // refcount are read on a live static slot.
     if !unsafe { (*ip).lock.is_holding() } || unsafe { (*ip).refs } < 1 {
         panic!("iunlock");
     }
 
+    // SAFETY: balances the held inode sleeplock acquisition in ilock.
     unsafe { (*ip).lock.release_raw() };
 }
 
@@ -371,42 +397,52 @@ impl<'a> LockedInode<'a> {
 
     #[inline]
     pub(crate) fn dev(&self) -> u32 {
+        // SAFETY: `LockedInode` guarantees the inode sleeplock is held and the
+        // static inode slot is live.
         unsafe { (*self.ptr()).dev }
     }
 
     #[inline]
     pub(crate) fn inum(&self) -> u32 {
+        // SAFETY: locked inode cache field protected by the held sleeplock.
         unsafe { (*self.ptr()).inum }
     }
 
     #[inline]
     pub(crate) fn kind(&self) -> i16 {
+        // SAFETY: locked inode cache field protected by the held sleeplock.
         unsafe { (*self.ptr()).kind }
     }
 
     #[inline]
     pub(crate) fn major(&self) -> i16 {
+        // SAFETY: locked inode cache field protected by the held sleeplock.
         unsafe { (*self.ptr()).major }
     }
 
     #[inline]
     pub(crate) fn nlink(&self) -> i16 {
+        // SAFETY: locked inode cache field protected by the held sleeplock.
         unsafe { (*self.ptr()).nlink }
     }
 
     #[inline]
     pub(crate) fn size(&self) -> u32 {
+        // SAFETY: locked inode cache field protected by the held sleeplock.
         unsafe { (*self.ptr()).size }
     }
 
     #[inline]
     pub(crate) fn set_nlink(&mut self, nlink: i16) {
+        // SAFETY: `&mut self` holds the inode sleeplock and unique field access.
         unsafe { (*self.ptr()).nlink = nlink };
     }
 
     #[inline]
     pub(crate) fn set_device(&mut self, major: i16, minor: i16) {
         let ip = self.ptr();
+        // SAFETY: `&mut self` holds the inode sleeplock and updates cached
+        // device fields on a live static slot.
         unsafe {
             (*ip).major = major;
             (*ip).minor = minor;
@@ -524,6 +560,8 @@ impl<'a> LockedInode<'a> {
         }
 
         if off > self.size() {
+            // SAFETY: `&mut self` holds the inode sleeplock while caching the
+            // updated file size.
             unsafe { (*self.ptr()).size = off };
         }
         self.update();
@@ -658,6 +696,8 @@ impl LockedInodeRef {
     pub(crate) fn into_inode_ref(self) -> InodeRef {
         let this = core::mem::ManuallyDrop::new(self);
         iunlock(this.ip.id);
+        // SAFETY: `ManuallyDrop` forgets the guard/lock wrapper; `ip` is a
+        // valid owned InodeRef being moved out after explicitly unlocking.
         unsafe { ptr::read(&this.ip) }
     }
 }
@@ -675,14 +715,20 @@ fn iput(id: InodeId) {
     let ip = id.ptr();
     let mut guard = ITABLE.lock.lock();
 
+    // SAFETY: refs/valid/nlink are protected by the ITABLE lock for the
+    // refcount transition and live static slot.
     let last = unsafe { (*ip).refs == 1 && (*ip).valid && (*ip).nlink == 0 };
+    // SAFETY: dev/inum are immutable while the inode reference exists.
     let (dev, inum) = unsafe { ((*ip).dev, (*ip).inum) };
 
     if last {
+        // SAFETY: last reference is taking the inode sleeplock before truncate.
         unsafe { (*ip).lock.acquire_raw() };
         drop(guard);
 
         itrunc_raw(id);
+        // SAFETY: inode sleeplock is held while invalidating cache and
+        // releasing the lock after truncation.
         unsafe {
             (*ip).valid = false;
             (*ip).lock.release_raw();
@@ -691,6 +737,7 @@ fn iput(id: InodeId) {
         guard = ITABLE.lock.lock();
     }
 
+    // SAFETY: refcount decrement is serialized by the ITABLE lock.
     unsafe { (*ip).refs -= 1 };
     drop(guard);
 
@@ -729,14 +776,19 @@ pub(crate) fn ireclaim(dev: c_int) {
 
 fn bmap(id: InodeId, bn: u32) -> Option<u32> {
     let ip = id.ptr();
+    // SAFETY: called from a locked inode guard; dev is stable while live.
     let dev = unsafe { (*ip).dev };
 
     if bn < NDIRECT as u32 {
         let idx = bn as usize;
+        // SAFETY: inode sleeplock is held; direct-address array index checked
+        // against NDIRECT.
         let mut addr = unsafe { (*ip).addrs[idx] };
         if addr == 0 {
             let a = balloc(dev)?;
             addr = a;
+            // SAFETY: writing the newly allocated block address while holding
+            // the inode sleeplock.
             unsafe { (*ip).addrs[idx] = addr };
         } else {
             validate_data_block(addr, "bmap");
@@ -746,10 +798,13 @@ fn bmap(id: InodeId, bn: u32) -> Option<u32> {
 
     let bn = bn - NDIRECT as u32;
     if bn < NINDIRECT as u32 {
+        // SAFETY: inode sleeplock is held; reading the indirect block address.
         let mut addr = unsafe { (*ip).addrs[NDIRECT] };
         if addr == 0 {
             let a = balloc(dev)?;
             addr = a;
+            // SAFETY: caching the newly allocated indirect block address under
+            // the inode sleeplock.
             unsafe { (*ip).addrs[NDIRECT] = addr };
         } else {
             validate_data_block(addr, "bmap");
@@ -774,16 +829,21 @@ fn bmap(id: InodeId, bn: u32) -> Option<u32> {
 
 fn itrunc_raw(id: InodeId) {
     let ip = id.ptr();
+    // SAFETY: called with the inode sleeplock held; dev is stable while live.
     let dev = unsafe { (*ip).dev };
 
     for i in 0..NDIRECT {
+        // SAFETY: direct-address array index is bounded by NDIRECT and the
+        // inode sleeplock is held.
         let addr = unsafe { (*ip).addrs[i] };
         if addr != 0 {
             bfree(dev, addr);
+            // SAFETY: clearing the direct address under the inode sleeplock.
             unsafe { (*ip).addrs[i] = 0 };
         }
     }
 
+    // SAFETY: reading the indirect block address while holding inode lock.
     let indirect = unsafe { (*ip).addrs[NDIRECT] };
     if indirect != 0 {
         validate_data_block(indirect, "itrunc");
@@ -798,9 +858,11 @@ fn itrunc_raw(id: InodeId) {
         }
         drop(bp);
         bfree(dev, indirect);
+        // SAFETY: clearing the indirect address under the inode sleeplock.
         unsafe { (*ip).addrs[NDIRECT] = 0 };
     }
 
+    // SAFETY: truncation resets the cached inode size under the inode lock.
     unsafe { (*ip).size = 0 };
     iupdate_raw(id);
 }
@@ -816,6 +878,7 @@ fn namex(path: &[u8], nameiparent: bool, name: &mut [u8; DIRSIZ]) -> Option<Inod
     let mut ip = if path.first() == Some(&b'/') {
         iget(ROOTDEV, ROOTINO)?
     } else {
+        // SAFETY: path lookup runs in current process context.
         let current = unsafe { myproc() };
         current.dup_cwd()?
     };
