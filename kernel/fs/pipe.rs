@@ -6,7 +6,7 @@ use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 
 use crate::error::{Errno, KResult};
-use crate::fs::file::{filealloc, FileKind, FileRef};
+use crate::fs::file::{reserve_file_slot, FileKind, FileRef};
 use crate::mm::kalloc::PhysPage;
 use crate::mm::vm::UserAddr;
 use crate::param::PIPESIZE;
@@ -101,14 +101,10 @@ impl Drop for PipeEnd {
 }
 
 pub(crate) fn pipealloc() -> KResult<(FileRef, FileRef)> {
-    // SAFETY: allocated file-table slots are initialized by this function
-    // before being installed in the current process.
-    let Some(mut file0) = (unsafe { filealloc() }) else {
+    let Some(read_slot) = reserve_file_slot() else {
         return Err(Errno::NoMem);
     };
-
-    // SAFETY: as above, second file-table slot is freshly allocated.
-    let Some(mut file1) = (unsafe { filealloc() }) else {
+    let Some(write_slot) = reserve_file_slot() else {
         return Err(Errno::NoMem);
     };
 
@@ -122,10 +118,10 @@ pub(crate) fn pipealloc() -> KResult<(FileRef, FileRef)> {
     // endpoints can access it (the allocator's junk bytes remain outside it).
     unsafe { ptr::write(pi, Pipe::new()) };
 
-    file0.init(FileKind::Pipe(PipeEnd::new(pi, false)), true, false);
-    file1.init(FileKind::Pipe(PipeEnd::new(pi, true)), false, true);
+    let read_file = read_slot.commit(FileKind::Pipe(PipeEnd::new(pi, false)), true, false);
+    let write_file = write_slot.commit(FileKind::Pipe(PipeEnd::new(pi, true)), false, true);
 
-    Ok((file0, file1))
+    Ok((read_file, write_file))
 }
 
 unsafe fn pipeclose(pi: *mut Pipe, writable: bool) {

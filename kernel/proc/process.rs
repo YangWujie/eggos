@@ -20,7 +20,7 @@ use crate::arch::riscv::{
 };
 use crate::arch::trap::prepare_return;
 use crate::error::{Errno, KResult};
-use crate::fs::file::{FileKind, FileRef};
+use crate::fs::file::FileRef;
 use crate::fs::log::Txn;
 use crate::fs::vfs::{fsinit, namei_root, InodeRef};
 use crate::fs_layout::ROOTDEV;
@@ -379,17 +379,6 @@ impl CurrentProc {
         }
         drop(f);
         None
-    }
-
-    pub(crate) fn fd_init(&mut self, fd: c_int, kind: FileKind, readable: bool, writable: bool) {
-        if fd < 0 || fd as usize >= NOFILE {
-            panic!("fd_init: bad fd");
-        }
-        let p = self.ptr();
-        let Some(f) = (unsafe { (*p).ofile[fd as usize].as_mut() }) else {
-            panic!("fd_init: empty fd");
-        };
-        f.init(kind, readable, writable);
     }
 
     pub(crate) fn killed(&self) -> bool {

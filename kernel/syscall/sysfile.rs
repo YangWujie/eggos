@@ -6,7 +6,7 @@ use core::ffi::c_int;
 
 use crate::abi::{O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 use crate::error::{Errno, KResult};
-use crate::fs::file::{filealloc, FileKind};
+use crate::fs::file::{reserve_file_slot, FileKind};
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
 use crate::fs::vfs::{ialloc, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
@@ -292,18 +292,13 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
         }
     }
 
-    // SAFETY: file allocation returns a fresh slot owned by `f` until installed.
-    let Some(f) = (unsafe { filealloc() }) else {
-        return Err(Errno::NoMem);
-    };
-    let Some(fd) = current.fd_install(f) else {
-        return Err(Errno::Fault);
-    };
-
     if omode & O_TRUNC != 0 && ip.kind() == T_FILE {
         ip.truncate();
     }
 
+    let Some(slot) = reserve_file_slot() else {
+        return Err(Errno::NoMem);
+    };
     let is_device = ip.kind() == T_DEVICE;
     let major = ip.major();
     let ip_ref = ip.into_inode_ref();
@@ -312,12 +307,14 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
     } else {
         FileKind::Inode(ip_ref)
     };
-    current.fd_init(
-        fd,
+    let f = slot.commit(
         kind,
         omode & O_WRONLY == 0,
         omode & O_WRONLY != 0 || omode & O_RDWR != 0,
     );
+    let Some(fd) = current.fd_install(f) else {
+        return Err(Errno::Fault);
+    };
 
     Ok(fd as u64)
 }
