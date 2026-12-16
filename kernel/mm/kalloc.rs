@@ -5,6 +5,8 @@
 //! traversed while holding `KMEM`; `PhysPage` handles exclusively own allocated
 //! pages until ownership is transferred with `into_ptr`/`into_addr`.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ptr::{self, NonNull};
 
 use crate::arch::riscv::PGSIZE as PGSIZE_U64;
@@ -35,12 +37,14 @@ impl FreePage {
 
     #[inline]
     fn next(self) -> Option<Self> {
+        // SAFETY: `FreePage` always points to a valid free page header.
         unsafe { NonNull::new((*self.0.as_ptr()).next).map(Self) }
     }
 
     #[inline]
     fn set_next(self, next: Option<Self>) {
         let next = next.map_or(ptr::null_mut(), |page| page.0.as_ptr());
+        // SAFETY: `FreePage` always points to a valid free page header.
         unsafe { (*self.0.as_ptr()).next = next };
     }
 }
@@ -75,6 +79,8 @@ unsafe fn free_page(ptr: *mut u8) {
     validate_page(ptr);
 
     // Fill with junk to catch dangling references.
+    // SAFETY: `validate_page` checked that `ptr` is a page-aligned address in
+    // the physical allocator range, so it covers a full `PGSIZE` page.
     unsafe { core::slice::from_raw_parts_mut(ptr, PGSIZE) }.fill(1);
 
     let page = FreePage::from_page(ptr).expect("free page");
@@ -87,6 +93,8 @@ unsafe fn freerange(start: usize, limit: usize) {
     let mut p = (start + PGSIZE - 1) & !(PGSIZE - 1);
 
     while p + PGSIZE <= limit {
+        // SAFETY: `p` is page-aligned and below the `limit` bound within the
+        // physical allocator region.
         unsafe { free_page(p as *mut u8) };
         p += PGSIZE;
     }
@@ -95,6 +103,8 @@ unsafe fn freerange(start: usize, limit: usize) {
 /// Initialize the physical page allocator.
 pub(crate) unsafe fn kinit() {
     // KMEM_LOCK is statically initialized.
+    // SAFETY: called once during single-hart boot to populate the physical
+    // page free list over the kernel end..PHYSTOP range.
     unsafe { freerange(end_addr(), PHYSTOP) };
 }
 
@@ -131,12 +141,15 @@ impl PhysPage {
     /// Borrow the full page as a byte slice.
     #[inline]
     pub(crate) fn bytes(&self) -> &[u8] {
+        // SAFETY: `PhysPage` owns a page-aligned allocation of `PGSIZE` bytes
+        // starting at `self.ptr` for its lifetime.
         unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), PGSIZE) }
     }
 
     /// Mutably borrow the full page as a byte slice.
     #[inline]
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `&mut self` uniquely borrows this owned `PGSIZE`-byte page.
         unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), PGSIZE) }
     }
 
@@ -173,6 +186,8 @@ impl PhysPage {
     ///
     /// `src_pa` must be a valid page-aligned physical address of a full page.
     pub(crate) unsafe fn copy_from_phys(&mut self, src_pa: u64) {
+        // SAFETY: caller guarantees `src_pa` is a valid full physical page;
+        // `self` owns the destination page and `ptr::copy` tolerates overlap.
         unsafe { ptr::copy(src_pa as *const u8, self.as_ptr(), PGSIZE) };
     }
 
@@ -193,6 +208,7 @@ impl PhysPage {
 
 impl Drop for PhysPage {
     fn drop(&mut self) {
+        // SAFETY: `PhysPage` exclusively owns this page until its final drop.
         unsafe { free_page(self.as_ptr()) };
     }
 }

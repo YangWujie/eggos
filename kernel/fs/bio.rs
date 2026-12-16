@@ -1,5 +1,7 @@
 //! Buffer cache.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cell::UnsafeCell;
 use core::ptr::{self, read_volatile, write_volatile, NonNull};
 
@@ -152,6 +154,9 @@ unsafe fn bget(dev: u32, blockno: u32) -> BufId {
                     meta.blockno[i] = blockno;
                     meta.refcnt[i] = 1;
                     let b = BufId(i).ptr();
+                    // SAFETY: `BCACHE` holds static buffers for kernel lifetime
+                    // and `meta` serializes slot metadata updates while refcnt
+                    // is zero; no prior holder remains.
                     unsafe {
                         (*b).dev = dev;
                         (*b).blockno = blockno;
@@ -174,6 +179,8 @@ unsafe fn bget(dev: u32, blockno: u32) -> BufId {
     };
 
     let b = id.ptr();
+    // SAFETY: the slot pointer is stable in static `BCACHE` and `bget` returns
+    // with the buffer's sleeplock held.
     unsafe { (*b).lock.acquire_raw() };
     id
 }
@@ -198,6 +205,8 @@ impl BufGuard {
     #[inline]
     pub(crate) fn data(&self) -> &[u8; BSIZE] {
         let b = self.id.ptr();
+        // SAFETY: `BufGuard` holds the slot's sleeplock, which serializes
+        // access to its UnsafeCell-protected data.
         unsafe { &(*(*b).data.get()).0 }
     }
 
@@ -205,6 +214,8 @@ impl BufGuard {
     #[inline]
     pub(crate) fn data_mut(&mut self) -> &mut [u8; BSIZE] {
         let b = self.id.ptr();
+        // SAFETY: `&mut self` uniquely holds the slot's sleeplock guard, so no
+        // other thread/process accesses this block data.
         unsafe { &mut (*(*b).data.get()).0 }
     }
 
@@ -213,6 +224,8 @@ impl BufGuard {
         let size = core::mem::size_of::<T>();
         let end = offset.checked_add(size).expect("block read overflow");
         assert!(end <= BSIZE, "block read out of bounds");
+        // SAFETY: the bounds check above keeps the unaligned read inside the
+        // block buffer; `BlockValue` types accept arbitrary byte patterns.
         unsafe { ptr::read_unaligned(self.data().as_ptr().add(offset).cast::<T>()) }
     }
 
@@ -221,6 +234,8 @@ impl BufGuard {
         let size = core::mem::size_of::<T>();
         let end = offset.checked_add(size).expect("block write overflow");
         assert!(end <= BSIZE, "block write out of bounds");
+        // SAFETY: the bounds check above keeps the unaligned write inside the
+        // block buffer; `&mut self` excludes aliasing accesses.
         unsafe {
             ptr::write_unaligned(self.data_mut().as_mut_ptr().add(offset).cast::<T>(), value)
         };
@@ -239,6 +254,8 @@ impl BufGuard {
     #[inline]
     pub(crate) fn blockno(&self) -> u32 {
         let b = self.id.ptr();
+        // SAFETY: the slot pointer is stable in static `BCACHE`, and this
+        // buffer is pinned by the held `BufGuard` sleeplock.
         unsafe { (*b).blockno }
     }
 
@@ -259,13 +276,19 @@ impl BufGuard {
 
     /// Write the block payload to the disk.
     pub(crate) fn write(&mut self) {
+        // SAFETY: `DmaBlock` is created from this held `BufGuard`, so the
+        // block's sleeplock remains held for the duration of the DMA request.
         unsafe { virtio_disk_rw(self.dma_handle(), true) };
     }
 
     fn ensure_loaded(&mut self) {
         let b = self.id.ptr();
+        // SAFETY: the slot pointer is stable in static `BCACHE` and this
+        // `BufGuard` holds its sleeplock.
         if !unsafe { (*b).valid } {
+            // SAFETY: as above; loading reads the block into the locked buffer.
             unsafe { virtio_disk_rw(self.dma_handle(), false) };
+            // SAFETY: the guard holds the sleeplock while setting the valid bit.
             unsafe { (*b).valid = true };
         }
     }
@@ -278,6 +301,8 @@ impl Drop for BufGuard {
 }
 
 pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
+    // SAFETY: `bget` selects a refcounted buffer slot and returns with its
+    // sleeplock held, which `BufGuard` releases on drop.
     let id = unsafe { bget(dev, blockno) };
     let mut guard = BufGuard { id };
     guard.ensure_loaded();
@@ -296,12 +321,16 @@ impl DmaBlock {
     #[inline]
     pub(crate) fn data_addr(&self) -> u64 {
         let b = self.id.ptr();
+        // SAFETY: `DmaBlock` is only created while the buffer sleeplock is held
+        // and this slot lives in static `BCACHE` for the kernel lifetime.
         unsafe { (*b).data_ptr() as u64 }
     }
 
     #[inline]
     pub(crate) fn sector(&self) -> u64 {
         let b = self.id.ptr();
+        // SAFETY: the buffer is pinned under its held sleeplock and `blockno`
+        // is immutable while the guard exists.
         unsafe { (*b).blockno as u64 * (BSIZE as u64 / 512) }
     }
 
@@ -326,22 +355,29 @@ impl DmaWait {
     #[inline]
     pub(crate) fn mark_disk(&self, pending: bool) {
         let b = self.id.ptr();
+        // SAFETY: the disk flag is shared with the VirtIO completion path and
+        // accessed with volatile writes through a stable static buffer slot.
         unsafe { write_volatile(ptr::addr_of_mut!((*b).disk), pending) };
     }
 
     #[inline]
     pub(crate) fn disk_pending(&self) -> bool {
         let b = self.id.ptr();
+        // SAFETY: the disk flag is written by interrupt context/another hart;
+        // volatile reads through the stable buffer slot observe updates.
         unsafe { read_volatile(ptr::addr_of!((*b).disk)) }
     }
 }
 
 fn brelse(id: BufId) {
     let b = id.ptr();
+    // SAFETY: `brelse` is called from `BufGuard::drop`, which owns the
+    // sleeplock acquisition on this stable buffer slot.
     if !unsafe { (*b).lock.is_holding() } {
         panic!("brelse");
     }
 
+    // SAFETY: the guard held the sleeplock, so release exactly that acquisition.
     unsafe { (*b).lock.release_raw() };
 
     let mut meta = BCACHE.meta.lock();

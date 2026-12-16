@@ -3,6 +3,8 @@
 //! Reads are line-oriented. Input editing supports backspace, kill-line,
 //! end-of-file, and the `^P` process dump.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::abi::CONSOLE;
@@ -50,12 +52,16 @@ fn r_chan() -> WaitChannel {
 /// Send one character to the UART without sleeping or using interrupts.
 pub(crate) unsafe fn consputc(c: c_int) {
     if c == BACKSPACE {
+        // SAFETY: synchronous UART output is valid during normal console echo
+        // and panic paths and does not sleep.
         unsafe {
             uartputc_sync(b'\x08' as c_int);
             uartputc_sync(b' ' as c_int);
             uartputc_sync(b'\x08' as c_int);
         }
     } else {
+        // SAFETY: synchronous UART output is valid during normal console echo
+        // and panic paths and does not sleep.
         unsafe { uartputc_sync(c) };
     }
 }
@@ -80,6 +86,8 @@ pub(crate) unsafe fn consolewrite(src: UserAddr, n: c_int) -> KResult<c_int> {
             break;
         }
 
+        // SAFETY: the stack buffer is valid for `nn` bytes and we are in a
+        // user-write syscall context where sleeping UART output is allowed.
         unsafe { uartwrite(buf.as_ptr(), nn) };
         i += nn;
     }
@@ -95,6 +103,7 @@ pub(crate) unsafe fn consoleread(mut dst: UserAddr, n: c_int) -> KResult<c_int> 
 
     while remaining > 0 {
         while cons.r == cons.w {
+            // SAFETY: console reads happen in current process context.
             if unsafe { myproc() }.killed() {
                 return Err(Errno::Fault);
             }
@@ -134,18 +143,22 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
     let mut cons = CONS.lock();
 
     match c {
+        // SAFETY: ^P is handled on the current hart from the UART interrupt
+        // and procdump acquires each process lock before reading its state.
         CTRL_P => unsafe { procdump() },
         CTRL_U => {
             while cons.e != cons.w
                 && cons.buf[cons.e.wrapping_sub(1) as usize % INPUT_BUF_SIZE] != b'\n'
             {
                 cons.e = cons.e.wrapping_sub(1);
+                // SAFETY: synchronous console echo from interrupt context.
                 unsafe { consputc(BACKSPACE) };
             }
         }
         CTRL_H | 0x7f => {
             if cons.e != cons.w {
                 cons.e = cons.e.wrapping_sub(1);
+                // SAFETY: synchronous console echo from interrupt context.
                 unsafe { consputc(BACKSPACE) };
             }
         }
@@ -156,6 +169,7 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
                 }
 
                 // Echo the character back to the user.
+                // SAFETY: synchronous console echo from interrupt context.
                 unsafe { consputc(c) };
 
                 // Store it for consoleread().
@@ -178,8 +192,11 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
 /// Initialize the console and connect it to the device switch table.
 pub(crate) unsafe fn consoleinit() {
     // CONS is statically initialized.
+    // SAFETY: UART initialization runs once on hart 0 before processes start.
     unsafe { uartinit() };
 
+    // SAFETY: device table registration happens once during single-hart boot
+    // before `STARTED` is published to other harts or user processes run.
     unsafe {
         register_dev(
             CONSOLE as usize,

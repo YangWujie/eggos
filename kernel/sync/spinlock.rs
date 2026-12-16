@@ -1,5 +1,7 @@
 //! Mutual exclusion spin locks.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -45,6 +47,7 @@ impl<T> SpinLock<T> {
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SpinGuard<'_, T> {
+        // SAFETY: `SpinGuard` releases the lock exactly once on drop.
         unsafe { self.acquire_raw() };
         SpinGuard {
             lock: self,
@@ -54,8 +57,11 @@ impl<T> SpinLock<T> {
 
     /// Acquire the lock without creating a guard (for lock transfers across `swtch`).
     pub(crate) unsafe fn acquire_raw(&self) {
+        // SAFETY: disabling interrupts on the current hart is required before
+        // spin-lock acquisition and balanced by release_raw.
         unsafe { push_off() };
 
+        // SAFETY: interrupts are disabled on this hart for the ownership check.
         if unsafe { self.is_holding() } {
             panic!("acquire");
         }
@@ -64,12 +70,14 @@ impl<T> SpinLock<T> {
             core::hint::spin_loop();
         }
 
+        // SAFETY: reads the current hart id while interrupts are disabled.
         self.owner
             .store(unsafe { cpuid() } as usize + 1, Ordering::Relaxed);
     }
 
     /// Release a lock previously acquired with `acquire_raw`.
     pub(crate) unsafe fn release_raw(&self) {
+        // SAFETY: the caller holds a raw lock acquisition on this hart.
         if !unsafe { self.is_holding() } {
             panic!("release");
         }
@@ -77,11 +85,13 @@ impl<T> SpinLock<T> {
         self.owner.store(0, Ordering::Relaxed);
         self.locked.store(0, Ordering::Release);
 
+        // SAFETY: balances the push_off() from acquire_raw on this hart.
         unsafe { pop_off() };
     }
 
     /// Check whether this CPU is holding the lock. Interrupts must be off.
     pub(crate) unsafe fn is_holding(&self) -> bool {
+        // SAFETY: reads the current hart id; callers keep interrupts disabled.
         self.locked.load(Ordering::Relaxed) != 0
             && self.owner.load(Ordering::Relaxed) == unsafe { cpuid() } as usize + 1
     }
@@ -98,8 +108,12 @@ impl<T> SpinGuard<'_, T> {
     #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
     pub(crate) fn sleep(self, chan: WaitChannel) -> Self {
         let lock = self.lock;
+        // SAFETY: this guard keeps the lock held while registering the sleep
+        // channel; dropping it releases the lock before `sleep()` runs.
         unsafe { sleep_prepare(chan) };
         drop(self);
+        // SAFETY: the current process registered a wait channel above and
+        // enters the scheduler until a matching wakeup or signal runs.
         unsafe { sleep() };
         lock.lock()
     }
@@ -109,18 +123,24 @@ impl<T> core::ops::Deref for SpinGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard proves this spin lock is held and serializes access
+        // to the UnsafeCell-protected data.
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T> core::ops::DerefMut for SpinGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard uniquely owns the held spin lock's protected data
+        // for the duration of this mutable borrow.
         unsafe { &mut *self.lock.data.get() }
     }
 }
 
 impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
+        // SAFETY: every `SpinGuard` was created after `acquire_raw` and must
+        // release exactly one acquisition.
         unsafe { self.lock.release_raw() };
     }
 }

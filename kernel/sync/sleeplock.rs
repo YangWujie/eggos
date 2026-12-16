@@ -1,5 +1,7 @@
 //! Sleeping locks.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
@@ -60,6 +62,7 @@ impl<T> Sleeplock<T> {
     #[allow(dead_code)]
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SleepGuard<'_, T> {
+        // SAFETY: `SleepGuard` releases the lock exactly once on drop.
         unsafe { self.acquire_raw() };
         SleepGuard {
             lock: self,
@@ -73,6 +76,8 @@ impl<T> Sleeplock<T> {
             st = st.sleep(self.chan());
         }
         st.locked = true;
+        // SAFETY: called in the current process context while acquiring a
+        // kernel sleeping lock.
         st.pid = unsafe { myproc() }.pid();
     }
 
@@ -85,6 +90,7 @@ impl<T> Sleeplock<T> {
 
     pub(crate) unsafe fn is_holding(&self) -> bool {
         let st = self.state.lock();
+        // SAFETY: called in current process context to compare lock ownership.
         st.locked && st.pid == unsafe { myproc() }.pid()
     }
 }
@@ -101,18 +107,24 @@ impl<T> core::ops::Deref for SleepGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard proves this sleeping lock is held and serializes
+        // access to the UnsafeCell-protected data.
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T> core::ops::DerefMut for SleepGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard uniquely owns the held sleeping lock's protected
+        // data for the duration of this mutable borrow.
         unsafe { &mut *self.lock.data.get() }
     }
 }
 
 impl<T> Drop for SleepGuard<'_, T> {
     fn drop(&mut self) {
+        // SAFETY: every `SleepGuard` was created after `acquire_raw` and must
+        // release exactly one acquisition.
         unsafe { self.lock.release_raw() };
     }
 }

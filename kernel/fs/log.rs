@@ -1,5 +1,7 @@
 //! Simple write-ahead logging for filesystem transactions.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use crate::error::KResult;
@@ -121,7 +123,7 @@ pub(crate) fn initlog(dev: c_int, sb: &Superblock) {
     recover_from_log(dev, start, max_blocks);
 }
 
-pub(crate) unsafe fn begin_op() {
+pub(crate) fn begin_op() {
     let mut log = LOG.lock();
 
     loop {
@@ -137,7 +139,7 @@ pub(crate) unsafe fn begin_op() {
     }
 }
 
-pub(crate) unsafe fn end_op() {
+pub(crate) fn end_op() {
     let commit_snap = {
         let mut log = LOG.lock();
 
@@ -173,14 +175,14 @@ pub(crate) struct Txn(());
 
 impl Txn {
     pub(crate) fn begin() -> Txn {
-        unsafe { begin_op() };
+        begin_op();
         Txn(())
     }
 }
 
 impl Drop for Txn {
     fn drop(&mut self) {
-        unsafe { end_op() };
+        end_op();
     }
 }
 
