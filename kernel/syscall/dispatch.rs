@@ -101,10 +101,11 @@ pub(crate) fn syscall(current: &mut CurrentProc) {
         }
     }
 
+    let name = current.name();
     kprintln!(
         "{} {}: unknown sys call {}",
         current.pid(),
-        cstr_as_str(current.name()),
+        cstr_as_str(&name),
         num
     );
     current.trapframe_mut().a0 = u64::MAX;

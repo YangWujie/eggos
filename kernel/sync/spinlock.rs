@@ -56,6 +56,17 @@ impl<T> SpinLock<T> {
         }
     }
 
+    /// Return a raw pointer to the protected data.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold this lock (or have exclusive single-owner access)
+    /// before dereferencing the pointer. This exists for the scheduler's
+    /// manual lock handoff across `swtch`.
+    pub(crate) unsafe fn held_data_ptr(&self) -> *mut T {
+        self.data.get()
+    }
+
     /// Acquire the lock without creating a guard (for lock transfers across `swtch`).
     pub(crate) unsafe fn acquire_raw(&self) {
         // SAFETY: disabling interrupts on the current hart is required before

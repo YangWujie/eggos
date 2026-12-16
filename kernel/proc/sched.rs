@@ -14,7 +14,7 @@ use crate::mm::kalloc::PhysPage;
 use crate::param::TRAMPOLINE;
 use crate::proc::cpu::mycpu;
 use crate::proc::exec::{load, ExecArgs};
-use crate::proc::process::{myproc, CurrentProc, Proc, ProcState, PROCS};
+use crate::proc::process::{myproc, Context, CurrentProc, Proc, ProcSched, ProcState, PROCS};
 use crate::sync::wait::WaitChannel;
 
 static FIRST_FORKRET: AtomicBool = AtomicBool::new(true);
@@ -26,8 +26,6 @@ extern "C" {
     static userret: u8;
 }
 
-use crate::proc::process::Context;
-
 /// A locked process-table slot.
 ///
 /// The lock can be explicitly disarmed across a context switch; the receiving
@@ -38,6 +36,25 @@ pub(super) struct ProcGuard {
 }
 
 impl ProcGuard {
+    #[inline]
+    fn sched_ptr(&self) -> *mut ProcSched {
+        // SAFETY: `ProcGuard` owns the process's scheduling lock (including
+        // while disarmed across a context switch).
+        unsafe { Proc::lock_at(self.p).held_data_ptr() }
+    }
+
+    #[inline]
+    fn sched(&self) -> &ProcSched {
+        // SAFETY: the scheduling lock is held by this guard.
+        unsafe { &*self.sched_ptr() }
+    }
+
+    #[inline]
+    fn sched_mut(&mut self) -> &mut ProcSched {
+        // SAFETY: the scheduling lock is held exclusively by this guard.
+        unsafe { &mut *self.sched_ptr() }
+    }
+
     pub(super) fn lock(p: NonNull<Proc>) -> Self {
         unsafe { Proc::lock_at(p).acquire_raw() };
         Self {
@@ -71,62 +88,80 @@ impl ProcGuard {
 
     #[inline]
     pub(super) fn state(&self) -> ProcState {
-        unsafe { (*self.p.as_ptr()).state }
+        // Atomic field; the scheduling lock still serializes compound state
+        // transitions and protects the other fields in `ProcSched`.
+        ProcState::from_u8(unsafe { (*self.p.as_ptr()).state.load(Ordering::Relaxed) })
     }
 
     #[inline]
     pub(super) fn set_state(&mut self, state: ProcState) {
-        unsafe { (*self.p.as_ptr()).state = state };
+        unsafe {
+            (*self.p.as_ptr())
+                .state
+                .store(state.as_u8(), Ordering::Relaxed);
+        }
     }
 
     #[inline]
     pub(super) fn chan(&self) -> Option<WaitChannel> {
-        unsafe { (*self.p.as_ptr()).chan }
+        self.sched().chan
     }
 
     #[inline]
     pub(super) fn set_chan(&mut self, chan: Option<WaitChannel>) {
-        unsafe { (*self.p.as_ptr()).chan = chan };
+        self.sched_mut().chan = chan;
     }
 
     #[inline]
     pub(super) fn killed(&self) -> bool {
-        unsafe { (*self.p.as_ptr()).killed }
+        self.sched().killed
     }
 
     #[inline]
     pub(super) fn set_killed(&mut self, killed: bool) {
-        unsafe { (*self.p.as_ptr()).killed = killed };
+        self.sched_mut().killed = killed;
     }
 
     #[inline]
     pub(super) fn xstate(&self) -> c_int {
-        unsafe { (*self.p.as_ptr()).xstate }
+        self.sched().xstate
     }
 
     #[inline]
     pub(super) fn set_xstate(&mut self, xstate: c_int) {
-        unsafe { (*self.p.as_ptr()).xstate = xstate };
+        self.sched_mut().xstate = xstate;
     }
 
     #[inline]
     pub(super) fn pid(&self) -> c_int {
-        unsafe { (*self.p.as_ptr()).pid }
+        unsafe { (*self.p.as_ptr()).pid.load(Ordering::Relaxed) }
     }
 
     #[inline]
     pub(super) fn set_pid(&mut self, pid: c_int) {
-        unsafe { (*self.p.as_ptr()).pid = pid };
+        unsafe { (*self.p.as_ptr()).pid.store(pid, Ordering::Relaxed) };
     }
 
     #[inline]
     pub(super) fn parent(&self) -> Option<NonNull<Proc>> {
-        unsafe { (*self.p.as_ptr()).parent }
+        self.sched().parent
     }
 
     #[inline]
     pub(super) fn set_parent(&mut self, parent: Option<NonNull<Proc>>) {
-        unsafe { (*self.p.as_ptr()).parent = parent };
+        self.sched_mut().parent = parent;
+    }
+
+    #[inline]
+    pub(super) fn set_context(&mut self, context: Context) {
+        self.sched_mut().context = context;
+    }
+
+    #[inline]
+    pub(super) fn context_ptr(&self) -> *mut Context {
+        // SAFETY: the scheduling lock is held and `context` lives inside the
+        // locked `ProcSched` for the duration of the context-switch handoff.
+        unsafe { ptr::addr_of_mut!((*self.sched_ptr()).context) }
     }
 }
 
@@ -149,7 +184,6 @@ pub(crate) unsafe fn scheduler() -> ! {
         let mut found = false;
 
         for p in PROCS.iter() {
-            let p_ptr = p.as_ptr();
             let mut guard = ProcGuard::lock(p);
             if guard.state() != ProcState::Runnable {
                 continue;
@@ -157,12 +191,10 @@ pub(crate) unsafe fn scheduler() -> ! {
 
             guard.set_state(ProcState::Running);
             unsafe { (*c).set_proc(Some(p)) };
+            let proc_context = guard.context_ptr();
             guard.disarm();
             unsafe {
-                swtch(
-                    ptr::addr_of_mut!((*c).context),
-                    ptr::addr_of!((*p_ptr).context),
-                );
+                swtch(ptr::addr_of_mut!((*c).context), proc_context);
             }
             let guard = unsafe { ProcGuard::assume_locked(p) };
             unsafe {
@@ -180,7 +212,6 @@ pub(crate) unsafe fn scheduler() -> ! {
 }
 
 pub(super) unsafe fn sched(guard: ProcGuard) -> ProcGuard {
-    let p = guard.ptr();
     let p_slot = guard.p;
     let c = unsafe { mycpu().as_ptr() };
 
@@ -198,9 +229,10 @@ pub(super) unsafe fn sched(guard: ProcGuard) -> ProcGuard {
     }
 
     let intena = unsafe { (*c).intena() };
+    let proc_context = guard.context_ptr();
     guard.disarm();
     unsafe {
-        swtch(ptr::addr_of_mut!((*p).context), ptr::addr_of!((*c).context));
+        swtch(proc_context, ptr::addr_of!((*c).context));
         let guard = ProcGuard::assume_locked(p_slot);
         // A process can resume on a different hart after a context switch.
         (*mycpu().as_ptr()).set_intena(intena);

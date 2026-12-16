@@ -11,7 +11,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, Ordering};
 
 use crate::arch::riscv::{PGSIZE, PTE_R, PTE_W};
 use crate::error::{Errno, KResult};
@@ -24,10 +24,11 @@ use crate::mm::vm::{PageTable, UserAddr, UserSpace};
 use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
 use crate::proc::cpu::{mycpu, pop_off, push_off};
 use crate::proc::sched::{forkret, sched, wakeup, ProcGuard};
-use crate::string::{copy_cstr, cstr_as_str};
+use crate::string::cstr_as_str;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcState {
     Unused,
@@ -39,6 +40,24 @@ pub(crate) enum ProcState {
 }
 
 impl ProcState {
+    #[inline]
+    pub(super) const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub(super) fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Unused,
+            1 => Self::Used,
+            2 => Self::Sleeping,
+            3 => Self::Runnable,
+            4 => Self::Running,
+            5 => Self::Zombie,
+            _ => panic!("invalid process state"),
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Unused => "unused",
@@ -168,51 +187,100 @@ impl TrapframePage {
     }
 }
 
-// Process slots are laid out for raw scheduler access and assembly context.
-#[allow(dead_code)]
-pub struct Proc {
-    lock: SpinLock,
-    pub(super) state: ProcState,
+const NAME_LEN: usize = 16;
+
+/// Lock-free-readable diagnostic name storage.
+struct ProcName([AtomicU8; NAME_LEN]);
+
+impl ProcName {
+    const fn new() -> Self {
+        Self([const { AtomicU8::new(0) }; NAME_LEN])
+    }
+
+    fn snapshot(&self) -> [u8; NAME_LEN] {
+        let mut bytes = [0u8; NAME_LEN];
+        for (dst, src) in bytes.iter_mut().zip(self.0.iter()) {
+            *dst = src.load(Ordering::Relaxed);
+        }
+        bytes
+    }
+
+    fn store_bytes(&self, bytes: &[u8; NAME_LEN]) {
+        for (dst, src) in self.0.iter().zip(bytes.iter()) {
+            dst.store(*src, Ordering::Relaxed);
+        }
+    }
+
+    fn set_from(&self, name: &[u8]) {
+        let len = core::cmp::min(name.len(), NAME_LEN - 1);
+        for (i, dst) in self.0.iter().enumerate() {
+            dst.store(if i < len { name[i] } else { 0 }, Ordering::Relaxed);
+        }
+    }
+
+    fn clear(&self) {
+        for dst in &self.0 {
+            dst.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Scheduling state protected by the per-process spin lock.
+pub(super) struct ProcSched {
     pub(super) chan: Option<WaitChannel>,
     pub(super) killed: bool,
     pub(super) xstate: c_int,
-    pub(super) pid: c_int,
     pub(super) parent: Option<NonNull<Proc>>,
+    pub(super) context: Context,
+}
+
+impl ProcSched {
+    const fn new() -> Self {
+        Self {
+            chan: None,
+            killed: false,
+            xstate: 0,
+            parent: None,
+            context: Context::new(),
+        }
+    }
+}
+
+// Process slots are laid out for raw scheduler access and assembly context.
+#[allow(dead_code)]
+pub struct Proc {
+    sched: SpinLock<ProcSched>,
+    pub(super) state: AtomicU8,
+    pub(super) pid: AtomicI32,
     kstack: u64,
     space: Option<UserSpace>,
     trapframe: Option<TrapframePage>,
-    pub(super) context: Context,
     ofile: [Option<FileRef>; NOFILE],
     cwd: Option<InodeRef>,
-    name: [u8; 16],
+    name: ProcName,
 }
 
 impl Proc {
     const fn new() -> Self {
         Self {
-            lock: SpinLock::new(b"proc\0"),
-            state: ProcState::Unused,
-            chan: None,
-            killed: false,
-            xstate: 0,
-            pid: 0,
-            parent: None,
+            sched: SpinLock::new_with(b"proc\0", ProcSched::new()),
+            state: AtomicU8::new(ProcState::Unused.as_u8()),
+            pid: AtomicI32::new(0),
             kstack: 0,
             space: None,
             trapframe: None,
-            context: Context::new(),
             ofile: [const { None }; NOFILE],
             cwd: None,
-            name: [0; 16],
+            name: ProcName::new(),
         }
     }
 
-    /// Borrow the embedded spin lock for a process slot.
+    /// Borrow the embedded scheduling lock for a process slot.
     #[inline]
-    pub(super) fn lock_at(p: NonNull<Proc>) -> &'static SpinLock {
+    pub(super) fn lock_at(p: NonNull<Proc>) -> &'static SpinLock<ProcSched> {
         // SAFETY: process slots live in the static `PROCS` table for the
         // lifetime of the kernel.
-        unsafe { &*ptr::addr_of!((*p.as_ptr()).lock) }
+        unsafe { &*ptr::addr_of!((*p.as_ptr()).sched) }
     }
 }
 
@@ -238,7 +306,7 @@ impl CurrentProc {
 
     #[inline]
     pub(crate) fn pid(&self) -> c_int {
-        unsafe { (*self.ptr()).pid }
+        unsafe { (*self.ptr()).pid.load(Ordering::Relaxed) }
     }
 
     #[inline]
@@ -337,15 +405,12 @@ impl CurrentProc {
     }
 
     #[inline]
-    pub(crate) fn name(&self) -> &[u8] {
-        unsafe { &(*self.ptr()).name }
+    pub(crate) fn name(&self) -> [u8; NAME_LEN] {
+        unsafe { (*self.ptr()).name.snapshot() }
     }
 
     pub(crate) fn set_name(&mut self, name: &[u8]) {
-        let dst = unsafe { &mut (*self.ptr()).name };
-        dst.fill(0);
-        let len = core::cmp::min(name.len(), dst.len() - 1);
-        dst[..len].copy_from_slice(&name[..len]);
+        unsafe { (*self.ptr()).name.set_from(name) };
     }
 
     pub(crate) fn fd_get(&self, fd: c_int) -> Option<FileRef> {
@@ -465,7 +530,8 @@ pub(crate) unsafe fn procinit() {
     for (i, p) in PROCS.iter().enumerate() {
         let p = p.as_ptr();
         unsafe {
-            (*p).state = ProcState::Unused;
+            (*p).state
+                .store(ProcState::Unused.as_u8(), Ordering::Relaxed);
             (*p).kstack = kstack(i);
         }
     }
@@ -521,12 +587,13 @@ unsafe fn allocproc() -> Option<ProcGuard> {
             unsafe { freeproc(&mut guard) };
             return None;
         };
+        let mut context = Context::new();
+        context.ra = forkret as *const () as u64;
+        context.sp = unsafe { (*p).kstack + PGSIZE };
+        guard.set_context(context);
         unsafe {
             (*p).trapframe = Some(trapframe);
             (*p).space = Some(space);
-            (*p).context = Context::new();
-            (*p).context.ra = forkret as *const () as u64;
-            (*p).context.sp = (*p).kstack + PGSIZE;
         }
 
         return Some(guard);
@@ -542,7 +609,7 @@ unsafe fn freeproc(guard: &mut ProcGuard) {
 
     // SAFETY: the process slot is locked and no references to its owned fields
     // remain after the space and trapframe were taken above.
-    unsafe { (*p).name[0] = 0 };
+    unsafe { (*p).name.clear() };
     guard.set_pid(0);
     guard.set_chan(None);
     guard.set_killed(false);
@@ -611,9 +678,10 @@ pub(crate) fn fork(current: &mut CurrentProc) -> KResult<c_int> {
         }
         i += 1;
     }
+    let name = current.name();
     unsafe {
         (*np).cwd = current.dup_cwd();
-        copy_cstr(&mut (*np).name, current.name());
+        (*np).name.store_bytes(&name);
     }
 
     let pid = np_guard.pid();
@@ -753,12 +821,13 @@ pub(crate) unsafe fn procdump() {
 
     for p in PROCS.iter() {
         let p = p.as_ptr();
-        let state = unsafe { (*p).state };
+        let state = ProcState::from_u8(unsafe { (*p).state.load(Ordering::Relaxed) });
         if state == ProcState::Unused {
             continue;
         }
 
-        let name = cstr_as_str(unsafe { &(*p).name });
-        kprintln!("{} {} {}", unsafe { (*p).pid }, state.as_str(), name);
+        let name = unsafe { (*p).name.snapshot() };
+        let pid = unsafe { (*p).pid.load(Ordering::Relaxed) };
+        kprintln!("{} {} {}", pid, state.as_str(), cstr_as_str(&name));
     }
 }
