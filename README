@@ -63,6 +63,10 @@ Run both host and QEMU suites with "make test".  The QEMU suites are
 recovery tests); they can also be run individually with
 "python3 test-xv6.py usertests" and "python3 test-xv6.py crash".
 
+Run the complete check (format check, Clippy, host tests, and QEMU tests) with:
+
+    make check
+
 RUST PORT NOTES
 
 This tree is a Rust port of xv6's kernel and user programs.  The assembly

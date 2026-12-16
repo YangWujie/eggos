@@ -1,4 +1,12 @@
 //! Trap handling: user/kernel traps, timer ticks, and device interrupts.
+//!
+//! # Safety invariants
+//!
+//! These entry points are reached directly from `trampoline.S`/`kernelvec.S`
+//! on the current hart with the trapframe and trap vector invariants expected
+//! by the assembly trampoline. User traps run with the current process's
+//! page table active and its trapframe mapped at `TRAPFRAME`; interrupt state
+//! follows the xv6 trap protocol around each entry/return path.
 
 use core::ptr;
 
@@ -44,14 +52,18 @@ fn kernelvec_addr() -> u64 {
 }
 
 pub(crate) unsafe fn trapinithart() {
+    // SAFETY: installs the kernel trap vector for the current hart during
+    // boot/initialization.
     unsafe { w_stvec(kernelvec_addr()) };
 }
 
 pub(crate) unsafe extern "C" fn usertrap() -> u64 {
+    // SAFETY: entered from user mode via the trampoline with SPP clear.
     if unsafe { r_sstatus() } & SSTATUS_SPP != 0 {
         panic!("usertrap: not from user mode");
     }
 
+    // SAFETY: switch this hart from the user trampoline vector to kernelvec.
     unsafe { w_stvec(kernelvec_addr()) };
 
     let mut p = unsafe { myproc() };
@@ -113,15 +125,18 @@ pub(crate) unsafe fn prepare_return() {
     let mut p = unsafe { myproc() };
     let kstack = p.kstack();
 
+    // SAFETY: return setup runs on the current hart with traps disabled.
     unsafe { intr_off() };
 
     let trampoline_addr = ptr::addr_of!(trampoline) as u64;
     let uservec_addr = ptr::addr_of!(uservec) as u64;
     let trampoline_uservec = TRAMPOLINE + (uservec_addr - trampoline_addr);
+    // SAFETY: switch this hart to the user trampoline before `userret`.
     unsafe { w_stvec(trampoline_uservec) };
 
     let epc = {
         let trapframe = p.trapframe_mut();
+        // SAFETY: CSR reads/writes affect only the current hart's state.
         trapframe.kernel_satp = unsafe { r_satp() };
         trapframe.kernel_sp = kstack + PGSIZE;
         trapframe.kernel_trap = usertrap as *const () as u64;
@@ -132,6 +147,7 @@ pub(crate) unsafe fn prepare_return() {
     let mut x = unsafe { r_sstatus() };
     x &= !SSTATUS_SPP;
     x |= SSTATUS_SPIE;
+    // SAFETY: programming the current hart's sstatus/sepc for `userret`.
     unsafe {
         w_sstatus(x);
         w_sepc(epc);

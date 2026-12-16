@@ -28,6 +28,7 @@ static STACK0: Stack = Stack(UnsafeCell::new([0; PGSIZE as usize * NCPU]));
 
 /// Ask each hart to generate timer interrupts.
 fn timerinit() {
+    // SAFETY: machine-mode CSR setup during boot on the current hart.
     unsafe {
         w_menvcfg(r_menvcfg() | MENVCFG_STCE);
         w_mcounteren(r_mcounteren() | 2);
@@ -38,6 +39,9 @@ fn timerinit() {
 /// Called by `entry.S` in machine mode with a per-hart stack.
 #[no_mangle]
 pub extern "C" fn start() -> ! {
+    // SAFETY: the boot hart enters here in machine mode before Rust runtime
+    // initialization; CSR updates configure delegation, paging, and PMP for
+    // all harts before `mret` switches to supervisor mode.
     unsafe {
         // Set M Previous Privilege mode to Supervisor, for mret.
         let mut x = r_mstatus();

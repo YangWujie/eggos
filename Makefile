@@ -47,7 +47,7 @@ DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
 
 LDFLAGS = -z max-page-size=4096
 
-.PHONY: fmt clippy test-host test-qemu test clean qemu qemu-gdb check-qemu-version print-gdbport
+.PHONY: fmt fmt-check clippy test-host test-qemu test check clean qemu qemu-gdb check-qemu-version print-gdbport
 
 SHARED_SRCS = $(wildcard Cargo.toml Cargo.lock .cargo/config.toml shared/Cargo.toml shared/*.rs)
 KERNEL_SRCS = $(SHARED_SRCS) $(wildcard kernel/Cargo.toml kernel/*.rs kernel/*/*.rs)
@@ -163,6 +163,9 @@ check-qemu-version:
 fmt:
 	$(CARGO) fmt --all
 
+fmt-check:
+	$(CARGO) fmt --all -- --check
+
 clippy:
 	$(CARGO) clippy --target $(RUST_TARGET) -p xv6-kernel -p xv6user -p xv6-user -- -D warnings
 	$(CARGO) clippy -p xv6-shared -p mkfs -- -D warnings
@@ -175,3 +178,5 @@ test-qemu: $K/kernel fs.img
 	python3 test-xv6.py crash
 
 test: test-host test-qemu
+
+check: fmt-check clippy test
