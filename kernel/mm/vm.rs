@@ -293,9 +293,12 @@ impl UserSpace {
     }
 
     /// Grow the user address space to `newsz`, zeroing newly allocated pages.
-    pub(crate) fn uvmalloc(&mut self, newsz: u64, xperm: c_int) -> KResult<u64> {
+    pub(crate) fn uvmalloc(&mut self, newsz: u64, xperm: c_int) -> KResult<()> {
+        if newsz > TRAPFRAME {
+            return Err(Errno::Inval);
+        }
         if newsz < self.sz {
-            return Ok(self.sz);
+            return Ok(());
         }
 
         let oldsz = pg_round_up(self.sz);
@@ -330,13 +333,13 @@ impl UserSpace {
         }
 
         self.sz = newsz;
-        Ok(newsz)
+        Ok(())
     }
 
     /// Shrink the user address space to `newsz`, freeing fully unmapped pages.
-    pub(crate) fn uvmdealloc(&mut self, newsz: u64) -> u64 {
+    pub(crate) fn uvmdealloc(&mut self, newsz: u64) {
         if newsz >= self.sz {
-            return self.sz;
+            return;
         }
 
         let new_up = pg_round_up(newsz);
@@ -349,7 +352,6 @@ impl UserSpace {
             }
         }
         self.sz = newsz;
-        newsz
     }
 
     /// Copy the parent's user pages into a fresh destination user space.
