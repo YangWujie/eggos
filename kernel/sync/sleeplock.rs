@@ -15,9 +15,7 @@ struct SleepState {
     pid: c_int,
 }
 
-/// A sleeping lock, optionally protecting a value.
-///
-/// The default `T = ()` keeps the existing embedded inode locks unchanged.
+/// A sleeping lock protecting a value.
 pub struct Sleeplock<T = ()> {
     state: SpinLock<SleepState>,
     // Retained for diagnostics; not read on the lock hot path.
@@ -29,12 +27,6 @@ pub struct Sleeplock<T = ()> {
 // SAFETY: access to `data` is serialized by the sleeping lock, and `T: Send`
 // ensures transferring access to `data` across processes/harts is sound.
 unsafe impl<T: Send> Sync for Sleeplock<T> {}
-
-impl Sleeplock<()> {
-    pub(crate) const fn new(name: &'static [u8]) -> Self {
-        Self::new_with(name, ())
-    }
-}
 
 impl<T> Sleeplock<T> {
     /// Create a sleeping lock protecting `data`.
@@ -60,12 +52,32 @@ impl<T> Sleeplock<T> {
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
     pub fn lock(&self) -> SleepGuard<'_, T> {
-        // SAFETY: `SleepGuard` releases the lock exactly once on drop.
-        unsafe { self.acquire_raw() };
+        self.acquire();
         SleepGuard {
             lock: self,
             _not_send: PhantomData,
         }
+    }
+
+    /// Try to acquire the lock without sleeping.
+    ///
+    /// Returns `None` immediately if the lock is already held. This is for
+    /// paths that must inspect the protected data without ever sleeping
+    /// while holding another (spin)lock.
+    #[must_use = "the lock is released when the guard is dropped"]
+    pub fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
+        let mut st = self.state.lock();
+        if st.locked {
+            return None;
+        }
+        st.locked = true;
+        // SAFETY: called in current process context while acquiring a
+        // kernel sleeping lock.
+        st.pid = unsafe { myproc() }.pid();
+        Some(SleepGuard {
+            lock: self,
+            _not_send: PhantomData,
+        })
     }
 
     /// Return a raw pointer to the protected data.
@@ -78,7 +90,7 @@ impl<T> Sleeplock<T> {
         self.data.get()
     }
 
-    pub(crate) unsafe fn acquire_raw(&self) {
+    fn acquire(&self) {
         let mut st = self.state.lock();
         while st.locked {
             st = st.sleep(self.chan());
@@ -89,17 +101,11 @@ impl<T> Sleeplock<T> {
         st.pid = unsafe { myproc() }.pid();
     }
 
-    pub(crate) unsafe fn release_raw(&self) {
+    fn release(&self) {
         let mut st = self.state.lock();
         st.locked = false;
         st.pid = 0;
         wakeup(self.chan());
-    }
-
-    pub(crate) unsafe fn is_holding(&self) -> bool {
-        let st = self.state.lock();
-        // SAFETY: called in current process context to compare lock ownership.
-        st.locked && st.pid == unsafe { myproc() }.pid()
     }
 }
 
@@ -136,8 +142,8 @@ impl<T> core::ops::DerefMut for SleepGuard<'_, T> {
 
 impl<T> Drop for SleepGuard<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: every `SleepGuard` was created after `acquire_raw` and must
-        // release exactly one acquisition.
-        unsafe { self.lock.release_raw() };
+        // Every `SleepGuard` was created by `lock`/`try_lock` and releases
+        // exactly one acquisition here.
+        self.lock.release();
     }
 }
