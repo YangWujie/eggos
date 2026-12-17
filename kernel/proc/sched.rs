@@ -2,7 +2,6 @@
 
 use core::arch::asm;
 use core::ffi::c_int;
-use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,6 +14,7 @@ use crate::param::TRAMPOLINE;
 use crate::proc::cpu::mycpu;
 use crate::proc::exec::{load, ExecArgs};
 use crate::proc::process::{myproc, Context, CurrentProc, Proc, ProcSched, ProcState, PROCS};
+use crate::sync::spinlock::SpinGuard;
 use crate::sync::wait::WaitChannel;
 
 static FIRST_FORKRET: AtomicBool = AtomicBool::new(true);
@@ -32,56 +32,36 @@ extern "C" {
 /// context then reconstructs the guard with `assume_locked`.
 pub(super) struct ProcGuard {
     p: NonNull<Proc>,
-    _not_send: PhantomData<*mut ()>,
+    sched: SpinGuard<'static, ProcSched>,
 }
 
 impl ProcGuard {
     #[inline]
-    fn sched_ptr(&self) -> *mut ProcSched {
-        // SAFETY: `ProcGuard` owns the process's scheduling lock (including
-        // while disarmed across a context switch).
-        unsafe { Proc::lock_at(self.p).held_data_ptr() }
-    }
-
-    #[inline]
     fn sched(&self) -> &ProcSched {
-        // SAFETY: the scheduling lock is held by this guard.
-        unsafe { &*self.sched_ptr() }
+        &self.sched
     }
 
     #[inline]
     fn sched_mut(&mut self) -> &mut ProcSched {
-        // SAFETY: the scheduling lock is held exclusively by this guard.
-        unsafe { &mut *self.sched_ptr() }
+        &mut self.sched
     }
 
     pub(super) fn lock(p: NonNull<Proc>) -> Self {
-        // SAFETY: ProcGuard acquires the locking-protected ProcSched slot for this handoff guard.
-        unsafe { Proc::lock_at(p).acquire_raw() };
-        Self {
-            p,
-            _not_send: PhantomData,
-        }
+        let sched = Proc::lock_at(p).lock();
+        Self { p, sched }
     }
 
     pub(super) unsafe fn assume_locked(p: NonNull<Proc>) -> Self {
-        // SAFETY: checks ownership on a lock assumed held across a context switch.
-        if !unsafe { Proc::lock_at(p).is_holding() } {
-            panic!("ProcGuard::assume_locked: lock not held");
-        }
-        Self {
-            p,
-            _not_send: PhantomData,
-        }
+        // SAFETY: the caller transfers a held process lock across `swtch` on
+        // this hart with interrupts disabled.
+        let sched = unsafe { Proc::lock_at(p).assume_locked() };
+        Self { p, sched }
     }
 
     /// Give up the guard without unlocking for the handoff across `swtch`.
     pub(super) fn disarm(self) {
-        // SAFETY: checks ownership of the process slot lock before disarming the guard.
-        if !unsafe { Proc::lock_at(self.p).is_holding() } {
-            panic!("ProcGuard::disarm: lock not held");
-        }
-        core::mem::forget(self);
+        let Self { sched, .. } = self;
+        sched.disarm();
     }
 
     #[inline]
@@ -165,17 +145,12 @@ impl ProcGuard {
     }
 
     #[inline]
-    pub(super) fn context_ptr(&self) -> *mut Context {
-        // SAFETY: the scheduling lock is held and `context` lives inside the
-        // locked `ProcSched` for the duration of the context-switch handoff.
-        unsafe { ptr::addr_of_mut!((*self.sched_ptr()).context) }
-    }
-}
-
-impl Drop for ProcGuard {
-    fn drop(&mut self) {
-        // SAFETY: releases the process slot lock acquired by ProcGuard.
-        unsafe { Proc::lock_at(self.p).release_raw() };
+    pub(super) fn context_ptr(&mut self) -> *mut Context {
+        let sched: *mut ProcSched = self.sched_mut();
+        // SAFETY: `self.sched` holds the scheduling lock, so `sched` points at
+        // the live locked `ProcSched`; `context` is a valid field and the
+        // pointer is used only for the context-switch handoff before disarm.
+        unsafe { ptr::addr_of_mut!((*sched).context) }
     }
 }
 
@@ -227,7 +202,7 @@ pub(crate) unsafe fn scheduler() -> ! {
     }
 }
 
-pub(super) unsafe fn sched(guard: ProcGuard) -> ProcGuard {
+pub(super) unsafe fn sched(mut guard: ProcGuard) -> ProcGuard {
     let p_slot = guard.p;
     // SAFETY: selects the current hart's CPU slot for scheduler context switching.
     let c = unsafe { mycpu().as_ptr() };

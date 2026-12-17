@@ -54,19 +54,34 @@ impl<T> SpinLock<T> {
         }
     }
 
-    /// Return a raw pointer to the protected data.
+    /// Reconstruct a guard for a lock already owned by the current hart.
+    ///
+    /// This is for the scheduler's manual lock handoff across `swtch`.
     ///
     /// # Safety
     ///
-    /// The caller must hold this lock (or have exclusive single-owner access)
-    /// before dereferencing the pointer. This exists for the scheduler's
-    /// manual lock handoff across `swtch`.
-    pub(crate) unsafe fn held_data_ptr(&self) -> *mut T {
-        self.data.get()
+    /// The current hart must already own this lock's acquisition, with
+    /// interrupts disabled and no other guard for the lock alive. The
+    /// acquisition's `push_off()` must still be active on this hart; dropping
+    /// the returned guard releases that existing acquisition and balances its
+    /// interrupt-disabling nesting.
+    #[must_use = "the lock is released when the guard is dropped"]
+    pub(crate) unsafe fn assume_locked(&self) -> SpinGuard<'_, T> {
+        // SAFETY: the caller guarantees this hart owns the acquisition with
+        // interrupts disabled, so the ownership check is valid.
+        if !unsafe { self.is_holding() } {
+            panic!("assume_locked: lock not held");
+        }
+        SpinGuard {
+            lock: self,
+            _not_send: PhantomData,
+        }
     }
 
-    /// Acquire the lock without creating a guard (for lock transfers across `swtch`).
-    pub(crate) unsafe fn acquire_raw(&self) {
+    /// Acquire the lock without creating a guard.
+    ///
+    /// Callers must pair this with `release_raw` on the same hart.
+    unsafe fn acquire_raw(&self) {
         // SAFETY: disabling interrupts on the current hart is required before
         // spin-lock acquisition and balanced by release_raw.
         unsafe { push_off() };
@@ -86,7 +101,7 @@ impl<T> SpinLock<T> {
     }
 
     /// Release a lock previously acquired with `acquire_raw`.
-    pub(crate) unsafe fn release_raw(&self) {
+    unsafe fn release_raw(&self) {
         // SAFETY: the caller holds a raw lock acquisition on this hart.
         if !unsafe { self.is_holding() } {
             panic!("release");
@@ -114,6 +129,20 @@ pub struct SpinGuard<'a, T = ()> {
 }
 
 impl<T> SpinGuard<'_, T> {
+    /// Give up this guard without releasing the lock, for handoff across `swtch`.
+    ///
+    /// The lock and its interrupt-disable nesting remain owned by the current
+    /// hart; the receiving context must reconstruct a guard with
+    /// [`SpinLock::assume_locked`] before accessing the protected data.
+    pub(crate) fn disarm(self) {
+        // SAFETY: this guard represents a live acquisition on the current
+        // hart, so its ownership check runs with interrupts disabled.
+        if !unsafe { self.lock.is_holding() } {
+            panic!("SpinGuard::disarm: lock not held");
+        }
+        core::mem::forget(self);
+    }
+
     /// Atomically release the lock, sleep on `chan`, and re-acquire the lock.
     #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
     pub(crate) fn sleep(self, chan: WaitChannel) -> Self {
@@ -149,8 +178,9 @@ impl<T> core::ops::DerefMut for SpinGuard<'_, T> {
 
 impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: every `SpinGuard` was created after `acquire_raw` and must
-        // release exactly one acquisition.
+        // SAFETY: every `SpinGuard` represents one acquisition owned by this
+        // hart, created by `lock` or reconstructed by `assume_locked`, and
+        // must release exactly one acquisition here.
         unsafe { self.lock.release_raw() };
     }
 }
