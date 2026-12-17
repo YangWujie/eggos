@@ -3,12 +3,12 @@
 use core::ffi::c_int;
 
 use crate::fs::bio::bread;
-use crate::fs::log::{initlog, log_write};
+use crate::fs::log::{initlog, log_write, log_write_with_access, Txn, TxnAccess};
 use crate::fs_layout::{Superblock, BPB, NDIRECT, NINDIRECT};
 use crate::kprintln;
 use crate::sync::once::OnceInit;
 
-use super::inode::{ireclaim, update_inode, InodeData};
+use super::inode::{ireclaim, update_inode_with_access, InodeData};
 
 static SB: OnceInit<Superblock> = OnceInit::new();
 
@@ -51,14 +51,14 @@ pub(crate) unsafe fn fsinit(dev: c_int) {
     ireclaim(dev);
 }
 
-fn bzero(dev: u32, bno: u32) {
+fn bzero(dev: u32, bno: u32, txn: &Txn) {
     validate_data_block(bno, "bzero");
     let mut bp = bread(dev, bno);
     bp.zero();
-    log_write(&mut bp);
+    log_write(&mut bp, txn);
 }
 
-fn balloc(dev: u32) -> Option<u32> {
+fn balloc(dev: u32, txn: &Txn) -> Option<u32> {
     let sbp = sb();
     let mut b = 0u32;
 
@@ -72,9 +72,9 @@ fn balloc(dev: u32) -> Option<u32> {
 
             if bp.data()[idx] & m == 0 {
                 bp.data_mut()[idx] |= m;
-                log_write(&mut bp);
+                log_write(&mut bp, txn);
                 drop(bp);
-                bzero(dev, b + bi);
+                bzero(dev, b + bi, txn);
                 return Some(b + bi);
             }
             bi += 1;
@@ -87,7 +87,7 @@ fn balloc(dev: u32) -> Option<u32> {
     None
 }
 
-fn bfree(dev: u32, b: u32) {
+fn bfree(dev: u32, b: u32, access: TxnAccess<'_>) {
     validate_data_block(b, "bfree");
     let mut bp = bread(dev, bblock(b));
     let bi = b % BPB;
@@ -99,17 +99,49 @@ fn bfree(dev: u32, b: u32) {
     }
 
     bp.data_mut()[idx] &= !m;
-    log_write(&mut bp);
+    log_write_with_access(&mut bp, access);
 }
 
-pub(super) fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
+pub(super) fn bmap_read_locked(cache: &InodeData, bn: u32) -> Option<u32> {
+    let dev = cache.dev;
+
+    if bn < NDIRECT as u32 {
+        let addr = cache.addrs[bn as usize];
+        if addr == 0 {
+            return None;
+        }
+        validate_data_block(addr, "bmap read");
+        return Some(addr);
+    }
+
+    let bn = bn - NDIRECT as u32;
+    if bn < NINDIRECT as u32 {
+        let indirect = cache.addrs[NDIRECT];
+        if indirect == 0 {
+            return None;
+        }
+        validate_data_block(indirect, "bmap read");
+        let bp = bread(dev, indirect);
+        let offset = bn as usize * core::mem::size_of::<u32>();
+        let addr = bp.read_at::<u32>(offset);
+        if addr == 0 {
+            return None;
+        }
+        validate_data_block(addr, "bmap read");
+        return Some(addr);
+    }
+
+    panic!("bmap: out of range");
+}
+
+pub(super) fn bmap_locked(cache: &mut InodeData, bn: u32, txn: &Txn) -> Option<u32> {
     let dev = cache.dev;
 
     if bn < NDIRECT as u32 {
         let idx = bn as usize;
         let mut addr = cache.addrs[idx];
         if addr == 0 {
-            let a = balloc(dev)?;
+            let a = balloc(dev, txn)?;
             addr = a;
             cache.addrs[idx] = addr;
         } else {
@@ -122,7 +154,7 @@ pub(super) fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
     if bn < NINDIRECT as u32 {
         let mut addr = cache.addrs[NDIRECT];
         if addr == 0 {
-            let a = balloc(dev)?;
+            let a = balloc(dev, txn)?;
             addr = a;
             cache.addrs[NDIRECT] = addr;
         } else {
@@ -133,10 +165,10 @@ pub(super) fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
         let offset = bn as usize * core::mem::size_of::<u32>();
         let mut addr = bp.read_at::<u32>(offset);
         if addr == 0 {
-            let new_addr = balloc(dev)?;
+            let new_addr = balloc(dev, txn)?;
             addr = new_addr;
             bp.write_at(offset, addr);
-            log_write(&mut bp);
+            log_write(&mut bp, txn);
         } else {
             validate_data_block(addr, "bmap");
         }
@@ -146,13 +178,13 @@ pub(super) fn bmap_locked(cache: &mut InodeData, bn: u32) -> Option<u32> {
     panic!("bmap: out of range");
 }
 
-pub(super) fn itrunc_locked(cache: &mut InodeData) {
+pub(super) fn itrunc_locked(cache: &mut InodeData, access: TxnAccess<'_>) {
     let dev = cache.dev;
 
     for i in 0..NDIRECT {
         let addr = cache.addrs[i];
         if addr != 0 {
-            bfree(dev, addr);
+            bfree(dev, addr, access);
             cache.addrs[i] = 0;
         }
     }
@@ -165,15 +197,15 @@ pub(super) fn itrunc_locked(cache: &mut InodeData) {
         while j < NINDIRECT {
             let addr = bp.read_at::<u32>(j * core::mem::size_of::<u32>());
             if addr != 0 {
-                bfree(dev, addr);
+                bfree(dev, addr, access);
             }
             j += 1;
         }
         drop(bp);
-        bfree(dev, indirect);
+        bfree(dev, indirect, access);
         cache.addrs[NDIRECT] = 0;
     }
 
     cache.size = 0;
-    update_inode(cache);
+    update_inode_with_access(cache, access);
 }

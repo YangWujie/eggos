@@ -1,6 +1,7 @@
 //! Simple write-ahead logging for filesystem transactions.
 
 use core::ffi::c_int;
+use core::marker::PhantomData;
 
 use crate::error::KResult;
 use crate::fs::bio::{bread, BufGuard};
@@ -177,11 +178,43 @@ impl Txn {
         begin_op();
         Txn(())
     }
+
+    /// Borrow a transaction capability for mutating VFS operations.
+    #[inline]
+    pub(crate) fn access(&self) -> TxnAccess<'_> {
+        TxnAccess {
+            _borrow: PhantomData,
+        }
+    }
 }
 
 impl Drop for Txn {
     fn drop(&mut self) {
         end_op();
+    }
+}
+
+/// Proof that a log transaction is active.
+///
+/// Normal callers obtain this from [`Txn::access`]; the runtime-checked
+/// constructor exists only for the `iput` Drop path.
+#[derive(Clone, Copy)]
+pub(crate) struct TxnAccess<'a> {
+    _borrow: PhantomData<&'a Txn>,
+}
+
+impl TxnAccess<'_> {
+    /// Construct a runtime-checked transaction capability for the `iput` Drop path.
+    ///
+    /// # Safety
+    ///
+    /// Only the documented `iput` / inode-release Drop path may use this after
+    /// confirming that its caller has an active transaction. Normal code must
+    /// pass `&Txn` to the checked APIs.
+    pub(crate) unsafe fn runtime_checked() -> Self {
+        Self {
+            _borrow: PhantomData,
+        }
     }
 }
 
@@ -210,7 +243,11 @@ fn commit(dev: u32, start: c_int, lh: &Logheader) {
     }
 }
 
-pub(crate) fn log_write(bp: &mut BufGuard) {
+pub(crate) fn log_write(bp: &mut BufGuard, txn: &Txn) {
+    log_write_with_access(bp, txn.access());
+}
+
+pub(super) fn log_write_with_access(bp: &mut BufGuard, _access: TxnAccess<'_>) {
     let mut log = LOG.lock();
 
     let count = header_len(&log.lh);

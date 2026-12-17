@@ -158,7 +158,7 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
     };
 
     if omode & O_TRUNC != 0 && ip.kind() == InodeKind::File {
-        ip.truncate();
+        ip.truncate(&_txn);
     }
 
     let is_device = ip.kind() == InodeKind::Device;

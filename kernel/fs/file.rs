@@ -324,8 +324,13 @@ impl FileRef {
                     let _txn = Txn::begin();
                     let mut ilock = ip.lock();
                     let off = self.offset();
-                    let r =
-                        ilock.write_user(current, addr.wrapping_add(i as u64), off, chunk_u32)?;
+                    let r = ilock.write_user(
+                        current,
+                        addr.wrapping_add(i as u64),
+                        off,
+                        chunk_u32,
+                        &_txn,
+                    )?;
                     if r > 0 {
                         self.set_offset(off + r);
                     }

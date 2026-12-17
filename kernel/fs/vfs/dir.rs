@@ -22,10 +22,10 @@ impl LockedInode<'_> {
         Ok(de)
     }
 
-    fn write_dirent(&mut self, de: &Dirent, off: u32) -> KResult<()> {
+    fn write_dirent(&mut self, de: &Dirent, off: u32, txn: &Txn) -> KResult<()> {
         let n = core::mem::size_of::<Dirent>();
         // SAFETY: `Dirent` is fully initialized POD with no padding bytes.
-        if self.write_kernel(unsafe { bytes_of(de) }, off)? != n as u32 {
+        if self.write_kernel(unsafe { bytes_of(de) }, off, txn)? != n as u32 {
             return Err(Errno::Fault);
         }
         Ok(())
@@ -58,7 +58,7 @@ impl LockedInode<'_> {
         None
     }
 
-    fn link(&mut self, name: &[u8], inum: u32) -> KResult<()> {
+    fn link(&mut self, name: &[u8], inum: u32, txn: &Txn) -> KResult<()> {
         if self.lookup(name).is_some() {
             return Err(Errno::Fault);
         }
@@ -81,7 +81,7 @@ impl LockedInode<'_> {
         fill_name(&mut de.name, name);
         de.inum = inum as u16;
 
-        if self.write_dirent(&de, off).is_err() {
+        if self.write_dirent(&de, off, txn).is_err() {
             return Err(Errno::Fault);
         }
 
@@ -89,15 +89,15 @@ impl LockedInode<'_> {
     }
 }
 
-fn rollback_link(ip: &InodeRef) -> KResult<()> {
+fn rollback_link(ip: &InodeRef, txn: &Txn) -> KResult<()> {
     let mut ilock = ip.lock();
     let nlink = ilock.nlink();
     ilock.set_nlink(nlink - 1);
-    ilock.update();
+    ilock.update(txn);
     Err(Errno::Fault)
 }
 
-pub(crate) fn link(current: &CurrentProc, old: &[u8], new: &[u8], _txn: &Txn) -> KResult<()> {
+pub(crate) fn link(current: &CurrentProc, old: &[u8], new: &[u8], txn: &Txn) -> KResult<()> {
     let ip = namei(old, current).ok_or(Errno::Fault)?;
 
     let (ip_dev, ip_inum) = {
@@ -108,21 +108,21 @@ pub(crate) fn link(current: &CurrentProc, old: &[u8], new: &[u8], _txn: &Txn) ->
 
         let nlink = ilock.nlink();
         ilock.set_nlink(nlink + 1);
-        ilock.update();
+        ilock.update(txn);
         (ilock.dev(), ilock.inum())
     };
 
     let mut name = [0u8; DIRSIZ];
     let Some(dp) = nameiparent(new, current, &mut name) else {
-        return rollback_link(&ip);
+        return rollback_link(&ip, txn);
     };
 
     {
         let mut dlock = dp.lock();
-        if dlock.nlink() == 0 || dlock.dev() != ip_dev || dlock.link(&name, ip_inum).is_err() {
+        if dlock.nlink() == 0 || dlock.dev() != ip_dev || dlock.link(&name, ip_inum, txn).is_err() {
             drop(dlock);
             drop(dp);
-            return rollback_link(&ip);
+            return rollback_link(&ip, txn);
         }
     }
 
@@ -146,7 +146,7 @@ fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
     true
 }
 
-pub(crate) fn unlink(current: &CurrentProc, path: &[u8], _txn: &Txn) -> KResult<()> {
+pub(crate) fn unlink(current: &CurrentProc, path: &[u8], txn: &Txn) -> KResult<()> {
     let mut name = [0u8; DIRSIZ];
     let dp = nameiparent(path, current, &mut name).ok_or(Errno::Fault)?;
 
@@ -166,21 +166,21 @@ pub(crate) fn unlink(current: &CurrentProc, path: &[u8], _txn: &Txn) -> KResult<
         return Err(Errno::Fault);
     }
 
-    if dlock.write_dirent(&Dirent::default(), off).is_err() {
+    if dlock.write_dirent(&Dirent::default(), off, txn).is_err() {
         panic!("unlink: writei");
     }
 
     if ilock.kind() == InodeKind::Directory {
         let nlink = dlock.nlink();
         dlock.set_nlink(nlink - 1);
-        dlock.update();
+        dlock.update(txn);
     }
     drop(dlock);
     drop(dp);
 
     let nlink = ilock.nlink();
     ilock.set_nlink(nlink - 1);
-    ilock.update();
+    ilock.update(txn);
     Ok(())
 }
 
@@ -190,7 +190,7 @@ pub(crate) fn create(
     kind: InodeKind,
     major: i16,
     minor: i16,
-    _txn: &Txn,
+    txn: &Txn,
 ) -> Option<LockedInodeRef> {
     let mut name = [0u8; DIRSIZ];
     let dp = nameiparent(path, current, &mut name)?;
@@ -216,38 +216,38 @@ pub(crate) fn create(
         return None;
     }
 
-    let ip = ialloc(dlock.dev(), kind)?;
+    let ip = ialloc(dlock.dev(), kind, txn)?;
     let mut ip = ip.lock_owned();
     ip.set_device(major, minor);
     ip.set_nlink(1);
-    ip.update();
+    ip.update(txn);
 
     let mut cleanup = false;
     if kind == InodeKind::Directory {
         let inum = ip.inum();
         let parent_inum = dlock.inum();
-        if ip.link(b".", inum).is_err() || ip.link(b"..", parent_inum).is_err() {
+        if ip.link(b".", inum, txn).is_err() || ip.link(b"..", parent_inum, txn).is_err() {
             cleanup = true;
         }
     }
 
     if !cleanup {
         let inum = ip.inum();
-        if dlock.link(&name, inum).is_err() {
+        if dlock.link(&name, inum, txn).is_err() {
             cleanup = true;
         }
     }
 
     if cleanup {
         ip.set_nlink(0);
-        ip.update();
+        ip.update(txn);
         return None;
     }
 
     if kind == InodeKind::Directory {
         let nlink = dlock.nlink();
         dlock.set_nlink(nlink + 1);
-        dlock.update();
+        dlock.update(txn);
     }
 
     drop(dlock);

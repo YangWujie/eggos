@@ -5,7 +5,7 @@ use core::ffi::c_int;
 use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
-use crate::fs::log::{log_write, Txn};
+use crate::fs::log::{log_write, log_write_with_access, Txn, TxnAccess};
 use crate::fs_layout::{
     dinode_offset, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT, T_DEVICE, T_DIR, T_FILE,
 };
@@ -16,7 +16,7 @@ use crate::proc::process::CurrentProc;
 use crate::sync::sleeplock::{SleepGuard, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
-use super::blocks::{bmap_locked, iblock, itrunc_locked, sb};
+use super::blocks::{bmap_locked, bmap_read_locked, iblock, itrunc_locked, sb};
 
 #[derive(Clone, Copy)]
 struct InodeMeta {
@@ -152,7 +152,7 @@ pub(super) fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     })
 }
 
-pub(super) fn ialloc(dev: u32, kind: InodeKind) -> Option<InodeRef> {
+pub(super) fn ialloc(dev: u32, kind: InodeKind, txn: &Txn) -> Option<InodeRef> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -167,7 +167,7 @@ pub(super) fn ialloc(dev: u32, kind: InodeKind) -> Option<InodeRef> {
                 ..Dinode::default()
             };
             bp.write_at(offset, fresh);
-            log_write(&mut bp);
+            log_write(&mut bp, txn);
             drop(bp);
             return iget(dev, inum);
         }
@@ -179,7 +179,7 @@ pub(super) fn ialloc(dev: u32, kind: InodeKind) -> Option<InodeRef> {
     None
 }
 
-pub(super) fn update_inode(cache: &InodeData) {
+fn update_inode_with(cache: &InodeData, access: TxnAccess<'_>) {
     let dinode = Dinode {
         kind: cache.kind.expect("valid inode kind").as_raw(),
         major: cache.major,
@@ -191,7 +191,15 @@ pub(super) fn update_inode(cache: &InodeData) {
 
     let mut bp = bread(cache.dev, iblock(cache.inum));
     bp.write_at(dinode_offset(cache.inum), dinode);
-    log_write(&mut bp);
+    log_write_with_access(&mut bp, access);
+}
+
+pub(super) fn update_inode(cache: &InodeData, txn: &Txn) {
+    update_inode_with(cache, txn.access());
+}
+
+pub(super) fn update_inode_with_access(cache: &InodeData, access: TxnAccess<'_>) {
+    update_inode_with(cache, access);
 }
 
 fn idup(id: InodeId) -> InodeId {
@@ -327,12 +335,12 @@ impl<'a> LockedInode<'a> {
         self.lock.minor = minor;
     }
 
-    pub(super) fn update(&self) {
-        update_inode(&self.lock);
+    pub(super) fn update(&self, txn: &Txn) {
+        update_inode(&self.lock, txn);
     }
 
-    pub(crate) fn truncate(&mut self) {
-        itrunc_locked(&mut self.lock);
+    pub(crate) fn truncate(&mut self, txn: &Txn) {
+        itrunc_locked(&mut self.lock, txn.access());
     }
 
     pub(crate) fn stat(&self, st: &mut Stat) {
@@ -361,7 +369,7 @@ impl<'a> LockedInode<'a> {
 
         let mut tot = 0u32;
         while tot < n {
-            let Some(addr) = bmap_locked(&mut self.lock, off / BSIZE) else {
+            let Some(addr) = bmap_read_locked(&self.lock, off / BSIZE) else {
                 break;
             };
             let bp = bread(self.dev(), addr);
@@ -383,7 +391,7 @@ impl<'a> LockedInode<'a> {
         Ok(tot)
     }
 
-    fn write_impl<F>(&mut self, mut off: u32, n: u32, mut copy_in: F) -> KResult<u32>
+    fn write_impl<F>(&mut self, mut off: u32, n: u32, mut copy_in: F, txn: &Txn) -> KResult<u32>
     where
         F: FnMut(usize, &mut [u8]) -> KResult<()>,
     {
@@ -398,7 +406,7 @@ impl<'a> LockedInode<'a> {
 
         let mut tot = 0u32;
         while tot < n {
-            let Some(addr) = bmap_locked(&mut self.lock, off / BSIZE) else {
+            let Some(addr) = bmap_locked(&mut self.lock, off / BSIZE, txn) else {
                 break;
             };
             let mut bp = bread(self.dev(), addr);
@@ -410,11 +418,11 @@ impl<'a> LockedInode<'a> {
             };
 
             if copy_in(tot as usize, dst).is_err() {
-                log_write(&mut bp);
+                log_write(&mut bp, txn);
                 break;
             }
 
-            log_write(&mut bp);
+            log_write(&mut bp, txn);
             tot += m;
             off += m;
         }
@@ -422,7 +430,7 @@ impl<'a> LockedInode<'a> {
         if off > self.size() {
             self.lock.size = off;
         }
-        self.update();
+        self.update(txn);
 
         Ok(tot)
     }
@@ -451,16 +459,21 @@ impl<'a> LockedInode<'a> {
         })
     }
 
-    pub(crate) fn write_kernel(&mut self, src: &[u8], off: u32) -> KResult<u32> {
+    pub(crate) fn write_kernel(&mut self, src: &[u8], off: u32, txn: &Txn) -> KResult<u32> {
         let n = u32::try_from(src.len()).map_err(|_| Errno::Inval)?;
-        self.write_impl(off, n, |copied, dst| {
-            let end = copied.checked_add(dst.len()).ok_or(Errno::Fault)?;
-            let Some(part) = src.get(copied..end) else {
-                return Err(Errno::Fault);
-            };
-            dst.copy_from_slice(part);
-            Ok(())
-        })
+        self.write_impl(
+            off,
+            n,
+            |copied, dst| {
+                let end = copied.checked_add(dst.len()).ok_or(Errno::Fault)?;
+                let Some(part) = src.get(copied..end) else {
+                    return Err(Errno::Fault);
+                };
+                dst.copy_from_slice(part);
+                Ok(())
+            },
+            txn,
+        )
     }
 
     pub(crate) fn write_user(
@@ -469,10 +482,14 @@ impl<'a> LockedInode<'a> {
         src: UserAddr,
         off: u32,
         n: u32,
+        txn: &Txn,
     ) -> KResult<u32> {
-        self.write_impl(off, n, |copied, dst| {
-            current.copyin(src.wrapping_add(copied as u64), dst)
-        })
+        self.write_impl(
+            off,
+            n,
+            |copied, dst| current.copyin(src.wrapping_add(copied as u64), dst),
+            txn,
+        )
     }
 }
 
@@ -508,13 +525,13 @@ impl LockedInodeRef {
     }
 }
 
-fn ifree(dev: u32, inum: u32) {
+fn ifree(dev: u32, inum: u32, access: TxnAccess<'_>) {
     let mut bp = bread(dev, iblock(inum));
     let offset = dinode_offset(inum);
     let mut dinode = bp.read_at::<Dinode>(offset);
     dinode.kind = 0;
     bp.write_at(offset, dinode);
-    log_write(&mut bp);
+    log_write_with_access(&mut bp, access);
 }
 
 fn iput(id: InodeId) {
@@ -552,7 +569,11 @@ fn iput(id: InodeId) {
 
     drop(meta);
 
-    itrunc_locked(&mut cache);
+    // SAFETY: `iput` is the single runtime-checked Drop path; callers keep a
+    // `Txn` active whenever the last inode reference may be released, and
+    // `log_write_with_access` still verifies `outstanding` at runtime.
+    let access = unsafe { TxnAccess::runtime_checked() };
+    itrunc_locked(&mut cache, access);
     cache.valid = false;
     drop(cache);
 
@@ -567,7 +588,7 @@ fn iput(id: InodeId) {
     };
 
     if became_empty {
-        ifree(dev, inum);
+        ifree(dev, inum, access);
     }
 }
 
