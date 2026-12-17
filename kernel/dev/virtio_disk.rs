@@ -9,18 +9,20 @@ use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 
 use crate::arch::mmio::Mmio;
-use crate::arch::riscv::{io_fence, PGSIZE as PGSIZE_U64};
-use crate::fs::bio::{DmaBlock, DmaWait};
+use crate::arch::riscv::io_fence;
+use crate::fs::bio::DmaBlock;
 use crate::fs_layout::BSIZE as BSIZE_U32;
-use crate::mm::kalloc::PhysPage;
 use crate::param::VIRTIO0;
 use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
+mod queue;
+
+use queue::{VirtqDesc, Virtqueue, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+
 const NUM: usize = 8;
 const BSIZE: usize = BSIZE_U32 as usize;
-const PAGE_SIZE: usize = PGSIZE_U64 as usize;
 const REGS: Mmio = Mmio::new(VIRTIO0);
 
 const VIRTIO_MMIO_MAGIC_VALUE: usize = 0x000;
@@ -51,165 +53,6 @@ const VIRTIO_CONFIG_S_FEATURES_OK: u32 = 8;
 
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;
-
-const VRING_DESC_F_NEXT: u16 = 1;
-const VRING_DESC_F_WRITE: u16 = 2;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtqDesc {
-    addr: u64,
-    len: u32,
-    flags: u16,
-    next: u16,
-}
-
-#[repr(C)]
-struct VirtqAvail {
-    flags: u16,
-    idx: u16,
-    ring: [u16; NUM],
-    unused: u16,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtqUsedElem {
-    id: u32,
-    len: u32,
-}
-
-#[repr(C)]
-struct VirtqUsed {
-    flags: u16,
-    idx: u16,
-    ring: [VirtqUsedElem; NUM],
-}
-
-const _: () = assert!(core::mem::offset_of!(VirtqAvail, flags) == 0);
-const _: () = assert!(core::mem::offset_of!(VirtqAvail, idx) == 2);
-const _: () = assert!(core::mem::offset_of!(VirtqAvail, ring) == 4);
-const _: () = assert!(core::mem::offset_of!(VirtqUsed, flags) == 0);
-const _: () = assert!(core::mem::offset_of!(VirtqUsed, idx) == 2);
-const _: () = assert!(core::mem::offset_of!(VirtqUsed, ring) == 4);
-const _: () = assert!(core::mem::size_of::<VirtqDesc>() * NUM <= PAGE_SIZE);
-const _: () = assert!(core::mem::size_of::<VirtqAvail>() <= PAGE_SIZE);
-const _: () = assert!(core::mem::size_of::<VirtqUsed>() <= PAGE_SIZE);
-
-/// Owned descriptor ring page with typed volatile element access.
-struct DescRing {
-    page: PhysPage,
-}
-
-impl DescRing {
-    fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
-        page.zero();
-        Self { page }
-    }
-
-    #[inline]
-    fn addr(&self) -> u64 {
-        self.page.addr()
-    }
-
-    fn read(&self, i: usize) -> VirtqDesc {
-        assert!(i < NUM, "virtio desc index");
-        let offset = i * core::mem::size_of::<VirtqDesc>();
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
-        // SAFETY: `i < NUM` and layout assertions keep the pointer within the
-        // owned ring page; volatile access shares the descriptor with the device.
-        unsafe { read_volatile(ptr.cast::<VirtqDesc>()) }
-    }
-
-    fn write(&mut self, i: usize, desc: VirtqDesc) {
-        assert!(i < NUM, "virtio desc index");
-        let offset = i * core::mem::size_of::<VirtqDesc>();
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
-        // SAFETY: `i < NUM` and layout assertions keep the pointer within the
-        // owned ring page; volatile access shares the descriptor with the device.
-        unsafe { write_volatile(ptr.cast::<VirtqDesc>(), desc) };
-    }
-}
-
-/// Owned available ring page with typed volatile field access.
-struct AvailRing {
-    page: PhysPage,
-}
-
-impl AvailRing {
-    fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
-        page.zero();
-        Self { page }
-    }
-
-    #[inline]
-    fn addr(&self) -> u64 {
-        self.page.addr()
-    }
-
-    fn idx(&self) -> u16 {
-        let offset = core::mem::offset_of!(VirtqAvail, idx);
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
-        // SAFETY: offset/layout assertions keep this within the owned ring page;
-        // the index is shared with the device and read with a volatile load.
-        unsafe { read_volatile(ptr.cast::<u16>()) }
-    }
-
-    fn set_idx(&mut self, idx: u16) {
-        let offset = core::mem::offset_of!(VirtqAvail, idx);
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
-        // SAFETY: offset/layout assertions keep this within the owned ring page;
-        // the index is shared with the device and written with a volatile store.
-        unsafe { write_volatile(ptr.cast::<u16>(), idx) };
-    }
-
-    fn write_head(&mut self, slot: usize, head: u16) {
-        assert!(slot < NUM, "virtio avail head");
-        let offset = core::mem::offset_of!(VirtqAvail, ring) + slot * core::mem::size_of::<u16>();
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
-        // SAFETY: `slot < NUM` and layout assertions keep this within the owned
-        // ring page; the entry is shared with the device via volatile access.
-        unsafe { write_volatile(ptr.cast::<u16>(), head) };
-    }
-}
-
-/// Owned used ring page with typed volatile element access.
-struct UsedRing {
-    page: PhysPage,
-}
-
-impl UsedRing {
-    fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
-        page.zero();
-        Self { page }
-    }
-
-    #[inline]
-    fn addr(&self) -> u64 {
-        self.page.addr()
-    }
-
-    fn idx(&self) -> u16 {
-        let offset = core::mem::offset_of!(VirtqUsed, idx);
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
-        // SAFETY: offset/layout assertions keep this within the owned ring page;
-        // the device-written index is observed with a volatile read.
-        unsafe { read_volatile(ptr.cast::<u16>()) }
-    }
-
-    fn read_elem(&self, slot: usize) -> VirtqUsedElem {
-        assert!(slot < NUM, "virtio used slot");
-        let offset =
-            core::mem::offset_of!(VirtqUsed, ring) + slot * core::mem::size_of::<VirtqUsedElem>();
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
-        // SAFETY: `slot < NUM` and layout assertions keep this within the owned
-        // ring page; the device-written entry is observed with a volatile read.
-        unsafe { read_volatile(ptr.cast::<VirtqUsedElem>()) }
-    }
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -288,158 +131,33 @@ impl DmaSlots {
     }
 }
 
-/// Owned virtqueue pages and descriptor-ring state.
-///
-/// All methods require exclusive access through the disk lock guard, which is
-/// enforced by keeping this type private to the driver and inside `DiskState`.
-struct Virtqueue {
-    desc: DescRing,
-    avail: AvailRing,
-    used: UsedRing,
-    free: [bool; NUM],
-    used_idx: u16,
-}
-
-impl Virtqueue {
-    fn allocate() -> Self {
-        Self {
-            desc: DescRing::allocate(),
-            avail: AvailRing::allocate(),
-            used: UsedRing::allocate(),
-            free: [true; NUM],
-            used_idx: 0,
-        }
-    }
-
-    #[inline]
-    fn desc_addr(&self) -> u64 {
-        self.desc.addr()
-    }
-
-    #[inline]
-    fn avail_addr(&self) -> u64 {
-        self.avail.addr()
-    }
-
-    #[inline]
-    fn used_addr(&self) -> u64 {
-        self.used.addr()
-    }
-
-    fn alloc_desc(&mut self) -> Option<usize> {
-        for (i, slot) in self.free.iter_mut().enumerate() {
-            if *slot {
-                *slot = false;
-                return Some(i);
-            }
-        }
-        None
-    }
-
-    fn write_desc(&mut self, i: usize, desc: VirtqDesc) {
-        self.desc.write(i, desc);
-    }
-
-    fn read_desc(&self, i: usize) -> VirtqDesc {
-        self.desc.read(i)
-    }
-
-    fn free_desc(&mut self, i: usize) {
-        if i >= NUM {
-            panic!("free_desc 1");
-        }
-        if self.free[i] {
-            panic!("free_desc 2");
-        }
-
-        self.write_desc(
-            i,
-            VirtqDesc {
-                addr: 0,
-                len: 0,
-                flags: 0,
-                next: 0,
-            },
-        );
-        self.free[i] = true;
-        wakeup(free_chan());
-    }
-
-    fn free_chain(&mut self, mut i: usize) {
-        loop {
-            let desc = self.read_desc(i);
-            self.free_desc(i);
-            if desc.flags & VRING_DESC_F_NEXT != 0 {
-                i = desc.next as usize;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn alloc3_desc(&mut self) -> Option<[usize; 3]> {
-        let mut idx = [0usize; 3];
-        let mut i = 0usize;
-        while i < 3 {
-            match self.alloc_desc() {
-                Some(id) => idx[i] = id,
-                None => {
-                    for &prev in &idx[..i] {
-                        self.free_desc(prev);
-                    }
-                    return None;
-                }
-            }
-            i += 1;
-        }
-        Some(idx)
-    }
-
-    fn publish_avail(&mut self, head: u16) {
-        assert!((head as usize) < NUM, "virtio avail head");
-        let avail_idx = self.avail.idx();
-        let slot = (avail_idx as usize) % NUM;
-        self.avail.write_head(slot, head);
-        // SAFETY: ordering fence between ring entry write and index publish.
-        unsafe { io_fence() };
-        self.avail.set_idx(avail_idx.wrapping_add(1));
-        // SAFETY: ordering fence after publishing the available index.
-        unsafe { io_fence() };
-    }
-
-    fn next_used(&mut self) -> Option<VirtqUsedElem> {
-        if self.used_idx == self.used.idx() {
-            return None;
-        }
-        // SAFETY: ordering fence before reading device-written used entries.
-        unsafe { io_fence() };
-        let slot = (self.used_idx as usize) % NUM;
-        let elem = self.used.read_elem(slot);
-        self.used_idx = self.used_idx.wrapping_add(1);
-        Some(elem)
-    }
-}
-
 struct DiskState {
     queue: Option<Virtqueue>,
-    inflight: [Option<DmaWait>; NUM],
+    inflight: [Option<DmaBlock>; NUM],
+    channels: [u8; NUM],
 }
 
 // SAFETY: `DiskState` is only accessed while holding the VirtIO disk lock;
-// the virtqueue pages and DMA wait tokens refer to kernel physical addresses
-// valid across harts.
+// the virtqueue pages, in-flight DMA tokens, and channel tokens refer to
+// kernel addresses valid across harts.
 unsafe impl Send for DiskState {}
 
 impl DiskState {
     const fn new() -> Self {
         Self {
             queue: None,
-            inflight: [None; NUM],
+            inflight: [const { None }; NUM],
+            channels: [0; NUM],
         }
     }
 
     fn queue_mut(&mut self) -> &mut Virtqueue {
         self.queue.as_mut().expect("virtio disk queue")
+    }
+
+    #[inline]
+    fn wait_chan(&self, slot: usize) -> WaitChannel {
+        WaitChannel::from_ref(&self.channels[slot])
     }
 }
 
@@ -534,7 +252,6 @@ pub(crate) unsafe fn virtio_disk_init() {
 pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     let sector = b.sector();
     let data_addr = b.data_addr();
-    let wait = b.into_wait();
     let mut disk = VIRTIO_DISK.state.lock();
 
     let [i0, i1, i2] = loop {
@@ -585,18 +302,18 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
         );
     }
 
-    wait.mark_disk(true);
-    disk.inflight[i0] = Some(wait);
+    disk.inflight[i0] = Some(b);
+    let chan = disk.wait_chan(i0);
 
     disk.queue_mut().publish_avail(i0 as u16);
     REGS.write_u32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
-    while wait.disk_pending() {
-        disk = disk.sleep(wait.chan());
+    while disk.inflight[i0].is_some() {
+        disk = disk.sleep(chan);
     }
 
-    disk.inflight[i0] = None;
     disk.queue_mut().free_chain(i0);
+    wakeup(free_chan());
 }
 
 pub(crate) unsafe fn virtio_disk_intr() {
@@ -617,10 +334,9 @@ pub(crate) unsafe fn virtio_disk_intr() {
             panic!("virtio_disk_intr status");
         }
 
-        let Some(wait) = disk.inflight[id] else {
+        let Some(_block) = disk.inflight[id].take() else {
             panic!("virtio_disk_intr inflight");
         };
-        wait.mark_disk(false);
-        wakeup(wait.chan());
+        wakeup(disk.wait_chan(id));
     }
 }

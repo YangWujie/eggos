@@ -1,14 +1,12 @@
 //! Buffer cache.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::dev::virtio_disk::virtio_disk_rw;
 use crate::fs_layout::{Dinode, Dirent, Logheader, Superblock, BSIZE as BSIZE_U32};
 use crate::param::NBUF;
 use crate::sync::sleeplock::{SleepGuard, Sleeplock};
 use crate::sync::spinlock::SpinLock;
-use crate::sync::wait::WaitChannel;
 
 const BSIZE: usize = BSIZE_U32 as usize;
 const HEAD: usize = NBUF;
@@ -47,7 +45,6 @@ struct BufData {
 
 struct Buf {
     lock: Sleeplock<BufData>,
-    disk: AtomicBool,
 }
 
 impl Buf {
@@ -62,7 +59,6 @@ impl Buf {
                     data: BlockData([0; BSIZE]),
                 },
             ),
-            disk: AtomicBool::new(false),
         }
     }
 }
@@ -203,7 +199,6 @@ impl BufGuard {
         // without creating a reference to it.
         let addr = unsafe { ptr::addr_of!((*data_ptr).data).cast::<u8>() as u64 };
         DmaBlock {
-            id: self.id,
             addr,
             sector: self.lock.blockno as u64 * (BSIZE as u64 / 512),
         }
@@ -320,10 +315,10 @@ pub(crate) fn bread(dev: u32, blockno: u32) -> BufGuard {
 ///
 /// The handle is only created by the buffer cache while the buffer's sleep
 /// lock is held, snapshots the payload address and sector, and is consumed by
-/// the VirtIO driver for one request. The creating `BufGuard` remains alive
-/// (holding the sleeplock) for the duration of the request.
+/// the VirtIO driver for one request. The driver retains it as the in-flight
+/// token until the interrupt completes the DMA request; the creating
+/// `BufGuard` remains alive (holding the sleeplock) for the duration.
 pub(crate) struct DmaBlock {
-    id: BufId,
     addr: u64,
     sector: u64,
 }
@@ -337,33 +332,5 @@ impl DmaBlock {
     #[inline]
     pub(crate) fn sector(&self) -> u64 {
         self.sector
-    }
-
-    #[inline]
-    pub(crate) fn into_wait(self) -> DmaWait {
-        DmaWait { id: self.id }
-    }
-}
-
-/// A copyable wait token for a buffer with an outstanding DMA request.
-#[derive(Clone, Copy)]
-pub(crate) struct DmaWait {
-    id: BufId,
-}
-
-impl DmaWait {
-    #[inline]
-    pub(crate) fn chan(&self) -> WaitChannel {
-        WaitChannel::from_ref(self.id.slot())
-    }
-
-    #[inline]
-    pub(crate) fn mark_disk(&self, pending: bool) {
-        self.id.slot().disk.store(pending, Ordering::Release);
-    }
-
-    #[inline]
-    pub(crate) fn disk_pending(&self) -> bool {
-        self.id.slot().disk.load(Ordering::Acquire)
     }
 }
