@@ -1,4 +1,4 @@
-//! In-memory inode table, references, locks, and directory inode operations.
+//! In-memory inode table, references, locks, and inode data operations.
 
 use core::ffi::c_int;
 
@@ -6,14 +6,11 @@ use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::log::{log_write, Txn};
-use crate::fs_layout::{
-    compare_names, dinode_offset, fill_name, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT, T_DIR,
-};
+use crate::fs_layout::{dinode_offset, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT};
 use crate::kprintln;
 use crate::mm::vm::UserAddr;
 use crate::param::NINODE;
 use crate::proc::process::CurrentProc;
-use crate::string::{bytes_mut_of, bytes_of};
 use crate::sync::sleeplock::{SleepGuard, Sleeplock};
 use crate::sync::spinlock::SpinLock;
 
@@ -126,7 +123,7 @@ pub(super) fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     })
 }
 
-pub(crate) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
+pub(super) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -290,17 +287,17 @@ impl<'a> LockedInode<'a> {
     }
 
     #[inline]
-    pub(crate) fn set_nlink(&mut self, nlink: i16) {
+    pub(super) fn set_nlink(&mut self, nlink: i16) {
         self.lock.nlink = nlink;
     }
 
     #[inline]
-    pub(crate) fn set_device(&mut self, major: i16, minor: i16) {
+    pub(super) fn set_device(&mut self, major: i16, minor: i16) {
         self.lock.major = major;
         self.lock.minor = minor;
     }
 
-    pub(crate) fn update(&self) {
+    pub(super) fn update(&self) {
         update_inode(&self.lock);
     }
 
@@ -446,82 +443,6 @@ impl<'a> LockedInode<'a> {
         self.write_impl(off, n, |copied, dst| {
             current.copyin(src.wrapping_add(copied as u64), dst)
         })
-    }
-
-    pub(crate) fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
-        let mut de = Dirent::default();
-        let n = core::mem::size_of::<Dirent>();
-        // SAFETY: `Dirent` is a fixed-size POD on-disk struct with no padding.
-        if self.read_kernel(unsafe { bytes_mut_of(&mut de) }, off)? != n as u32 {
-            return Err(Errno::Fault);
-        }
-        Ok(de)
-    }
-
-    pub(crate) fn write_dirent(&mut self, de: &Dirent, off: u32) -> KResult<()> {
-        let n = core::mem::size_of::<Dirent>();
-        // SAFETY: `Dirent` is fully initialized POD with no padding bytes.
-        if self.write_kernel(unsafe { bytes_of(de) }, off)? != n as u32 {
-            return Err(Errno::Fault);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn lookup(&mut self, name: &[u8]) -> Option<(InodeRef, u32)> {
-        if self.kind() != T_DIR {
-            panic!("dirlookup not DIR");
-        }
-
-        let size = self.size();
-        let mut off = 0u32;
-        while off < size {
-            let de = match self.read_dirent(off) {
-                Ok(de) => de,
-                Err(_) => panic!("dirlookup read"),
-            };
-
-            if de.inum != 0 && compare_names(name, &de.name).is_eq() {
-                let inum = de.inum as u32;
-                if inum >= sb().ninodes {
-                    return None;
-                }
-                return iget(self.dev(), inum).map(|ip| (ip, off));
-            }
-
-            off += core::mem::size_of::<Dirent>() as u32;
-        }
-
-        None
-    }
-
-    pub(crate) fn link(&mut self, name: &[u8], inum: u32) -> KResult<()> {
-        if self.lookup(name).is_some() {
-            return Err(Errno::Fault);
-        }
-
-        let mut de = Dirent::default();
-        let mut off = 0u32;
-        let size = self.size();
-        let n = core::mem::size_of::<Dirent>() as u32;
-        while off < size {
-            de = match self.read_dirent(off) {
-                Ok(de) => de,
-                Err(_) => panic!("dirlink read"),
-            };
-            if de.inum == 0 {
-                break;
-            }
-            off += n;
-        }
-
-        fill_name(&mut de.name, name);
-        de.inum = inum as u16;
-
-        if self.write_dirent(&de, off).is_err() {
-            return Err(Errno::Fault);
-        }
-
-        Ok(())
     }
 }
 

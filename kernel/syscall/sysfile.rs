@@ -7,10 +7,10 @@ use crate::error::{Errno, KResult};
 use crate::fs::file::{reserve_file_slot, FileKind};
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
-use crate::fs::vfs::{ialloc, namei, nameiparent, InodeRef, LockedInode, LockedInodeRef};
-use crate::fs_layout::{name_eq, Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE};
+use crate::fs::vfs::{dir, namei};
+use crate::fs_layout::{T_DEVICE, T_DIR, T_FILE};
 use crate::mm::kalloc::PhysPage;
-use crate::param::{MAXARG, MAXPATH, NDEV, NLINK_MAX, NOFILE};
+use crate::param::{MAXARG, MAXPATH, NDEV, NOFILE};
 use crate::proc::exec::{load, ExecArgs};
 use crate::proc::process::CurrentProc;
 use crate::syscall::dispatch::{arg_addr, arg_i32, arg_str, fetchaddr};
@@ -101,179 +101,26 @@ pub(crate) fn sys_fstat(current: &mut CurrentProc) -> KResult<u64> {
     Ok(0)
 }
 
-fn rollback_link(ip: &InodeRef) -> KResult<u64> {
-    let mut ilock = ip.lock();
-    let nlink = ilock.nlink();
-    ilock.set_nlink(nlink - 1);
-    ilock.update();
-    Err(Errno::Fault)
-}
-
 pub(crate) fn sys_link(current: &mut CurrentProc) -> KResult<u64> {
     let mut old = [0u8; MAXPATH];
     let mut new = [0u8; MAXPATH];
-    let mut name = [0u8; DIRSIZ];
 
     arg_str(current, 0, &mut old)?;
     arg_str(current, 1, &mut new)?;
 
     let _txn = Txn::begin();
-    let ip = namei(&old, current).ok_or(Errno::Fault)?;
-
-    let (ip_dev, ip_inum) = {
-        let mut ilock = ip.lock();
-        if ilock.kind() == T_DIR || ilock.nlink() == NLINK_MAX {
-            return Err(Errno::Fault);
-        }
-
-        let nlink = ilock.nlink();
-        ilock.set_nlink(nlink + 1);
-        ilock.update();
-        (ilock.dev(), ilock.inum())
-    };
-
-    let Some(dp) = nameiparent(&new, current, &mut name) else {
-        return rollback_link(&ip);
-    };
-
-    {
-        let mut dlock = dp.lock();
-        if dlock.nlink() == 0 || dlock.dev() != ip_dev || dlock.link(&name, ip_inum).is_err() {
-            drop(dlock);
-            drop(dp);
-            return rollback_link(&ip);
-        }
-    }
-
+    dir::link(current, &old, &new, &_txn)?;
     Ok(0)
-}
-
-fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
-    let n = core::mem::size_of::<Dirent>() as u32;
-    let mut off = 2 * n;
-    let size = dp.size();
-    while off < size {
-        let de = match dp.read_dirent(off) {
-            Ok(de) => de,
-            Err(_) => panic!("isdirempty: readi"),
-        };
-        if de.inum != 0 {
-            return false;
-        }
-        off += n;
-    }
-    true
 }
 
 pub(crate) fn sys_unlink(current: &mut CurrentProc) -> KResult<u64> {
     let mut path = [0u8; MAXPATH];
-    let mut name = [0u8; DIRSIZ];
 
     arg_str(current, 0, &mut path)?;
 
     let _txn = Txn::begin();
-    let dp = nameiparent(&path, current, &mut name).ok_or(Errno::Fault)?;
-
-    let mut dlock = dp.lock();
-
-    if name_eq(&name, b".") || name_eq(&name, b"..") {
-        return Err(Errno::Fault);
-    }
-
-    let (ip, off) = dlock.lookup(&name).ok_or(Errno::Fault)?;
-
-    let mut ilock = ip.lock();
-    if ilock.nlink() < 1 {
-        panic!("unlink: nlink < 1");
-    }
-    if ilock.kind() == T_DIR && !isdirempty_inode(&mut ilock) {
-        return Err(Errno::Fault);
-    }
-
-    if dlock.write_dirent(&Dirent::default(), off).is_err() {
-        panic!("unlink: writei");
-    }
-
-    if ilock.kind() == T_DIR {
-        let nlink = dlock.nlink();
-        dlock.set_nlink(nlink - 1);
-        dlock.update();
-    }
-    drop(dlock);
-    drop(dp);
-
-    let nlink = ilock.nlink();
-    ilock.set_nlink(nlink - 1);
-    ilock.update();
+    dir::unlink(current, &path, &_txn)?;
     Ok(0)
-}
-
-fn create(
-    current: &CurrentProc,
-    path: &[u8],
-    kind: i16,
-    major: i16,
-    minor: i16,
-) -> Option<LockedInodeRef> {
-    let mut name = [0u8; DIRSIZ];
-    let dp = nameiparent(path, current, &mut name)?;
-
-    let mut dlock = dp.lock();
-    if dlock.nlink() == 0 {
-        return None;
-    }
-    if kind == T_DIR && dlock.nlink() == NLINK_MAX {
-        return None;
-    }
-
-    if let Some((ip, _)) = dlock.lookup(&name) {
-        drop(dlock);
-        drop(dp);
-        let ilock = ip.lock_owned();
-        let existing_kind = ilock.kind();
-        if kind == T_FILE && (existing_kind == T_FILE || existing_kind == T_DEVICE) {
-            return Some(ilock);
-        }
-        return None;
-    }
-
-    let ip = ialloc(dlock.dev(), kind)?;
-    let mut ip = ip.lock_owned();
-    ip.set_device(major, minor);
-    ip.set_nlink(1);
-    ip.update();
-
-    let mut cleanup = false;
-    if kind == T_DIR {
-        let inum = ip.inum();
-        let parent_inum = dlock.inum();
-        if ip.link(b".", inum).is_err() || ip.link(b"..", parent_inum).is_err() {
-            cleanup = true;
-        }
-    }
-
-    if !cleanup {
-        let inum = ip.inum();
-        if dlock.link(&name, inum).is_err() {
-            cleanup = true;
-        }
-    }
-
-    if cleanup {
-        ip.set_nlink(0);
-        ip.update();
-        return None;
-    }
-
-    if kind == T_DIR {
-        let nlink = dlock.nlink();
-        dlock.set_nlink(nlink + 1);
-        dlock.update();
-    }
-
-    drop(dlock);
-    drop(dp);
-    Some(ip)
 }
 
 pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
@@ -284,7 +131,7 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
     let _txn = Txn::begin();
 
     let mut ip = if omode & O_CREATE != 0 {
-        create(current, &path, T_FILE, 0, 0).ok_or(Errno::Fault)?
+        dir::create(current, &path, T_FILE, 0, 0, &_txn).ok_or(Errno::Fault)?
     } else {
         namei(&path, current).ok_or(Errno::Fault)?.lock_owned()
     };
@@ -339,7 +186,8 @@ pub(crate) fn sys_mkdir(current: &mut CurrentProc) -> KResult<u64> {
     arg_str(current, 0, &mut path)?;
     let _txn = Txn::begin();
 
-    let _ip = create(current, &path, T_DIR, 0, 0).ok_or(Errno::Fault)?;
+    let ip = dir::create(current, &path, T_DIR, 0, 0, &_txn).ok_or(Errno::Fault)?;
+    drop(ip);
     Ok(0)
 }
 
@@ -353,7 +201,9 @@ pub(crate) fn sys_mknod(current: &mut CurrentProc) -> KResult<u64> {
     }
 
     let _txn = Txn::begin();
-    let _ip = create(current, &path, T_DEVICE, major as i16, minor as i16).ok_or(Errno::Fault)?;
+    let ip = dir::create(current, &path, T_DEVICE, major as i16, minor as i16, &_txn)
+        .ok_or(Errno::Fault)?;
+    drop(ip);
     Ok(0)
 }
 

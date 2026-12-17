@@ -68,7 +68,7 @@ pub(crate) fn namei(path: &[u8], current: &CurrentProc) -> Option<InodeRef> {
     namex(path, Some(current), false, &mut name)
 }
 
-pub(crate) fn nameiparent(
+pub(super) fn nameiparent(
     path: &[u8],
     current: &CurrentProc,
     name: &mut [u8; DIRSIZ],
