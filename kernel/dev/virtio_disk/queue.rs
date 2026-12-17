@@ -1,4 +1,7 @@
 //! Virtqueue ring pages and descriptor-chain management.
+//!
+//! Ring element accesses use raw pointers from `PhysPage::as_ptr` instead of
+//! page-wide slices, because the device concurrently shares these pages by DMA.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -73,7 +76,7 @@ impl DescRing {
     fn read(&self, i: usize) -> VirtqDesc {
         assert!(i < NUM, "virtio desc index");
         let offset = i * core::mem::size_of::<VirtqDesc>();
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: `i < NUM` and layout assertions keep the pointer within the
         // owned ring page; volatile access shares the descriptor with the device.
         unsafe { read_volatile(ptr.cast::<VirtqDesc>()) }
@@ -82,7 +85,7 @@ impl DescRing {
     fn write(&mut self, i: usize, desc: VirtqDesc) {
         assert!(i < NUM, "virtio desc index");
         let offset = i * core::mem::size_of::<VirtqDesc>();
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: `i < NUM` and layout assertions keep the pointer within the
         // owned ring page; volatile access shares the descriptor with the device.
         unsafe { write_volatile(ptr.cast::<VirtqDesc>(), desc) };
@@ -108,7 +111,7 @@ impl AvailRing {
 
     fn idx(&self) -> u16 {
         let offset = core::mem::offset_of!(VirtqAvail, idx);
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: offset/layout assertions keep this within the owned ring page;
         // the index is shared with the device and read with a volatile load.
         unsafe { read_volatile(ptr.cast::<u16>()) }
@@ -116,7 +119,7 @@ impl AvailRing {
 
     fn set_idx(&mut self, idx: u16) {
         let offset = core::mem::offset_of!(VirtqAvail, idx);
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: offset/layout assertions keep this within the owned ring page;
         // the index is shared with the device and written with a volatile store.
         unsafe { write_volatile(ptr.cast::<u16>(), idx) };
@@ -125,7 +128,7 @@ impl AvailRing {
     fn write_head(&mut self, slot: usize, head: u16) {
         assert!(slot < NUM, "virtio avail head");
         let offset = core::mem::offset_of!(VirtqAvail, ring) + slot * core::mem::size_of::<u16>();
-        let ptr = self.page.bytes_mut().as_mut_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: `slot < NUM` and layout assertions keep this within the owned
         // ring page; the entry is shared with the device via volatile access.
         unsafe { write_volatile(ptr.cast::<u16>(), head) };
@@ -151,7 +154,7 @@ impl UsedRing {
 
     fn idx(&self) -> u16 {
         let offset = core::mem::offset_of!(VirtqUsed, idx);
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: offset/layout assertions keep this within the owned ring page;
         // the device-written index is observed with a volatile read.
         unsafe { read_volatile(ptr.cast::<u16>()) }
@@ -161,7 +164,7 @@ impl UsedRing {
         assert!(slot < NUM, "virtio used slot");
         let offset =
             core::mem::offset_of!(VirtqUsed, ring) + slot * core::mem::size_of::<VirtqUsedElem>();
-        let ptr = self.page.bytes().as_ptr().wrapping_add(offset);
+        let ptr = self.page.as_ptr().wrapping_add(offset);
         // SAFETY: `slot < NUM` and layout assertions keep this within the owned
         // ring page; the device-written entry is observed with a volatile read.
         unsafe { read_volatile(ptr.cast::<VirtqUsedElem>()) }
