@@ -139,9 +139,9 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
     let mut cons = CONS.lock();
 
     match c {
-        // SAFETY: ^P is handled from the UART interrupt path and procdump is
-        // an intentionally lock-free diagnostic dump of process state fields.
-        CTRL_P => unsafe { procdump() },
+        // ^P is handled from the UART interrupt path; procdump reads only
+        // lock-free atomic diagnostic fields.
+        CTRL_P => procdump(),
         CTRL_U => {
             while cons.e != cons.w
                 && cons.buf[cons.e.wrapping_sub(1) as usize % INPUT_BUF_SIZE] != b'\n'

@@ -792,8 +792,8 @@ pub(crate) fn kill(pid: c_int) -> KResult<()> {
 /// Print a lock-free diagnostic snapshot of live process slots (^P handler).
 ///
 /// This is intentionally called without acquiring process locks so the UART
-/// interrupt path cannot deadlock; fields are read only for display.
-pub(crate) unsafe fn procdump() {
+/// interrupt path cannot deadlock; all fields read are atomic diagnostics.
+pub(crate) fn procdump() {
     kprintln!();
 
     for p in PROCS.iter() {
