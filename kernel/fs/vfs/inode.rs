@@ -8,7 +8,7 @@ use crate::fs::bio::bread;
 use crate::fs::log::{log_write, Txn};
 use crate::fs_layout::{dinode_offset, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT};
 use crate::kprintln;
-use crate::mm::vm::UserAddr;
+use crate::mm::UserAddr;
 use crate::param::NINODE;
 use crate::proc::process::CurrentProc;
 use crate::sync::sleeplock::{SleepGuard, Sleeplock};

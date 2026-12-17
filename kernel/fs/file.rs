@@ -9,7 +9,7 @@ use crate::fs::log::Txn;
 use crate::fs::pipe::PipeEnd;
 use crate::fs::vfs::InodeRef;
 use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
-use crate::mm::vm::UserAddr;
+use crate::mm::UserAddr;
 use crate::param::{NDEV, NFILE};
 use crate::proc::process::CurrentProc;
 use crate::sync::spinlock::SpinLock;

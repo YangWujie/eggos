@@ -42,7 +42,11 @@ pub mod kernel_main;
 
 pub mod mm {
     pub mod kalloc;
-    pub mod vm;
+    mod pagetable;
+    mod userspace;
+
+    pub(crate) use pagetable::{kvminit, kvminithart, PtePerm};
+    pub(crate) use userspace::{UserAddr, UserSpace};
 }
 
 pub mod param;

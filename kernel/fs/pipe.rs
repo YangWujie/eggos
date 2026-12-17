@@ -5,7 +5,7 @@ use core::ptr::{self, NonNull};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{reserve_file_slot, FileKind, FileRef};
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::UserAddr;
+use crate::mm::UserAddr;
 use crate::param::PIPESIZE;
 use crate::proc::process::CurrentProc;
 use crate::proc::sched::wakeup;

@@ -16,13 +16,13 @@ use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, Ordering};
 
-use crate::arch::riscv::{PGSIZE, PTE_W};
+use crate::arch::riscv::PGSIZE;
 use crate::error::{Errno, KResult};
 use crate::fs::file::FileRef;
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei_root, InodeRef};
 use crate::kprintln;
-use crate::mm::vm::{UserAddr, UserSpace};
+use crate::mm::{PtePerm, UserAddr, UserSpace};
 use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
 use crate::proc::cpu::{mycpu, pop_off, push_off};
 use crate::proc::sched::{forkret, sched, wakeup, ProcGuard};
@@ -604,7 +604,7 @@ pub(crate) fn growproc(current: &mut CurrentProc, n: c_int) -> KResult<()> {
         if newsz > TRAPFRAME {
             return Err(Errno::Inval);
         }
-        current.space_mut().uvmalloc(newsz, PTE_W as c_int)?;
+        current.space_mut().uvmalloc(newsz, PtePerm::W)?;
     } else if n < 0 {
         let shrink = (n as i64).unsigned_abs();
         let sz = current.sz();

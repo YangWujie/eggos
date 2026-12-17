@@ -9,7 +9,7 @@ use crate::dev::virtio_disk::virtio_disk_init;
 use crate::fs::bio::binit;
 use crate::kprintln;
 use crate::mm::kalloc::kinit;
-use crate::mm::vm::{kvminit, kvminithart};
+use crate::mm::{kvminit, kvminithart};
 use crate::proc::cpu::cpuid;
 use crate::proc::process::{procinit, userinit};
 use crate::proc::sched::scheduler;

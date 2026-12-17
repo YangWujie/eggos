@@ -2,13 +2,13 @@
 
 use core::ffi::c_int;
 
-use crate::arch::riscv::{pg_round_up_checked, PGSIZE, PTE_W, PTE_X};
+use crate::arch::riscv::{pg_round_up_checked, PGSIZE};
 use crate::elf::{validate_elf_header, validate_load_segment, Elfhdr, Proghdr, ELF_PROG_LOAD};
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
-use crate::fs::vfs::{namei, LockedInode};
+use crate::fs::vfs::namei;
 use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::{UserAddr, UserSpace};
+use crate::mm::{PtePerm, UserAddr, UserSpace};
 use crate::param::{MAXARG, TRAPFRAME, USERSTACK};
 use crate::proc::process::CurrentProc;
 use crate::string::{bytes_mut_of, c_str_len};
@@ -47,43 +47,15 @@ impl ExecArgs {
     }
 }
 
-fn flags2perm(flags: c_int) -> c_int {
-    let mut perm = 0u64;
+fn flags2perm(flags: c_int) -> PtePerm {
+    let mut perm = PtePerm::NONE;
     if flags & 0x1 != 0 {
-        perm = PTE_X;
+        perm = perm.union(PtePerm::X);
     }
     if flags & 0x2 != 0 {
-        perm |= PTE_W;
+        perm = perm.union(PtePerm::W);
     }
-    perm as c_int
-}
-
-unsafe fn loadseg(
-    space: &UserSpace,
-    va: u64,
-    ip: &mut LockedInode<'_>,
-    offset: u32,
-    sz: u32,
-) -> KResult<()> {
-    let mut i = 0u32;
-    while i < sz {
-        let va = va.checked_add(i as u64).ok_or(Errno::Fault)?;
-        // SAFETY: `space` is the new page table created for this exec and `va`
-        // is within a validated loadable segment mapping.
-        let pa = space.walkaddr(va).ok_or(Errno::Fault)?;
-        let n = core::cmp::min(sz - i, PGSIZE as u32);
-        let off = offset.checked_add(i).ok_or(Errno::Fault)?;
-        // SAFETY: `uvmalloc` mapped this fresh page writable for the segment;
-        // `n <= PGSIZE` and no other reference to the page exists yet.
-        let page = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, n as usize) };
-
-        if ip.read_kernel(page, off)? != n {
-            return Err(Errno::Fault);
-        }
-        i = i.checked_add(PGSIZE as u32).ok_or(Errno::Fault)?;
-    }
-
-    Ok(())
+    perm
 }
 
 pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> KResult<c_int> {
@@ -133,18 +105,16 @@ pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> K
                     .uvmalloc(seg.end, perm)
                     .map_err(|_| Errno::Fault)?;
 
-                // SAFETY: `loadseg` fills pages in the same private new
-                // address space for this validated segment.
-                unsafe {
-                    loadseg(
-                        &new_space,
-                        seg.vaddr,
-                        &mut ilock,
-                        seg.file_off,
-                        seg.file_size,
-                    )
-                }
-                .map_err(|_| Errno::Fault)?;
+                new_space
+                    .write_segment_pages(seg.vaddr, seg.file_size, |segment_off, page| {
+                        let off = seg.file_off.checked_add(segment_off).ok_or(Errno::Fault)?;
+                        if ilock.read_kernel(page, off)? != page.len() as u32 {
+                            Err(Errno::Fault)
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .map_err(|_| Errno::Fault)?;
             }
 
             let next_off = off
@@ -166,7 +136,7 @@ pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> K
         return Err(Errno::Fault);
     }
     new_space
-        .uvmalloc(stack_end, PTE_W as c_int)
+        .uvmalloc(stack_end, PtePerm::W)
         .map_err(|_| Errno::Fault)?;
     let sz = new_space.sz();
     new_space.uvmclear(sz - (USERSTACK + 1) * PGSIZE);

@@ -9,7 +9,7 @@ use crate::abi::{
 };
 use crate::error::KResult;
 use crate::kprintln;
-use crate::mm::vm::UserAddr;
+use crate::mm::UserAddr;
 use crate::proc::process::CurrentProc;
 use crate::string::cstr_as_str;
 
