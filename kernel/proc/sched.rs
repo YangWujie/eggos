@@ -285,6 +285,16 @@ pub(crate) unsafe fn forkret() {
     unsafe { f(satp) };
 }
 
+/// Register `chan` as the current process's wait channel.
+///
+/// This is an implementation detail of [`SpinGuard::sleep`].
+///
+/// # Safety
+///
+/// Must be called from the current process's kernel context while the lock
+/// being slept on is still held, so wakeups cannot be missed during
+/// registration. The caller must follow with [`sleep`] after releasing that
+/// lock.
 pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
     // SAFETY: sleep registration runs in current process context.
     let current = unsafe { myproc() };
@@ -292,6 +302,17 @@ pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
     guard.set_chan(Some(chan));
 }
 
+/// Enter the scheduler if a wait channel was registered for the current process.
+///
+/// Returns immediately if the channel was cleared before scheduling. This is
+/// an implementation detail of [`SpinGuard::sleep`].
+///
+/// # Safety
+///
+/// Must be called from the current process's kernel context immediately after
+/// [`sleep_prepare`] and dropping the sleep-lock guard, with no other spinlocks
+/// held. The scheduler checks the resulting lock and interrupt invariants
+/// before switching contexts.
 pub(crate) unsafe fn sleep() {
     // SAFETY: sleep entry runs in current process context.
     let current = unsafe { myproc() };

@@ -144,6 +144,18 @@ impl<T> SpinGuard<'_, T> {
     }
 
     /// Atomically release the lock, sleep on `chan`, and re-acquire the lock.
+    ///
+    /// This is the single ambient sleep boundary: it resolves the current
+    /// process from the hart's CPU state, so it must only be called from
+    /// process context. No other spinlock may be held while calling it. The
+    /// sleep registration and scheduler entry check these invariants and panic
+    /// if they are violated. The call may return without sleeping if `chan`
+    /// was cleared before scheduling, for example by a wakeup or signal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no current process or if sleeping would violate the
+    /// scheduler's lock and interrupt invariants.
     #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
     pub(crate) fn sleep(self, chan: WaitChannel) -> Self {
         let lock = self.lock;

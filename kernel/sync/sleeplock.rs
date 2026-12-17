@@ -1,17 +1,18 @@
 //! Sleeping locks.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_int;
 use core::marker::PhantomData;
 
-use crate::proc::process::myproc;
 use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
+/// State protected by a sleeping lock's spin lock.
+///
+/// Sleeping locks do not track an owner: release does not verify which process
+/// acquired the lock.
 struct SleepState {
     locked: bool,
-    pid: c_int,
     waiters: u32,
 }
 
@@ -36,7 +37,6 @@ impl<T> Sleeplock<T> {
                 b"sleep lock\0",
                 SleepState {
                     locked: false,
-                    pid: 0,
                     waiters: 0,
                 },
             ),
@@ -72,9 +72,6 @@ impl<T> Sleeplock<T> {
             return None;
         }
         st.locked = true;
-        // SAFETY: called in current process context while acquiring a
-        // kernel sleeping lock.
-        st.pid = unsafe { myproc() }.pid();
         Some(SleepGuard {
             lock: self,
             _not_send: PhantomData,
@@ -99,15 +96,11 @@ impl<T> Sleeplock<T> {
             st.waiters -= 1;
         }
         st.locked = true;
-        // SAFETY: called in the current process context while acquiring a
-        // kernel sleeping lock.
-        st.pid = unsafe { myproc() }.pid();
     }
 
     fn release(&self) {
         let mut st = self.state.lock();
         st.locked = false;
-        st.pid = 0;
         if st.waiters > 0 {
             wakeup(self.chan());
         }
