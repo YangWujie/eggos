@@ -12,6 +12,7 @@ use crate::fs_layout::{BSIZE as BSIZE_U32, MAXOPBLOCKS as MAXOPBLOCKS_U32};
 use crate::mm::UserAddr;
 use crate::param::{NDEV, NFILE};
 use crate::proc::process::CurrentProc;
+use crate::sync::once::OnceInit;
 use crate::sync::spinlock::SpinLock;
 
 const MAXOPBLOCKS: usize = MAXOPBLOCKS_U32 as usize;
@@ -25,26 +26,23 @@ pub(crate) struct Devsw {
     pub(crate) write: Option<DevFn>,
 }
 
-struct DevTable([UnsafeCell<Devsw>; NDEV]);
+impl Devsw {
+    pub(crate) const NONE: Self = Self {
+        read: None,
+        write: None,
+    };
+}
 
-// SAFETY: device drivers are registered once during single-hart boot before
-// `STARTED` is released, and entries are only read thereafter.
-unsafe impl Sync for DevTable {}
+static DEVSW: OnceInit<[Devsw; NDEV]> = OnceInit::new();
 
-static DEVSW: DevTable = DevTable(
-    [const {
-        UnsafeCell::new(Devsw {
-            read: None,
-            write: None,
-        })
-    }; NDEV],
-);
-
-/// Register a character device during single-hart boot initialization.
-pub(crate) unsafe fn register_dev(major: usize, dev: Devsw) {
-    // SAFETY: registration happens once during single-hart boot before
-    // `STARTED` is published; the `major < NDEV` index is a boot constant.
-    unsafe { *DEVSW.0[major].get() = dev };
+/// Publish the character-device switch table during single-hart boot.
+///
+/// # Safety
+///
+/// Must run once during single-hart boot before any process looks up a device.
+pub(crate) unsafe fn init_devs(devs: [Devsw; NDEV]) {
+    // SAFETY: delegated to the single-hart boot initialization caller.
+    unsafe { DEVSW.init(devs) };
 }
 
 #[inline]
@@ -52,9 +50,7 @@ fn get_dev(major: i16) -> Option<Devsw> {
     if major < 0 || major as usize >= NDEV {
         return None;
     }
-    // SAFETY: device table entries are immutable after boot and this copy does
-    // not hold a reference across calls.
-    Some(unsafe { *DEVSW.0[major as usize].get() })
+    Some(DEVSW.get()[major as usize])
 }
 
 pub(crate) enum FileKind {

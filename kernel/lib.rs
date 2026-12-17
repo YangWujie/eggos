@@ -62,6 +62,7 @@ pub mod proc {
 pub mod string;
 
 pub mod sync {
+    pub mod once;
     pub mod sleeplock;
     pub mod spinlock;
     pub mod wait;

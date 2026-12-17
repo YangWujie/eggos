@@ -1,41 +1,20 @@
 //! Superblock state, block allocation, and inode block mapping.
 
-use core::cell::UnsafeCell;
 use core::ffi::c_int;
 
 use crate::fs::bio::bread;
 use crate::fs::log::{initlog, log_write};
 use crate::fs_layout::{Superblock, BPB, NDIRECT, NINDIRECT};
 use crate::kprintln;
+use crate::sync::once::OnceInit;
 
 use super::inode::{ireclaim, update_inode, InodeData};
 
-struct SbCell(UnsafeCell<Superblock>);
-
-impl SbCell {
-    /// Publish the superblock during single-hart boot initialization.
-    ///
-    /// # Safety
-    ///
-    /// Must run once before any other hart or process reads the superblock.
-    unsafe fn init(&self, sb: Superblock) {
-        // SAFETY: single-hart boot initialization publishes the superblock
-        // before any other hart or process can read it.
-        unsafe { *self.0.get() = sb };
-    }
-}
-
-// SAFETY: `SB` is initialized once in `fsinit` before any process can perform
-// filesystem operations, and is only read thereafter.
-unsafe impl Sync for SbCell {}
-
-static SB: SbCell = SbCell(UnsafeCell::new(Superblock::new()));
+static SB: OnceInit<Superblock> = OnceInit::new();
 
 #[inline]
 pub(super) fn sb() -> &'static Superblock {
-    // SAFETY: `SB` is initialized once in `fsinit` before filesystem use and
-    // remains immutable for the kernel lifetime.
-    unsafe { &*SB.0.get() }
+    SB.get()
 }
 
 #[inline]

@@ -8,8 +8,9 @@ use core::ffi::c_int;
 use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
-use crate::fs::file::{register_dev, Devsw};
+use crate::fs::file::{init_devs, Devsw};
 use crate::mm::UserAddr;
+use crate::param::NDEV;
 use crate::proc::process::{procdump, CurrentProc};
 use crate::proc::sched::wakeup;
 use crate::sync::spinlock::SpinLock;
@@ -190,15 +191,14 @@ pub(crate) unsafe fn consoleinit() {
     // SAFETY: UART initialization runs once on hart 0 before processes start.
     unsafe { uartinit() };
 
-    // SAFETY: device table registration happens once during single-hart boot
+    // SAFETY: device table initialization happens once during single-hart boot
     // before `STARTED` is published to other harts or user processes run.
     unsafe {
-        register_dev(
-            CONSOLE as usize,
-            Devsw {
-                read: Some(consoleread),
-                write: Some(consolewrite),
-            },
-        );
+        let mut devs = [Devsw::NONE; NDEV];
+        devs[CONSOLE as usize] = Devsw {
+            read: Some(consoleread),
+            write: Some(consolewrite),
+        };
+        init_devs(devs);
     }
 }

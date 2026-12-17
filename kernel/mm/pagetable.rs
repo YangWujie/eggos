@@ -15,7 +15,7 @@ use crate::arch::riscv::{
 use crate::error::{Errno, KResult};
 use crate::mm::kalloc::PhysPage;
 use crate::param::{kstack, KERNBASE, NPROC, PHYSTOP, PLIC, TRAMPOLINE, UART0, VIRTIO0};
-use crate::sync::spinlock::SpinLock;
+use crate::sync::once::OnceInit;
 
 pub(super) type Pte = u64;
 
@@ -60,6 +60,11 @@ pub(super) struct PageTable {
 // mutation through a handle is serialized by the owning process or by the
 // single-hart boot initialization path.
 unsafe impl Send for PageTable {}
+
+// SAFETY: shared access only exposes read-only lookup and satp computation;
+// mutation requires `&mut self`. The fixed kernel table is shared through
+// `OnceInit` after boot and is no longer mutated.
+unsafe impl Sync for PageTable {}
 
 impl PageTable {
     pub(super) fn create() -> Option<Self> {
@@ -238,7 +243,7 @@ impl Drop for PageTable {
     }
 }
 
-static KERNEL_PAGETABLE: SpinLock<Option<PageTable>> = SpinLock::new_with(b"pagetable\0", None);
+static KERNEL_PAGETABLE: OnceInit<PageTable> = OnceInit::new();
 
 extern "C" {
     static etext: u8;
@@ -317,20 +322,18 @@ unsafe fn kvmmake() -> PageTable {
 }
 
 pub(crate) unsafe fn kvminit() {
-    // SAFETY: kvminit runs during single-hart boot and owns the newly built kernel page table.
+    // SAFETY: kvminit runs once during single-hart boot and publishes the new
+    // kernel page table before other harts start.
     let pagetable = unsafe { kvmmake() };
-    let mut guard = KERNEL_PAGETABLE.lock();
-    *guard = Some(pagetable);
+    // SAFETY: kvminit runs during single-hart boot before other harts start.
+    unsafe { KERNEL_PAGETABLE.init(pagetable) };
 }
 
 pub(crate) unsafe fn kvminithart() {
     // SAFETY: flush stale translations before installing the kernel satp on this hart.
     unsafe { sfence_vma() };
 
-    let satp = {
-        let guard = KERNEL_PAGETABLE.lock();
-        guard.as_ref().expect("kernel pagetable").make_satp()
-    };
+    let satp = KERNEL_PAGETABLE.get().make_satp();
     // SAFETY: installs the kernel satp during boot before this hart runs processes.
     unsafe { w_satp(satp) };
 
