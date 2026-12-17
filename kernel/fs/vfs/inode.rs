@@ -6,7 +6,9 @@ use crate::abi::Stat;
 use crate::error::{Errno, KResult};
 use crate::fs::bio::bread;
 use crate::fs::log::{log_write, Txn};
-use crate::fs_layout::{dinode_offset, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT};
+use crate::fs_layout::{
+    dinode_offset, Dinode, Dirent, BSIZE, MAXFILE, NDIRECT, T_DEVICE, T_DIR, T_FILE,
+};
 use crate::kprintln;
 use crate::mm::UserAddr;
 use crate::param::NINODE;
@@ -23,11 +25,38 @@ struct InodeMeta {
     refs: c_int,
 }
 
+/// Validated on-disk inode type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InodeKind {
+    Directory,
+    File,
+    Device,
+}
+
+impl InodeKind {
+    fn from_raw(kind: i16) -> Option<Self> {
+        match kind {
+            T_DIR => Some(Self::Directory),
+            T_FILE => Some(Self::File),
+            T_DEVICE => Some(Self::Device),
+            _ => None,
+        }
+    }
+
+    fn as_raw(self) -> i16 {
+        match self {
+            Self::Directory => T_DIR,
+            Self::File => T_FILE,
+            Self::Device => T_DEVICE,
+        }
+    }
+}
+
 pub(super) struct InodeData {
     pub(super) valid: bool,
     pub(super) dev: u32,
     pub(super) inum: u32,
-    pub(super) kind: i16,
+    pub(super) kind: Option<InodeKind>,
     pub(super) major: i16,
     pub(super) minor: i16,
     pub(super) nlink: i16,
@@ -48,7 +77,7 @@ impl Inode {
                     valid: false,
                     dev: 0,
                     inum: 0,
-                    kind: 0,
+                    kind: None,
                     major: 0,
                     minor: 0,
                     nlink: 0,
@@ -123,7 +152,7 @@ pub(super) fn iget(dev: u32, inum: u32) -> Option<InodeRef> {
     })
 }
 
-pub(super) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
+pub(super) fn ialloc(dev: u32, kind: InodeKind) -> Option<InodeRef> {
     let sbp = sb();
     let mut inum = 1u32;
 
@@ -134,7 +163,7 @@ pub(super) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
 
         if dinode.kind == 0 {
             let fresh = Dinode {
-                kind,
+                kind: kind.as_raw(),
                 ..Dinode::default()
             };
             bp.write_at(offset, fresh);
@@ -152,7 +181,7 @@ pub(super) fn ialloc(dev: u32, kind: i16) -> Option<InodeRef> {
 
 pub(super) fn update_inode(cache: &InodeData) {
     let dinode = Dinode {
-        kind: cache.kind,
+        kind: cache.kind.expect("valid inode kind").as_raw(),
         major: cache.major,
         minor: cache.minor,
         nlink: cache.nlink,
@@ -184,10 +213,11 @@ fn lock_inode(id: InodeId, dev: u32, inum: u32) -> SleepGuard<'static, InodeData
         if !dinode.is_valid_live() {
             panic!("ilock: invalid inode {}", inum);
         }
+        let kind = InodeKind::from_raw(dinode.kind).expect("ilock: valid inode kind");
 
         guard.dev = dev;
         guard.inum = inum;
-        guard.kind = dinode.kind;
+        guard.kind = Some(kind);
         guard.major = dinode.major;
         guard.minor = dinode.minor;
         guard.nlink = dinode.nlink;
@@ -267,8 +297,8 @@ impl<'a> LockedInode<'a> {
     }
 
     #[inline]
-    pub(crate) fn kind(&self) -> i16 {
-        self.lock.kind
+    pub(crate) fn kind(&self) -> InodeKind {
+        self.lock.kind.expect("valid inode kind")
     }
 
     #[inline]
@@ -308,7 +338,7 @@ impl<'a> LockedInode<'a> {
     pub(crate) fn stat(&self, st: &mut Stat) {
         st.dev = self.dev() as c_int;
         st.ino = self.inum();
-        st.kind = self.kind();
+        st.kind = self.kind().as_raw();
         st.nlink = self.nlink();
         st.size = self.size() as u64;
     }

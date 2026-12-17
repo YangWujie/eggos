@@ -2,15 +2,13 @@
 
 use crate::error::{Errno, KResult};
 use crate::fs::log::Txn;
-use crate::fs_layout::{
-    compare_names, fill_name, name_eq, Dirent, DIRSIZ, T_DEVICE, T_DIR, T_FILE,
-};
+use crate::fs_layout::{compare_names, fill_name, name_eq, Dirent, DIRSIZ};
 use crate::param::NLINK_MAX;
 use crate::proc::process::CurrentProc;
 use crate::string::{bytes_mut_of, bytes_of};
 
 use super::blocks::sb;
-use super::inode::{ialloc, iget, InodeRef, LockedInode, LockedInodeRef};
+use super::inode::{ialloc, iget, InodeKind, InodeRef, LockedInode, LockedInodeRef};
 use super::path::{namei, nameiparent};
 
 impl LockedInode<'_> {
@@ -34,7 +32,7 @@ impl LockedInode<'_> {
     }
 
     pub(super) fn lookup(&mut self, name: &[u8]) -> Option<(InodeRef, u32)> {
-        if self.kind() != T_DIR {
+        if self.kind() != InodeKind::Directory {
             panic!("dirlookup not DIR");
         }
 
@@ -104,7 +102,7 @@ pub(crate) fn link(current: &CurrentProc, old: &[u8], new: &[u8], _txn: &Txn) ->
 
     let (ip_dev, ip_inum) = {
         let mut ilock = ip.lock();
-        if ilock.kind() == T_DIR || ilock.nlink() == NLINK_MAX {
+        if ilock.kind() == InodeKind::Directory || ilock.nlink() == NLINK_MAX {
             return Err(Errno::Fault);
         }
 
@@ -164,7 +162,7 @@ pub(crate) fn unlink(current: &CurrentProc, path: &[u8], _txn: &Txn) -> KResult<
     if ilock.nlink() < 1 {
         panic!("unlink: nlink < 1");
     }
-    if ilock.kind() == T_DIR && !isdirempty_inode(&mut ilock) {
+    if ilock.kind() == InodeKind::Directory && !isdirempty_inode(&mut ilock) {
         return Err(Errno::Fault);
     }
 
@@ -172,7 +170,7 @@ pub(crate) fn unlink(current: &CurrentProc, path: &[u8], _txn: &Txn) -> KResult<
         panic!("unlink: writei");
     }
 
-    if ilock.kind() == T_DIR {
+    if ilock.kind() == InodeKind::Directory {
         let nlink = dlock.nlink();
         dlock.set_nlink(nlink - 1);
         dlock.update();
@@ -189,7 +187,7 @@ pub(crate) fn unlink(current: &CurrentProc, path: &[u8], _txn: &Txn) -> KResult<
 pub(crate) fn create(
     current: &CurrentProc,
     path: &[u8],
-    kind: i16,
+    kind: InodeKind,
     major: i16,
     minor: i16,
     _txn: &Txn,
@@ -201,7 +199,7 @@ pub(crate) fn create(
     if dlock.nlink() == 0 {
         return None;
     }
-    if kind == T_DIR && dlock.nlink() == NLINK_MAX {
+    if kind == InodeKind::Directory && dlock.nlink() == NLINK_MAX {
         return None;
     }
 
@@ -210,7 +208,9 @@ pub(crate) fn create(
         drop(dp);
         let ilock = ip.lock_owned();
         let existing_kind = ilock.kind();
-        if kind == T_FILE && (existing_kind == T_FILE || existing_kind == T_DEVICE) {
+        if kind == InodeKind::File
+            && (existing_kind == InodeKind::File || existing_kind == InodeKind::Device)
+        {
             return Some(ilock);
         }
         return None;
@@ -223,7 +223,7 @@ pub(crate) fn create(
     ip.update();
 
     let mut cleanup = false;
-    if kind == T_DIR {
+    if kind == InodeKind::Directory {
         let inum = ip.inum();
         let parent_inum = dlock.inum();
         if ip.link(b".", inum).is_err() || ip.link(b"..", parent_inum).is_err() {
@@ -244,7 +244,7 @@ pub(crate) fn create(
         return None;
     }
 
-    if kind == T_DIR {
+    if kind == InodeKind::Directory {
         let nlink = dlock.nlink();
         dlock.set_nlink(nlink + 1);
         dlock.update();

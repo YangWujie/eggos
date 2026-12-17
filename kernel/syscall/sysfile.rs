@@ -7,8 +7,7 @@ use crate::error::{Errno, KResult};
 use crate::fs::file::{reserve_file_slot, FileKind};
 use crate::fs::log::Txn;
 use crate::fs::pipe::pipealloc;
-use crate::fs::vfs::{dir, namei};
-use crate::fs_layout::{T_DEVICE, T_DIR, T_FILE};
+use crate::fs::vfs::{dir, namei, InodeKind};
 use crate::mm::kalloc::PhysPage;
 use crate::param::{MAXARG, MAXPATH, NDEV, NOFILE};
 use crate::proc::exec::{load, ExecArgs};
@@ -131,16 +130,16 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
     let _txn = Txn::begin();
 
     let mut ip = if omode & O_CREATE != 0 {
-        dir::create(current, &path, T_FILE, 0, 0, &_txn).ok_or(Errno::Fault)?
+        dir::create(current, &path, InodeKind::File, 0, 0, &_txn).ok_or(Errno::Fault)?
     } else {
         namei(&path, current).ok_or(Errno::Fault)?.lock_owned()
     };
 
-    if omode & O_CREATE == 0 && ip.kind() == T_DIR && omode != O_RDONLY {
+    if omode & O_CREATE == 0 && ip.kind() == InodeKind::Directory && omode != O_RDONLY {
         return Err(Errno::Fault);
     }
 
-    if ip.kind() == T_DEVICE {
+    if ip.kind() == InodeKind::Device {
         let major = ip.major();
         if major < 0 || major as usize >= NDEV {
             return Err(Errno::Fault);
@@ -158,11 +157,11 @@ pub(crate) fn sys_open(current: &mut CurrentProc) -> KResult<u64> {
         return Err(Errno::NoMem);
     };
 
-    if omode & O_TRUNC != 0 && ip.kind() == T_FILE {
+    if omode & O_TRUNC != 0 && ip.kind() == InodeKind::File {
         ip.truncate();
     }
 
-    let is_device = ip.kind() == T_DEVICE;
+    let is_device = ip.kind() == InodeKind::Device;
     let major = ip.major();
     let ip_ref = ip.into_inode_ref();
     let kind = if is_device {
@@ -186,7 +185,7 @@ pub(crate) fn sys_mkdir(current: &mut CurrentProc) -> KResult<u64> {
     arg_str(current, 0, &mut path)?;
     let _txn = Txn::begin();
 
-    let ip = dir::create(current, &path, T_DIR, 0, 0, &_txn).ok_or(Errno::Fault)?;
+    let ip = dir::create(current, &path, InodeKind::Directory, 0, 0, &_txn).ok_or(Errno::Fault)?;
     drop(ip);
     Ok(0)
 }
@@ -201,8 +200,15 @@ pub(crate) fn sys_mknod(current: &mut CurrentProc) -> KResult<u64> {
     }
 
     let _txn = Txn::begin();
-    let ip = dir::create(current, &path, T_DEVICE, major as i16, minor as i16, &_txn)
-        .ok_or(Errno::Fault)?;
+    let ip = dir::create(
+        current,
+        &path,
+        InodeKind::Device,
+        major as i16,
+        minor as i16,
+        &_txn,
+    )
+    .ok_or(Errno::Fault)?;
     drop(ip);
     Ok(0)
 }
@@ -217,7 +223,7 @@ pub(crate) fn sys_chdir(current: &mut CurrentProc) -> KResult<u64> {
 
     {
         let ilock = ip.lock();
-        if ilock.kind() != T_DIR {
+        if ilock.kind() != InodeKind::Directory {
             return Err(Errno::Fault);
         }
     }

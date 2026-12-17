@@ -1,10 +1,10 @@
 //! Path lookup and name resolution.
 
-use crate::fs_layout::{fill_name, DIRSIZ, ROOTDEV, ROOTINO, T_DIR};
+use crate::fs_layout::{fill_name, DIRSIZ, ROOTDEV, ROOTINO};
 use crate::proc::process::CurrentProc;
 use crate::string::c_str_len;
 
-use super::inode::{iget, InodeRef};
+use super::inode::{iget, InodeKind, InodeRef};
 
 #[inline]
 fn path_prefix(path: &[u8]) -> &[u8] {
@@ -41,7 +41,7 @@ fn namex(
         }
 
         let mut ilock = ip.lock();
-        if ilock.kind() != T_DIR || ilock.nlink() == 0 {
+        if ilock.kind() != InodeKind::Directory || ilock.nlink() == 0 {
             return None;
         }
         if parent_only && after.is_empty() {
