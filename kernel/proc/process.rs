@@ -3,8 +3,11 @@
 //! # Safety invariants
 //!
 //! Process slots live in the static `PROCS` table. Scheduling fields are
-//! accessed through `ProcGuard` while the slot's spin lock is held; process
-//! fields are accessed through `CurrentProc` only by the owning process.
+//! accessed through `ProcGuard` while the slot's spin lock is held.
+//! Process-owned fields live in `ProcOwned`: the owning process accesses them
+//! through `CurrentProc`, while lifecycle transitions access them raw only when
+//! the slot is not running and its lock is held. Atomic diagnostics (`state`,
+//! `pid`, and `name`) remain directly on the slot for lock-free reads.
 //! Raw context/assembly calls (`swtch`, trap return) only run with the current
 //! process lock owned across the context switch and interrupts disabled.
 
@@ -248,6 +251,30 @@ impl ProcSched {
     }
 }
 
+/// Mutable resources owned by a running process.
+///
+/// The owning process accesses these fields through `CurrentProc` without
+/// holding the scheduling lock. Lifecycle code accesses them only while the
+/// slot is not running and its scheduling lock is held, using explicit raw
+/// access rather than a safe `ProcGuard` accessor.
+struct ProcOwned {
+    space: Option<UserSpace>,
+    trapframe: Option<TrapframePage>,
+    ofile: [Option<FileRef>; NOFILE],
+    cwd: Option<InodeRef>,
+}
+
+impl ProcOwned {
+    const fn new() -> Self {
+        Self {
+            space: None,
+            trapframe: None,
+            ofile: [const { None }; NOFILE],
+            cwd: None,
+        }
+    }
+}
+
 // Process slots are laid out for raw scheduler access and assembly context.
 #[allow(dead_code)]
 pub struct Proc {
@@ -255,10 +282,7 @@ pub struct Proc {
     pub(super) state: AtomicU8,
     pub(super) pid: AtomicI32,
     kstack: u64,
-    space: Option<UserSpace>,
-    trapframe: Option<TrapframePage>,
-    ofile: [Option<FileRef>; NOFILE],
-    cwd: Option<InodeRef>,
+    owned: ProcOwned,
     name: ProcName,
 }
 
@@ -269,10 +293,7 @@ impl Proc {
             state: AtomicU8::new(ProcState::Unused.as_u8()),
             pid: AtomicI32::new(0),
             kstack: 0,
-            space: None,
-            trapframe: None,
-            ofile: [const { None }; NOFILE],
-            cwd: None,
+            owned: ProcOwned::new(),
             name: ProcName::new(),
         }
     }
@@ -288,9 +309,12 @@ impl Proc {
 
 /// A handle to the currently running process.
 ///
-/// Process-owned fields are only accessed through this handle. Scheduling
-/// fields remain behind `ProcGuard`. The handle is move-only because mutable
-/// accessors hand out references to process-owned fields.
+/// Process-owned fields live in `ProcOwned` and are accessed through this handle
+/// while the process is running; lifecycle code accesses them only during slot
+/// transitions while the slot is not running and locked. Atomic diagnostics
+/// (`state`, `pid`, `name`) remain at the slot root for lock-free reads;
+/// scheduling fields remain behind `ProcGuard`. The handle is move-only because
+/// mutable accessors hand out references to process-owned fields.
 pub(crate) struct CurrentProc {
     p: NonNull<Proc>,
 }
@@ -307,6 +331,24 @@ impl CurrentProc {
     }
 
     #[inline]
+    fn owned(&self) -> &ProcOwned {
+        // SAFETY: `self` is the currently running process handle, so it
+        // exclusively owns its `ProcOwned` fields; other code accesses them
+        // only during lifecycle transitions while the slot is not running and
+        // its scheduling lock is held.
+        unsafe { &(*self.ptr()).owned }
+    }
+
+    #[inline]
+    fn owned_mut(&mut self) -> &mut ProcOwned {
+        // SAFETY: `self` is the currently running process handle and `&mut self`
+        // excludes overlapping borrows through this handle; the `myproc` and
+        // `try_myproc` contracts forbid conflicting accesses through other
+        // handles.
+        unsafe { &mut (*self.ptr()).owned }
+    }
+
+    #[inline]
     pub(crate) fn pid(&self) -> c_int {
         // SAFETY: reads the atomic PID field of the current process slot.
         unsafe { (*self.ptr()).pid.load(Ordering::Relaxed) }
@@ -314,14 +356,12 @@ impl CurrentProc {
 
     #[inline]
     fn space(&self) -> &UserSpace {
-        // SAFETY: the current process exclusively owns its UserSpace slot.
-        unsafe { (*self.ptr()).space.as_ref().expect("process user space") }
+        self.owned().space.as_ref().expect("process user space")
     }
 
     #[inline]
     fn space_mut(&mut self) -> &mut UserSpace {
-        // SAFETY: &mut self uniquely accesses the current process-owned UserSpace.
-        unsafe { (*self.ptr()).space.as_mut().expect("process user space") }
+        self.owned_mut().space.as_mut().expect("process user space")
     }
 
     #[inline]
@@ -364,15 +404,13 @@ impl CurrentProc {
     /// The kernel executes on the kernel page table during `exec`, so the old
     /// user mappings are not active when they are freed here.
     pub(crate) fn install_space(&mut self, space: UserSpace) {
-        // SAFETY: &mut self installs a new UserSpace into the current process slot.
-        let old = unsafe { (*self.ptr()).space.replace(space) };
+        let old = self.owned_mut().space.replace(space);
         drop(old);
     }
 
     #[inline]
     pub(crate) fn trapframe_page(&self) -> &TrapframePage {
-        // SAFETY: the current process exclusively owns its trapframe page.
-        unsafe { (*self.ptr()).trapframe.as_ref().expect("process trapframe") }
+        self.owned().trapframe.as_ref().expect("process trapframe")
     }
 
     #[inline]
@@ -382,38 +420,33 @@ impl CurrentProc {
 
     #[inline]
     pub(crate) fn trapframe_mut(&mut self) -> &mut Trapframe {
-        // SAFETY: &mut self uniquely accesses the current process-owned trapframe.
-        unsafe {
-            (*self.ptr())
-                .trapframe
-                .as_mut()
-                .expect("process trapframe")
-                .frame_mut()
-        }
+        self.owned_mut()
+            .trapframe
+            .as_mut()
+            .expect("process trapframe")
+            .frame_mut()
     }
 
     #[inline]
     pub(crate) fn kstack(&self) -> u64 {
-        // SAFETY: the current process owns its kstack field.
+        // SAFETY: the current process's kernel-stack address is initialized at
+        // boot and lives in its static process slot.
         unsafe { (*self.ptr()).kstack }
     }
 
     #[inline]
     pub(crate) fn dup_cwd(&self) -> Option<InodeRef> {
-        // SAFETY: the current process exclusively owns its cwd reference.
-        unsafe { (*self.ptr()).cwd.as_ref().map(InodeRef::dup) }
+        self.owned().cwd.as_ref().map(InodeRef::dup)
     }
 
     #[inline]
     pub(crate) fn take_cwd(&mut self) -> Option<InodeRef> {
-        // SAFETY: &mut self takes ownership of the current process cwd reference.
-        unsafe { (*self.ptr()).cwd.take() }
+        self.owned_mut().cwd.take()
     }
 
     #[inline]
     pub(crate) fn replace_cwd(&mut self, cwd: Option<InodeRef>) -> Option<InodeRef> {
-        // SAFETY: &mut self replaces the current process cwd reference.
-        unsafe { core::mem::replace(&mut (*self.ptr()).cwd, cwd) }
+        core::mem::replace(&mut self.owned_mut().cwd, cwd)
     }
 
     #[inline]
@@ -431,25 +464,22 @@ impl CurrentProc {
         if fd < 0 || fd as usize >= NOFILE {
             return None;
         }
-        // SAFETY: the fd index was bounds-checked and the current process owns its file table.
-        unsafe { (*self.ptr()).ofile[fd as usize].as_ref().map(FileRef::dup) }
+        self.owned().ofile[fd as usize].as_ref().map(FileRef::dup)
     }
 
     pub(crate) fn fd_take(&mut self, fd: c_int) -> Option<FileRef> {
         if fd < 0 || fd as usize >= NOFILE {
             return None;
         }
-        // SAFETY: the fd index was bounds-checked and &mut self owns the current process file table.
-        unsafe { (*self.ptr()).ofile[fd as usize].take() }
+        self.owned_mut().ofile[fd as usize].take()
     }
 
     /// Find a free descriptor number in this process, if any.
     pub(crate) fn find_free_fd(&self) -> Option<usize> {
-        let p = self.ptr();
+        let ofile = &self.owned().ofile;
         let mut fd = 0usize;
         while fd < NOFILE {
-            // SAFETY: `self` is the current process and owns its fd table.
-            if unsafe { (*p).ofile[fd].is_none() } {
+            if ofile[fd].is_none() {
                 return Some(fd);
             }
             fd += 1;
@@ -468,23 +498,19 @@ impl CurrentProc {
         if fd >= NOFILE {
             panic!("fd_install_at: bad fd");
         }
-        let p = self.ptr();
-        // SAFETY: `self` is the current process and owns its fd table.
-        if unsafe { (*p).ofile[fd].is_some() } {
+        let owned = self.owned_mut();
+        if owned.ofile[fd].is_some() {
             panic!("fd_install_at: fd occupied");
         }
-        // SAFETY: as above, and the fd was checked free immediately before.
-        unsafe { (*p).ofile[fd] = Some(f) };
+        owned.ofile[fd] = Some(f);
     }
 
     pub(crate) fn fd_install(&mut self, f: FileRef) -> Option<c_int> {
-        let p = self.ptr();
+        let ofile = &mut self.owned_mut().ofile;
         let mut fd = 0usize;
         while fd < NOFILE {
-            // SAFETY: the current process owns its file table and fd is bounded by NOFILE.
-            if unsafe { (*p).ofile[fd].as_ref() }.is_none() {
-                // SAFETY: the slot is owned by the current process and fd is in range.
-                unsafe { (*p).ofile[fd] = Some(f) };
+            if ofile[fd].is_none() {
+                ofile[fd] = Some(f);
                 return Some(fd as c_int);
             }
             fd += 1;
@@ -619,10 +645,11 @@ unsafe fn allocproc() -> Option<ProcGuard> {
         // SAFETY: the slot's kstack field is initialized for this allocation.
         context.sp = unsafe { (*p).kstack + PGSIZE };
         guard.set_context(context);
-        // SAFETY: the scheduling lock held by ProcGuard serializes writes to the newly allocated slot.
+        // SAFETY: the slot is not running yet and its scheduling lock is held,
+        // so its owned fields are exclusively accessible for lifecycle setup.
         unsafe {
-            (*p).trapframe = Some(trapframe);
-            (*p).space = Some(space);
+            (*p).owned.trapframe = Some(trapframe);
+            (*p).owned.space = Some(space);
         }
 
         return Some(guard);
@@ -633,10 +660,12 @@ unsafe fn allocproc() -> Option<ProcGuard> {
 
 unsafe fn freeproc(guard: &mut ProcGuard) {
     let p = guard.ptr();
-    // SAFETY: the scheduling lock serializes removing the owned UserSpace from the slot.
-    drop(unsafe { (*p).space.take() });
-    // SAFETY: the scheduling lock serializes removing the owned trapframe from the slot.
-    drop(unsafe { (*p).trapframe.take() });
+    // SAFETY: the slot is not running and its scheduling lock is held, so no
+    // CurrentProc handle can own its UserSpace while lifecycle removes it.
+    drop(unsafe { (*p).owned.space.take() });
+    // SAFETY: the slot is not running and its scheduling lock is held, so no
+    // CurrentProc handle can own its trapframe while lifecycle removes it.
+    drop(unsafe { (*p).owned.trapframe.take() });
 
     // SAFETY: the process slot is locked and no references to its owned fields
     // remain after the space and trapframe were taken above.
@@ -656,9 +685,10 @@ pub(crate) unsafe fn userinit() {
     let p = guard.ptr();
     INITPROC.store(p, Ordering::Release);
 
-    // SAFETY: the initial process owns its cwd field while its slot lock is held.
+    // SAFETY: boot-time userinit runs before any process is scheduled; the
+    // slot lock is held and the initial slot's owned fields are exclusive.
     unsafe {
-        (*p).cwd = namei_root(b"/");
+        (*p).owned.cwd = namei_root(b"/");
     }
     guard.set_state(ProcState::Runnable);
 }
@@ -692,8 +722,9 @@ pub(crate) fn fork(current: &mut CurrentProc) -> KResult<c_int> {
     let np = np_guard.ptr();
 
     let parent_space = current.space();
-    // SAFETY: the child slot is locked and exclusively owned until it becomes runnable.
-    let child_space = unsafe { (*np).space.as_mut().expect("child user space") };
+    // SAFETY: the child slot is locked and not runnable, so its owned fields
+    // are exclusively accessible for fork setup.
+    let child_space = unsafe { (*np).owned.space.as_mut().expect("child user space") };
     if parent_space.uvmcopy(child_space).is_err() {
         // SAFETY: frees the partially initialized child slot while its guard holds the lock.
         unsafe { freeproc(&mut np_guard) };
@@ -702,8 +733,8 @@ pub(crate) fn fork(current: &mut CurrentProc) -> KResult<c_int> {
 
     {
         let parent_tf = current.trapframe_page();
-        // SAFETY: the child slot is locked and exclusively owned during fork setup.
-        let child_tf = unsafe { (*np).trapframe.as_mut().expect("child trapframe") };
+        // SAFETY: the child slot is locked and not runnable during fork setup.
+        let child_tf = unsafe { (*np).owned.trapframe.as_mut().expect("child trapframe") };
         child_tf.copy_from(parent_tf);
         child_tf.frame_mut().a0 = 0;
     }
@@ -711,15 +742,17 @@ pub(crate) fn fork(current: &mut CurrentProc) -> KResult<c_int> {
     let mut i = 0usize;
     while i < NOFILE {
         if let Some(f) = current.fd_get(i as c_int) {
-            // SAFETY: the child slot is locked and its fd table is empty during fork setup.
-            unsafe { (*np).ofile[i] = Some(f) };
+            // SAFETY: the child slot is locked and its owned fd table is empty
+            // during fork setup.
+            unsafe { (*np).owned.ofile[i] = Some(f) };
         }
         i += 1;
     }
     let name = current.name();
-    // SAFETY: the child slot is locked and its cwd/name fields are initialized during fork.
+    // SAFETY: the child slot is locked and not runnable; initialize its
+    // process-owned cwd before copying the diagnostic name snapshot.
     unsafe {
-        (*np).cwd = current.dup_cwd();
+        (*np).owned.cwd = current.dup_cwd();
         (*np).name.store_bytes(&name);
     }
 
