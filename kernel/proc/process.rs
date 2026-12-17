@@ -16,17 +16,17 @@ use core::ffi::c_int;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, Ordering};
 
-use crate::arch::riscv::{PGSIZE, PTE_R, PTE_W};
+use crate::arch::riscv::{PGSIZE, PTE_W};
 use crate::error::{Errno, KResult};
 use crate::fs::file::FileRef;
 use crate::fs::log::Txn;
 use crate::fs::vfs::{namei_root, InodeRef};
 use crate::kprintln;
-use crate::mm::kalloc::PhysPage;
-use crate::mm::vm::{PageTable, UserAddr, UserSpace};
+use crate::mm::vm::{UserAddr, UserSpace};
 use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
 use crate::proc::cpu::{mycpu, pop_off, push_off};
 use crate::proc::sched::{forkret, sched, wakeup, ProcGuard};
+use crate::proc::trapframe::{Trapframe, TrapframePage};
 use crate::string::cstr_as_str;
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
@@ -73,8 +73,6 @@ impl ProcState {
     }
 }
 
-const TRAPFRAME_SIZE: usize = 288;
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Context {
@@ -112,83 +110,6 @@ impl Context {
             s10: 0,
             s11: 0,
         }
-    }
-}
-
-#[repr(C)]
-// Layout matches trampoline.S; not every saved register is read in Rust.
-#[allow(dead_code)]
-pub struct Trapframe {
-    pub(crate) kernel_satp: u64,
-    pub(crate) kernel_sp: u64,
-    pub(crate) kernel_trap: u64,
-    pub(crate) epc: u64,
-    pub(crate) kernel_hartid: u64,
-    pub(crate) ra: u64,
-    pub(crate) sp: u64,
-    pub(crate) gp: u64,
-    pub(crate) tp: u64,
-    pub(crate) t0: u64,
-    pub(crate) t1: u64,
-    pub(crate) t2: u64,
-    pub(crate) s0: u64,
-    pub(crate) s1: u64,
-    pub(crate) a0: u64,
-    pub(crate) a1: u64,
-    pub(crate) a2: u64,
-    pub(crate) a3: u64,
-    pub(crate) a4: u64,
-    pub(crate) a5: u64,
-    pub(crate) a6: u64,
-    pub(crate) a7: u64,
-    pub(crate) s2: u64,
-    pub(crate) s3: u64,
-    pub(crate) s4: u64,
-    pub(crate) s5: u64,
-    pub(crate) s6: u64,
-    pub(crate) s7: u64,
-    pub(crate) s8: u64,
-    pub(crate) s9: u64,
-    pub(crate) s10: u64,
-    pub(crate) s11: u64,
-    pub(crate) t3: u64,
-    pub(crate) t4: u64,
-    pub(crate) t5: u64,
-    pub(crate) t6: u64,
-}
-
-/// Owned page holding a process's trapframe.
-pub(crate) struct TrapframePage {
-    page: PhysPage,
-}
-
-impl TrapframePage {
-    fn alloc() -> Option<Self> {
-        Some(Self {
-            page: PhysPage::alloc()?,
-        })
-    }
-
-    #[inline]
-    pub(crate) fn page_addr(&self) -> u64 {
-        self.page.addr()
-    }
-
-    #[inline]
-    fn frame(&self) -> &Trapframe {
-        // SAFETY: self.page is an owned, page-aligned Trapframe allocation and this borrow derives from &self.
-        unsafe { &*self.page.as_ptr().cast::<Trapframe>() }
-    }
-
-    #[inline]
-    fn frame_mut(&mut self) -> &mut Trapframe {
-        // SAFETY: &mut self exclusively owns the page and the Trapframe layout fits within it.
-        unsafe { &mut *self.page.as_ptr().cast::<Trapframe>() }
-    }
-
-    fn copy_from(&mut self, src: &TrapframePage) {
-        let len = core::mem::size_of::<Trapframe>();
-        self.page.bytes_mut()[..len].copy_from_slice(&src.page.bytes()[..len]);
     }
 }
 
@@ -531,11 +452,6 @@ impl CurrentProc {
 }
 
 const _: () = assert!(core::mem::size_of::<Context>() == 112);
-const _: () = assert!(core::mem::size_of::<Trapframe>() == TRAPFRAME_SIZE);
-const _: () = assert!(core::mem::offset_of!(Trapframe, sp) == 48);
-const _: () = assert!(core::mem::offset_of!(Trapframe, a0) == 112);
-const _: () = assert!(core::mem::offset_of!(Trapframe, a1) == 120);
-const _: () = assert!(core::mem::offset_of!(Trapframe, a7) == 168);
 
 pub(super) struct ProcTable([UnsafeCell<Proc>; NPROC]);
 
@@ -557,19 +473,6 @@ pub(super) static PROCS: ProcTable = ProcTable([const { UnsafeCell::new(Proc::ne
 static INITPROC: AtomicPtr<Proc> = AtomicPtr::new(ptr::null_mut());
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static WAIT_LOCK: SpinLock = SpinLock::new(b"wait_lock\0");
-
-pub(crate) unsafe fn proc_mapstacks(kpgtbl: &PageTable) {
-    let mut i = 0usize;
-    while i < NPROC {
-        let Some(page) = PhysPage::alloc() else {
-            panic!("kalloc");
-        };
-        let va = kstack(i);
-        // SAFETY: kernel boot maps each freshly allocated kernel stack page into the kernel page table.
-        unsafe { kpgtbl.kvmmap(va, page.into_addr(), PGSIZE, (PTE_R | PTE_W) as c_int) };
-        i += 1;
-    }
-}
 
 pub(crate) unsafe fn procinit() {
     for (i, p) in PROCS.iter().enumerate() {
@@ -635,7 +538,7 @@ unsafe fn allocproc() -> Option<ProcGuard> {
         };
 
         // SAFETY: trapframe remains live while UserSpace creates the new address-space root.
-        let Some(space) = (unsafe { UserSpace::new(&trapframe) }) else {
+        let Some(space) = (unsafe { UserSpace::new(trapframe.as_page()) }) else {
             // SAFETY: frees the partially allocated slot while its scheduling lock is held.
             unsafe { freeproc(&mut guard) };
             return None;

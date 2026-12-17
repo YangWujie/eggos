@@ -21,8 +21,7 @@ use crate::arch::riscv::{
 };
 use crate::error::{Errno, KResult};
 use crate::mm::kalloc::PhysPage;
-use crate::param::{KERNBASE, PHYSTOP, PLIC, TRAMPOLINE, TRAPFRAME, UART0, VIRTIO0};
-use crate::proc::process::{proc_mapstacks, TrapframePage};
+use crate::param::{kstack, KERNBASE, NPROC, PHYSTOP, PLIC, TRAMPOLINE, TRAPFRAME, UART0, VIRTIO0};
 use crate::sync::spinlock::SpinLock;
 
 type Pte = u64;
@@ -59,7 +58,7 @@ impl UserAddr {
 }
 
 /// A move-only handle to an Sv39 page-table root page.
-pub(crate) struct PageTable {
+struct PageTable {
     root: NonNull<Pte>,
 }
 
@@ -69,7 +68,7 @@ pub(crate) struct PageTable {
 unsafe impl Send for PageTable {}
 
 impl PageTable {
-    pub(crate) unsafe fn create() -> Option<Self> {
+    unsafe fn create() -> Option<Self> {
         let mut root = PhysPage::alloc()?;
         root.zero();
         let root = NonNull::new(root.into_ptr().cast::<Pte>()).expect("page-table root");
@@ -82,7 +81,7 @@ impl PageTable {
     }
 
     #[inline]
-    pub(crate) fn make_satp(&self) -> u64 {
+    fn make_satp(&self) -> u64 {
         crate::arch::riscv::make_satp(self.root)
     }
 
@@ -178,7 +177,7 @@ impl PageTable {
         Ok(())
     }
 
-    pub(crate) unsafe fn kvmmap(&self, va: u64, pa: u64, size: u64, perm: c_int) {
+    unsafe fn kvmmap(&self, va: u64, pa: u64, size: u64, perm: c_int) {
         // SAFETY: kvmmap is called on a valid owned kernel page table during initialization.
         if unsafe { self.map(va, pa, size, perm) }.is_err() {
             fail("kvmmap");
@@ -245,7 +244,7 @@ impl UserSpace {
     ///
     /// `trapframe` must stay at its physical address until this `UserSpace` is
     /// dropped. The table is not installed on any hart.
-    pub(crate) unsafe fn new(trapframe: &TrapframePage) -> Option<Self> {
+    pub(crate) unsafe fn new(trapframe: &PhysPage) -> Option<Self> {
         // SAFETY: UserSpace exclusively owns the fresh PageTable returned by create.
         let pt = unsafe { PageTable::create() }?;
         let space = Self {
@@ -272,7 +271,7 @@ impl UserSpace {
         if unsafe {
             space.pt.map(
                 TRAPFRAME,
-                trapframe.page_addr(),
+                trapframe.addr(),
                 PGSIZE,
                 (PTE_R | PTE_W) as c_int,
             )
@@ -640,6 +639,25 @@ extern "C" {
 
 fn fail(msg: &'static str) -> ! {
     panic!("{}", msg);
+}
+
+unsafe fn proc_mapstacks(kpgtbl: &PageTable) {
+    let mut i = 0usize;
+    while i < NPROC {
+        let Some(page) = PhysPage::alloc() else {
+            panic!("kalloc");
+        };
+        // SAFETY: kernel boot maps each freshly allocated kernel stack page into the kernel page table.
+        unsafe {
+            kpgtbl.kvmmap(
+                kstack(i),
+                page.into_addr(),
+                PGSIZE,
+                (PTE_R | PTE_W) as c_int,
+            )
+        };
+        i += 1;
+    }
 }
 
 unsafe fn kvmmake() -> PageTable {

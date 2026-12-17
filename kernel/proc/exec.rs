@@ -109,7 +109,7 @@ pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> K
         // process's existing trapframe page; it is only installed on success
         // and drops automatically on every failure path.
         let mut new_space =
-            unsafe { UserSpace::new(current.trapframe_page()) }.ok_or(Errno::Fault)?;
+            unsafe { UserSpace::new(current.trapframe_page().as_page()) }.ok_or(Errno::Fault)?;
 
         let mut off = u32::try_from(elf.phoff).map_err(|_| Errno::Fault)?;
         let mut i = 0u16;

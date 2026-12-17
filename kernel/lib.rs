@@ -52,6 +52,7 @@ pub mod proc {
     pub mod exec;
     pub mod process;
     pub mod sched;
+    pub mod trapframe;
 }
 
 pub mod string;
