@@ -8,7 +8,7 @@
 # ./test-xv6.py crash  (runs the crash tests)
 # ./test-xv6.py log (runs the log crash test)
 
-import argparse, os, inspect, re, signal, subprocess, sys, time
+import argparse, os, inspect, re, select, signal, subprocess, sys, time
 from subprocess import run
 
 sys.stdout.reconfigure(line_buffering=True)
@@ -27,12 +27,32 @@ class QEMU(object):
         q = ["make", "qemu"]
         self.proc = subprocess.Popen(q, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT)
+                                      stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+        self.pgid = self.proc.pid
+        self.cleaned_up = False
         os.set_blocking(self.proc.stdout.fileno(), False)
         self.output = ""
         self.outbytes = bytearray()
         self.reported = 0
-        time.sleep(1)
+        self.wait_for_prompt()
+
+    def wait_for_prompt(self, timeout=30):
+        deadline = time.time() + timeout
+        while not self.output.endswith("$ "):
+            self.read()
+            if self.output.endswith("$ "):
+                return
+            if self.proc.poll() is not None:
+                print("FAIL: qemu exited before shell prompt")
+                self.save_output()
+                sys.exit(1)
+            if time.time() >= deadline:
+                print("FAIL: shell prompt timeout")
+                self.save_output()
+                self.stop()
+                sys.exit(1)
+            select.select([self.proc.stdout], [], [], 0.05)
 
     def reset_fs(self):
         try:
@@ -61,17 +81,31 @@ class QEMU(object):
         self.proc.stdin.write(c)
         self.proc.stdin.flush()
         
+    def _signal_group(self, sig):
+        try:
+            os.killpg(self.pgid, sig)
+        except ProcessLookupError:
+            pass
+
     def crash(self):
-        ps = run(['ps', '-opid', '--no-headers', '--ppid', str(self.proc.pid)], stdout=subprocess.PIPE, encoding='utf8')
-        kids = [int(line) for line in ps.stdout.splitlines()]
-        if len(kids) == 0:
-            print("no qemu")
-            sys.exit(1)
-        print("kill", kids[0])
-        os.kill(kids[0], signal.SIGKILL)
+        if self.cleaned_up:
+            return
+        print("kill", self.proc.pid)
+        self._signal_group(signal.SIGKILL)
+        self.proc.wait()
+        self.cleaned_up = True
 
     def stop(self):
-        self.proc.terminate()
+        if self.cleaned_up:
+            return
+        self.cleaned_up = True
+        self._signal_group(signal.SIGTERM)
+        if self.proc.poll() is None:
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._signal_group(signal.SIGKILL)
+                self.proc.wait()
 
     def read(self):
         while True:
@@ -137,8 +171,6 @@ def crash_log():
 
 def recover_log():
     q = QEMU()
-    time.sleep(2)
-    q.read()
     ok = q.match('^recovering', exit=False)
     if ok:
         q.cmd("ls\n")
