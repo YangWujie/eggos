@@ -6,7 +6,7 @@
 .global _entry
 _entry:
         # set up a stack for C.
-        # stack0 is declared in start.c,
+        # stack0 is declared in arch/start.rs,
         # with a 4096-byte stack per CPU.
         # sp = stack0 + ((hartid + 1) * 4096)
         la sp, stack0
@@ -15,7 +15,7 @@ _entry:
         addi a1, a1, 1
         mul a0, a0, a1
         add sp, sp, a0
-        # jump to start() in start.c
+        # jump to start() in arch/start.rs
         call start
 spin:
         j spin
