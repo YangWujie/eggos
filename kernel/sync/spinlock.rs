@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::proc::cpu::{cpuid, pop_off, push_off};
 use crate::proc::sched::{sleep, sleep_prepare};
+use crate::string::cstr_as_str;
 use crate::sync::wait::WaitChannel;
 
 /// A spin lock, optionally protecting a value.
@@ -14,8 +15,6 @@ use crate::sync::wait::WaitChannel;
 /// fields are protected as a group) unchanged.
 pub(crate) struct SpinLock<T = ()> {
     locked: AtomicU32,
-    // Retained for diagnostics; not read on the lock hot path.
-    #[allow(dead_code)]
     name: &'static [u8],
     owner: AtomicUsize,
     data: UnsafeCell<T>,
@@ -70,7 +69,7 @@ impl<T> SpinLock<T> {
         // SAFETY: the caller guarantees this hart owns the acquisition with
         // interrupts disabled, so the ownership check is valid.
         if !unsafe { self.is_holding() } {
-            panic!("assume_locked: lock not held");
+            panic!("assume_locked: {} not held", cstr_as_str(self.name));
         }
         SpinGuard {
             lock: self,
@@ -88,7 +87,7 @@ impl<T> SpinLock<T> {
 
         // SAFETY: interrupts are disabled on this hart for the ownership check.
         if unsafe { self.is_holding() } {
-            panic!("acquire");
+            panic!("acquire: {} already held", cstr_as_str(self.name));
         }
 
         while self.locked.swap(1, Ordering::Acquire) != 0 {
@@ -104,7 +103,7 @@ impl<T> SpinLock<T> {
     unsafe fn release_raw(&self) {
         // SAFETY: the caller holds a raw lock acquisition on this hart.
         if !unsafe { self.is_holding() } {
-            panic!("release");
+            panic!("release: {} not held", cstr_as_str(self.name));
         }
 
         self.owner.store(0, Ordering::Relaxed);
@@ -138,7 +137,10 @@ impl<T> SpinGuard<'_, T> {
         // SAFETY: this guard represents a live acquisition on the current
         // hart, so its ownership check runs with interrupts disabled.
         if !unsafe { self.lock.is_holding() } {
-            panic!("SpinGuard::disarm: lock not held");
+            panic!(
+                "SpinGuard::disarm: {} not held",
+                cstr_as_str(self.lock.name)
+            );
         }
         core::mem::forget(self);
     }

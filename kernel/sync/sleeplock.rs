@@ -19,9 +19,6 @@ struct SleepState {
 /// A sleeping lock protecting a value.
 pub(crate) struct Sleeplock<T> {
     state: SpinLock<SleepState>,
-    // Retained for diagnostics; not read on the lock hot path.
-    #[allow(dead_code)]
-    name: &'static [u8],
     data: UnsafeCell<T>,
 }
 
@@ -34,13 +31,12 @@ impl<T> Sleeplock<T> {
     pub(crate) const fn new_with(name: &'static [u8], data: T) -> Self {
         Self {
             state: SpinLock::new_with(
-                b"sleep lock\0",
+                name,
                 SleepState {
                     locked: false,
                     waiters: 0,
                 },
             ),
-            name,
             data: UnsafeCell::new(data),
         }
     }
