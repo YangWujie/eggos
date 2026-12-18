@@ -24,6 +24,5 @@ spin:
         # Boot stacks for all possible harts.
 .section .bss
 .balign 16
-.global stack0
 stack0:
         .space PGSIZE * NCPU

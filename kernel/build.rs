@@ -26,15 +26,11 @@ fn main() {
     let header_path = manifest_dir.join("page_consts.h");
     let header = fs::read_to_string(&header_path).expect("read kernel/page_consts.h");
 
-    let pgsize = parse_define(&header, "PGSIZE").expect("page_consts.h must define PGSIZE");
     let pgshift = parse_define(&header, "PGSHIFT").expect("page_consts.h must define PGSHIFT");
+    let pgsize = 1u64
+        .checked_shl(pgshift as u32)
+        .expect("PGSHIFT out of range");
     let ncpu = parse_define(&header, "NCPU").expect("page_consts.h must define NCPU");
-    assert_eq!(
-        pgsize,
-        1u64.checked_shl(pgshift as u32)
-            .expect("PGSHIFT out of range"),
-        "PGSIZE must equal 1 << PGSHIFT"
-    );
     assert!(ncpu > 0, "NCPU must be nonzero");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));

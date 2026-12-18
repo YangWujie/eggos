@@ -3,8 +3,8 @@
 
 // Single source of truth for constants shared by boot assembly and generated
 // Rust definitions.
-#define PGSIZE 4096
 #define PGSHIFT 12
+#define PGSIZE (1L << PGSHIFT)
 #define NCPU 8
 
 #endif
