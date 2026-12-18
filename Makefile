@@ -66,8 +66,8 @@ $K/%.o: $K/%.S
 	$(CC) -march=rv64gc -g $(DETFLAGS) -c -o $@ $<
 
 # entry.S and trampoline.S include these headers.
-$K/entry.o: $K/riscv.h $K/page_consts.h
-$K/trampoline.o: $K/riscv.h $K/memlayout.h $K/page_consts.h
+$K/entry.o: $K/asm_layout.h $K/page_consts.h
+$K/trampoline.o: $K/asm_layout.h $K/page_consts.h
 
 tags: $(ASM_OBJS)
 	etags kernel/*.S kernel/*.rs kernel/*/*.rs kernel/*/*/*.rs shared/*.rs mkfs/*.rs

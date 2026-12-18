@@ -1,4 +1,4 @@
-#include "riscv.h"
+#include "asm_layout.h"
 
         # qemu -kernel loads the kernel at 0x80000000
         # and causes each hart (i.e. CPU) to jump there.
