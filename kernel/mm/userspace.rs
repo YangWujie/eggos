@@ -291,80 +291,43 @@ impl UserSpace {
 
     /// Copy kernel bytes to this process's user memory.
     pub(crate) fn copyout(&mut self, dst: UserAddr, src: &[u8]) -> KResult<()> {
-        self.copyout_raw(dst.0, src.as_ptr(), src.len() as u64)
-    }
-
-    fn copyout_raw(&mut self, mut dstva: u64, mut src: *const u8, mut len: u64) -> KResult<()> {
-        while len > 0 {
+        let mut dstva = dst.0;
+        let mut src = src;
+        while !src.is_empty() {
             let va0 = pg_round_down(dstva);
-            if va0 >= MAXVA {
-                return Err(Errno::Fault);
+            let pa0 = self.resolve_page(va0, true)?;
+            let mut n = (PGSIZE - (dstva - va0)) as usize;
+            if n > src.len() {
+                n = src.len();
             }
-
-            let pa0 = match self.walkaddr(va0) {
-                Some(pa) => pa,
-                None => match self.vmfault(va0, false) {
-                    Some(pa) => pa,
-                    None => return Err(Errno::Fault),
-                },
-            };
-
-            let Some(pte) = self.pt.lookup(va0) else {
-                return Err(Errno::Fault);
-            };
-            if *pte & PTE_W == 0 {
-                return Err(Errno::Fault);
-            }
-
-            let mut n = PGSIZE - (dstva - va0);
-            if n > len {
-                n = len;
-            }
-
-            // SAFETY: `pa0` is a valid mapped destination page and `src` points
-            // to `len >= n` readable bytes; the copy stays within the page.
-            unsafe { ptr::copy(src, (pa0 + (dstva - va0)) as *mut u8, n as usize) };
-
-            len -= n;
-            // SAFETY: `n <= len` bytes were just consumed from `src`.
-            src = unsafe { src.add(n as usize) };
+            // SAFETY: `resolve_page` established a writable mapped user page
+            // at `pa0`; `dstva - va0 + n` stays within the page and `src` is
+            // readable for `n` bytes.
+            unsafe { ptr::copy(src.as_ptr(), (pa0 + (dstva - va0)) as *mut u8, n) };
             dstva = va0 + PGSIZE;
+            src = &src[n..];
         }
-
         Ok(())
     }
 
     /// Copy user bytes into a kernel buffer.
     pub(crate) fn copyin(&mut self, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
-        self.copyin_raw(dst.as_mut_ptr(), src.0, dst.len() as u64)
-    }
-
-    fn copyin_raw(&mut self, mut dst: *mut u8, mut srcva: u64, mut len: u64) -> KResult<()> {
-        while len > 0 {
+        let mut srcva = src.0;
+        let mut dst = dst;
+        while !dst.is_empty() {
             let va0 = pg_round_down(srcva);
-            let pa0 = match self.walkaddr(va0) {
-                Some(pa) => pa,
-                None => match self.vmfault(va0, true) {
-                    Some(pa) => pa,
-                    None => return Err(Errno::Fault),
-                },
-            };
-
-            let mut n = PGSIZE - (srcva - va0);
-            if n > len {
-                n = len;
+            let pa0 = self.resolve_page(va0, false)?;
+            let mut n = (PGSIZE - (srcva - va0)) as usize;
+            if n > dst.len() {
+                n = dst.len();
             }
-
-            // SAFETY: `pa0` is a valid mapped source page and `dst` points to
-            // `len >= n` writable bytes; the copy stays within the page.
-            unsafe { ptr::copy((pa0 + (srcva - va0)) as *const u8, dst, n as usize) };
-
-            len -= n;
-            // SAFETY: `n <= len` bytes were just consumed from `dst`.
-            dst = unsafe { dst.add(n as usize) };
+            // SAFETY: `resolve_page` established a user page at `pa0` and
+            // `srcva - va0 + n` stays within the page; `dst` is writable for
+            // `n` bytes.
+            unsafe { ptr::copy((pa0 + (srcva - va0)) as *const u8, dst.as_mut_ptr(), n) };
             srcva = va0 + PGSIZE;
+            dst = &mut dst[n..];
         }
-
         Ok(())
     }
 
@@ -372,50 +335,49 @@ impl UserSpace {
     pub(crate) fn copyinstr(&mut self, src: UserAddr, dst: &mut [u8]) -> KResult<()> {
         let mut srcva = src.0;
         let mut copied = 0usize;
-        let mut got_null = false;
-
-        while !got_null && copied < dst.len() {
+        while copied < dst.len() {
             let va0 = pg_round_down(srcva);
-            let pa0 = match self.walkaddr(va0) {
-                Some(pa) => pa,
-                None => match self.vmfault(va0, true) {
-                    Some(pa) => pa,
-                    None => return Err(Errno::Fault),
-                },
-            };
-
-            let mut n = PGSIZE - (srcva - va0);
-            let remaining = (dst.len() - copied) as u64;
-            if n > remaining {
-                n = remaining;
+            let pa0 = self.resolve_page(va0, false)?;
+            let available = (PGSIZE - (srcva - va0)) as usize;
+            let n = core::cmp::min(available, dst.len() - copied);
+            let p = (pa0 + (srcva - va0)) as *const u8;
+            // SAFETY: `resolve_page` established a mapped user page and
+            // `srcva - va0 + n <= PGSIZE`, so `p` covers `n` readable bytes.
+            let page = unsafe { core::slice::from_raw_parts(p, n) };
+            if let Some(pos) = page.iter().position(|&b| b == 0) {
+                dst[copied..copied + pos].copy_from_slice(&page[..pos]);
+                dst[copied + pos] = 0;
+                return Ok(());
             }
-
-            let mut p = (pa0 + (srcva - va0)) as *const u8;
-            while n > 0 {
-                // SAFETY: `p` stays within the mapped source page for `n`
-                // bytes, and the remaining destination length was bounded above.
-                let c = unsafe { *p };
-                if c == 0 {
-                    dst[copied] = 0;
-                    got_null = true;
-                    break;
-                }
-                dst[copied] = c;
-                copied += 1;
-                n -= 1;
-                // SAFETY: `n > 0` before decrement, so the next byte is within
-                // the current source page.
-                p = unsafe { p.add(1) };
-            }
-
+            dst[copied..copied + n].copy_from_slice(page);
+            copied += n;
             srcva = va0 + PGSIZE;
         }
+        Err(Errno::Fault)
+    }
 
-        if got_null {
-            Ok(())
-        } else {
-            Err(Errno::Fault)
+    /// Resolve the physical page containing `va0`, faulting it in lazily and
+    /// checking write permission when requested.
+    fn resolve_page(&mut self, va0: u64, write: bool) -> KResult<u64> {
+        if va0 >= MAXVA {
+            return Err(Errno::Fault);
         }
+        let pa0 = match self.walkaddr(va0) {
+            Some(pa) => pa,
+            None => match self.vmfault(va0, !write) {
+                Some(pa) => pa,
+                None => return Err(Errno::Fault),
+            },
+        };
+        if write {
+            let Some(pte) = self.pt.lookup(va0) else {
+                return Err(Errno::Fault);
+            };
+            if *pte & PTE_W == 0 {
+                return Err(Errno::Fault);
+            }
+        }
+        Ok(pa0)
     }
 
     /// Lazily allocate and map a user page on a fault.
