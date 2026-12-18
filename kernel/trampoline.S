@@ -10,7 +10,7 @@
         # a page boundary.
         #
 
-#include "asm_layout.h"
+#include "memlayout.h"
 
 .section trampsec
 .globl trampoline

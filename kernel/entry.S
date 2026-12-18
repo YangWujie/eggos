@@ -1,4 +1,4 @@
-#include "asm_layout.h"
+#include "page_consts.h"
 
         # qemu -kernel loads the kernel at 0x80000000
         # and causes each hart (i.e. CPU) to jump there.
