@@ -17,7 +17,7 @@ struct SleepState {
 }
 
 /// A sleeping lock protecting a value.
-pub struct Sleeplock<T> {
+pub(crate) struct Sleeplock<T> {
     state: SpinLock<SleepState>,
     // Retained for diagnostics; not read on the lock hot path.
     #[allow(dead_code)]
@@ -52,7 +52,7 @@ impl<T> Sleeplock<T> {
 
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
-    pub fn lock(&self) -> SleepGuard<'_, T> {
+    pub(crate) fn lock(&self) -> SleepGuard<'_, T> {
         self.acquire();
         SleepGuard {
             lock: self,
@@ -66,7 +66,7 @@ impl<T> Sleeplock<T> {
     /// paths that must inspect the protected data without ever sleeping
     /// while holding another (spin)lock.
     #[must_use = "the lock is released when the guard is dropped"]
-    pub fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
+    pub(crate) fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
         let mut st = self.state.lock();
         if st.locked {
             return None;
@@ -108,7 +108,7 @@ impl<T> Sleeplock<T> {
 }
 
 /// Releases its `Sleeplock` when dropped and dereferences to the protected data.
-pub struct SleepGuard<'a, T> {
+pub(crate) struct SleepGuard<'a, T> {
     lock: &'a Sleeplock<T>,
     _not_send: PhantomData<*mut ()>,
 }

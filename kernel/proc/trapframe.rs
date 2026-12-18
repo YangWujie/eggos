@@ -7,7 +7,7 @@ const TRAPFRAME_SIZE: usize = 288;
 #[repr(C)]
 // Layout matches trampoline.S; not every saved register is read in Rust.
 #[allow(dead_code)]
-pub struct Trapframe {
+pub(crate) struct Trapframe {
     pub(crate) kernel_satp: u64,
     pub(crate) kernel_sp: u64,
     pub(crate) kernel_trap: u64,

@@ -8,40 +8,40 @@
 //! synchronization, memory management, filesystem, processes, devices, and
 //! syscall entry. C-compatible exports remain only at the assembly boundary.
 
-pub use xv6_shared::abi;
-pub use xv6_shared::elf;
-pub use xv6_shared::layout as fs_layout;
+pub(crate) use xv6_shared::abi;
+pub(crate) use xv6_shared::elf;
+pub(crate) use xv6_shared::layout as fs_layout;
 
-pub mod arch {
-    pub mod mmio;
-    pub mod plic;
-    pub mod riscv;
-    pub mod start;
-    pub mod trap;
-    pub mod uart;
+pub(crate) mod arch {
+    pub(crate) mod mmio;
+    pub(crate) mod plic;
+    pub(crate) mod riscv;
+    pub(crate) mod start;
+    pub(crate) mod trap;
+    pub(crate) mod uart;
 }
 
-pub mod dev {
-    pub mod console;
-    pub mod printk;
-    pub mod virtio_disk;
+pub(crate) mod dev {
+    pub(crate) mod console;
+    pub(crate) mod printk;
+    pub(crate) mod virtio_disk;
 }
 
-pub mod error;
+pub(crate) mod error;
 
-pub mod fs {
-    pub mod bio;
-    pub mod file;
-    pub mod log;
-    pub mod pipe;
-    pub mod vfs;
+pub(crate) mod fs {
+    pub(crate) mod bio;
+    pub(crate) mod file;
+    pub(crate) mod log;
+    pub(crate) mod pipe;
+    pub(crate) mod vfs;
 }
 
 #[path = "main.rs"]
-pub mod kernel_main;
+pub(crate) mod kernel_main;
 
-pub mod mm {
-    pub mod kalloc;
+pub(crate) mod mm {
+    pub(crate) mod kalloc;
     mod pagetable;
     mod userspace;
 
@@ -49,27 +49,27 @@ pub mod mm {
     pub(crate) use userspace::{UserAddr, UserSpace};
 }
 
-pub mod param;
+pub(crate) mod param;
 
-pub mod proc {
-    pub mod cpu;
-    pub mod exec;
-    pub mod process;
-    pub mod sched;
-    pub mod trapframe;
+pub(crate) mod proc {
+    pub(crate) mod cpu;
+    pub(crate) mod exec;
+    pub(crate) mod process;
+    pub(crate) mod sched;
+    pub(crate) mod trapframe;
 }
 
-pub mod string;
+pub(crate) mod string;
 
-pub mod sync {
-    pub mod once;
-    pub mod sleeplock;
-    pub mod spinlock;
-    pub mod wait;
+pub(crate) mod sync {
+    pub(crate) mod once;
+    pub(crate) mod sleeplock;
+    pub(crate) mod spinlock;
+    pub(crate) mod wait;
 }
 
-pub mod syscall {
-    pub mod dispatch;
-    pub mod sysfile;
-    pub mod sysproc;
+pub(crate) mod syscall {
+    pub(crate) mod dispatch;
+    pub(crate) mod sysfile;
+    pub(crate) mod sysproc;
 }

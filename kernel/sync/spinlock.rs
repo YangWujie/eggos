@@ -12,7 +12,7 @@ use crate::sync::wait::WaitChannel;
 ///
 /// The default `T = ()` keeps the existing embedded locks (for structs whose
 /// fields are protected as a group) unchanged.
-pub struct SpinLock<T = ()> {
+pub(crate) struct SpinLock<T = ()> {
     locked: AtomicU32,
     // Retained for diagnostics; not read on the lock hot path.
     #[allow(dead_code)]
@@ -27,14 +27,14 @@ unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl SpinLock<()> {
     /// Create a statically initialized lock without protected data.
-    pub const fn new(name: &'static [u8]) -> Self {
+    pub(crate) const fn new(name: &'static [u8]) -> Self {
         Self::new_with(name, ())
     }
 }
 
 impl<T> SpinLock<T> {
     /// Create a statically initialized lock protecting `data`.
-    pub const fn new_with(name: &'static [u8], data: T) -> Self {
+    pub(crate) const fn new_with(name: &'static [u8], data: T) -> Self {
         Self {
             locked: AtomicU32::new(0),
             name,
@@ -45,7 +45,7 @@ impl<T> SpinLock<T> {
 
     /// Acquire the lock and return a guard that releases it on drop.
     #[must_use = "the lock is released when the guard is dropped"]
-    pub fn lock(&self) -> SpinGuard<'_, T> {
+    pub(crate) fn lock(&self) -> SpinGuard<'_, T> {
         // SAFETY: `SpinGuard` releases the lock exactly once on drop.
         unsafe { self.acquire_raw() };
         SpinGuard {
@@ -123,7 +123,7 @@ impl<T> SpinLock<T> {
 }
 
 /// Releases its `SpinLock` when dropped and dereferences to the protected data.
-pub struct SpinGuard<'a, T = ()> {
+pub(crate) struct SpinGuard<'a, T = ()> {
     lock: &'a SpinLock<T>,
     _not_send: PhantomData<*mut ()>,
 }

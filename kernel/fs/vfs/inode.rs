@@ -64,7 +64,7 @@ pub(super) struct InodeData {
     pub(super) addrs: [u32; NDIRECT + 1],
 }
 
-pub struct Inode {
+pub(crate) struct Inode {
     cache: Sleeplock<InodeData>,
 }
 

@@ -198,7 +198,7 @@ impl ProcOwned {
 
 // Process slots are laid out for raw scheduler access and assembly context.
 #[allow(dead_code)]
-pub struct Proc {
+pub(crate) struct Proc {
     sched: SpinLock<ProcSched>,
     pub(super) state: AtomicU8,
     pub(super) pid: AtomicI32,
