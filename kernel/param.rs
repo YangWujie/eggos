@@ -2,6 +2,8 @@
 
 use crate::arch::riscv::{MAXVA, PGSIZE};
 
+pub(crate) use crate::arch::riscv::NCPU;
+
 // Physical memory layout (QEMU virt machine).
 pub(crate) const KERNBASE: u64 = 0x8000_0000;
 pub(crate) const PHYSTOP: u64 = KERNBASE + 128 * 1024 * 1024;
@@ -22,7 +24,6 @@ pub(crate) const fn kstack(p: usize) -> u64 {
 
 // Kernel table sizes and limits.
 pub(crate) const NPROC: usize = 64;
-pub(crate) const NCPU: usize = 8;
 pub(crate) const NOFILE: usize = 16;
 pub(crate) const NFILE: usize = 100;
 pub(crate) const NINODE: usize = 50;

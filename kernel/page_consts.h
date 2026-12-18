@@ -1,9 +1,10 @@
 #ifndef XV6_PAGE_CONSTS_H
 #define XV6_PAGE_CONSTS_H
 
-// Single source of truth for page geometry. Assembly includes this header
-// directly, and kernel/build.rs generates the matching Rust constants.
+// Single source of truth for constants shared by boot assembly and generated
+// Rust definitions.
 #define PGSIZE 4096
 #define PGSHIFT 12
+#define NCPU 8
 
 #endif

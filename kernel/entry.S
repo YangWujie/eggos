@@ -8,8 +8,7 @@
 .global _entry
 _entry:
         # set up a stack for C.
-        # stack0 is declared in arch/start.rs,
-        # with a PGSIZE-byte stack per CPU.
+        # stack0 reserves a PGSIZE-byte stack per possible CPU.
         # sp = stack0 + ((hartid + 1) * PGSIZE)
         la sp, stack0
         li a0, PGSIZE
@@ -21,3 +20,10 @@ _entry:
         call start
 spin:
         j spin
+
+        # Boot stacks for all possible harts.
+.section .bss
+.balign 16
+.global stack0
+stack0:
+        .space PGSIZE * NCPU
