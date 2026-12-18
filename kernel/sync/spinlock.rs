@@ -9,12 +9,18 @@ use crate::proc::sched::{sleep, sleep_prepare};
 use crate::string::cstr_as_str;
 use crate::sync::wait::WaitChannel;
 
+/// Sentinel stored in `SpinLock::owner` when the lock is unlocked.
+///
+/// xv6 hart IDs are dense in `[0, NCPU)` (`NCPU = 8`), so a valid owner
+/// (`cpuid() as u32`) can never equal `u32::MAX`.
+const UNLOCKED: u32 = u32::MAX;
+
 /// A spin lock, optionally protecting a value.
 ///
 /// The default `T = ()` keeps the existing embedded locks (for structs whose
 /// fields are protected as a group) unchanged.
 pub(crate) struct SpinLock<T = ()> {
-    /// `0` when unlocked, otherwise the owning hart's `cpuid() as u32 + 1`.
+    /// `UNLOCKED`, or the owning hart's `cpuid() as u32`.
     owner: AtomicU32,
     name: &'static [u8],
     data: UnsafeCell<T>,
@@ -51,7 +57,7 @@ impl<T> SpinLock<T> {
     /// Create a statically initialized lock protecting `data`.
     pub(crate) const fn new_with(name: &'static [u8], data: T) -> Self {
         Self {
-            owner: AtomicU32::new(0),
+            owner: AtomicU32::new(UNLOCKED),
             name,
             data: UnsafeCell::new(data),
         }
@@ -106,12 +112,14 @@ impl<T> SpinLock<T> {
         }
 
         // SAFETY: reads the current hart id while interrupts are disabled.
-        let me = unsafe { cpuid() } as u32 + 1;
+        let me = unsafe { cpuid() } as u32;
         loop {
-            match self
-                .owner
-                .compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed)
-            {
+            match self.owner.compare_exchange_weak(
+                UNLOCKED,
+                me,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
                 Ok(_) => break,
                 Err(_) => core::hint::spin_loop(),
             }
@@ -125,7 +133,7 @@ impl<T> SpinLock<T> {
             panic!("release: {} not held", cstr_as_str(self.name));
         }
 
-        self.owner.store(0, Ordering::Release);
+        self.owner.store(UNLOCKED, Ordering::Release);
 
         // SAFETY: balances the push_off() from acquire_raw on this hart.
         unsafe { pop_off() };
@@ -134,7 +142,7 @@ impl<T> SpinLock<T> {
     /// Check whether this CPU is holding the lock. Interrupts must be off.
     pub(crate) unsafe fn is_holding(&self) -> bool {
         // SAFETY: reads the current hart id; callers keep interrupts disabled.
-        self.owner.load(Ordering::Relaxed) == unsafe { cpuid() } as u32 + 1
+        self.owner.load(Ordering::Relaxed) == unsafe { cpuid() } as u32
     }
 }
 
