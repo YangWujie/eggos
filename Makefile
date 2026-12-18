@@ -177,6 +177,7 @@ test-host:
 test-qemu: $K/kernel fs.img
 	python3 test-xv6.py usertests
 	python3 test-xv6.py crash
+	python3 test-xv6.py console
 
 test-quick: test-host $K/kernel fs.img
 	python3 test-xv6.py -q usertests

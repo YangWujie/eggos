@@ -256,7 +256,7 @@ def test_dorphan():
 def test_console():
     print("Test console line editing and procdump")
     q = QEMU(True)
-    state = r"(?:sleep|run|zombie)"
+    state = r"(?:sleep|runble|run|zombie)"
     q.cmd(b"\x10")
     q.monitor_all(
         rf"^\d+\s+{state}\s+init\b",
@@ -282,7 +282,7 @@ def test_grind():
     start = len(q.output)
     q.cmd("grind\n")
     started = time.time()
-    deadline = started + max(duration, 30.0)
+    deadline = started + duration + 15.0
     while True:
         time.sleep(0.25)
         q.read()
