@@ -3954,6 +3954,13 @@ fn shared_file_race(s: &str) {
                     println!("{}: shared read failed", s);
                     sys::exit(1);
                 }
+                let first = rbuf[0] as usize;
+                for (i, &b) in rbuf.iter().enumerate() {
+                    if b as usize != (first + i) % 251 {
+                        println!("{}: shared read corrupt at byte {}", s, i);
+                        sys::exit(1);
+                    }
+                }
                 if sys::close(wd) != 0 || sys::close(rd) != 0 {
                     println!("{}: close dup failed", s);
                     sys::exit(1);

@@ -36,8 +36,8 @@ pub(crate) struct Sleeplock<T> {
 // replace or drop it through the lock.
 //
 // `T: Sync` is not required because the lock serializes all access: a holder
-// can mutate a `Cell<u32>` through `&mut T`, while no other hart can hold a
-// reference to `T` at the same time.
+// can mutate a `Cell<u32>` through `&mut T`, while the guard is `!Sync`, so
+// `&T` cannot be shared across harts when `T` is not `Sync`.
 unsafe impl<T: Send> Sync for Sleeplock<T> {}
 
 impl<T> Sleeplock<T> {

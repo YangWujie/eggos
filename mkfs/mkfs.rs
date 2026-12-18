@@ -406,7 +406,7 @@ mod tests {
         dinode_from_bytes(&image[start + off..start + off + DINODE_SIZE])
     }
 
-    fn read_inode_data(image: &[u8], sb: &Superblock, din: &Dinode) -> Vec<u8> {
+    fn read_inode_data(image: &[u8], din: &Dinode) -> Vec<u8> {
         let bs = BSIZE as usize;
         let mut out = Vec::new();
         let mut left = din.size as usize;
@@ -428,7 +428,6 @@ mod tests {
             left -= n;
             index += 1;
         }
-        let _ = sb;
         out
     }
 
@@ -475,7 +474,7 @@ mod tests {
         let root = read_inode_from_image(&image, &sb, ROOTINO);
         assert!(root.is_valid_live());
         assert_eq!(root.kind, T_DIR);
-        let root_data = read_inode_data(&image, &sb, &root);
+        let root_data = read_inode_data(&image, &root);
 
         let mut small_inum = None;
         let mut big_inum = None;
@@ -505,10 +504,12 @@ mod tests {
         assert_eq!(small_dinode.size as usize, small.len());
         assert_eq!(big_dinode.size as usize, big.len());
         assert_ne!(big_dinode.addrs[NDIRECT], 0);
-        assert_eq!(read_inode_data(&image, &sb, &small_dinode), small);
-        assert_eq!(read_inode_data(&image, &sb, &big_dinode), big);
+        assert_eq!(read_inode_data(&image, &small_dinode), small);
+        assert_eq!(read_inode_data(&image, &big_dinode), big);
 
-        let nmeta = 2 + sb.nlog + sb.ninodes.div_ceil(IPB) + sb.size / BPB + 1;
+        let nbitmap = sb.size / BPB + 1;
+        let ninodeblocks = sb.ninodes / IPB + 1;
+        let nmeta = 2 + sb.nlog + ninodeblocks + nbitmap;
         let root_blocks = root.size.div_ceil(BSIZE);
         let small_blocks = small_dinode.size.div_ceil(BSIZE);
         let big_blocks = big_dinode.size.div_ceil(BSIZE);

@@ -114,9 +114,11 @@ class QEMU(object):
 
     def check_panic(self):
         for line in self.output.splitlines():
-            # Only kernel panic markers at the start of a line.  Expected
-            # usertrap diagnostics look like "usertrap(): unexpected scause ...".
-            if line.startswith("panic:") or line.startswith("scause="):
+            # Match anywhere in a line: tests and grind emit progress without
+            # trailing newlines, so panic text can be concatenated onto a line.
+            # Expected usertrap diagnostics use "scause 0x..." (with a space),
+            # so they do not match "scause=".
+            if "panic:" in line or "scause=" in line:
                 print(line)
                 self.fatal("kernel panic")
 
@@ -265,9 +267,11 @@ def test_console():
     )
     q.cmd("echo alive\n")
     q.monitor(r"^alive\s*$", timeout=30)
+    q.wait_for_prompt()
     # Backspace deletes the extra 'x' before the line is submitted.
     q.cmd(b"echo editex\x7fd\n")
     q.monitor(r"^edited\s*$", timeout=30)
+    q.wait_for_prompt()
     # ^U clears the pending line before the new command is entered.
     q.cmd(b"junk\x15echo cleared\n")
     q.monitor(r"^cleared\s*$", timeout=30)
@@ -289,16 +293,14 @@ def test_grind():
         if q.proc.poll() is not None:
             q.fatal("qemu exited during grind")
         tail = q.output[start:]
-        if re.search(r"(?m)^grind:", tail) or "$ " in tail:
+        if "grind:" in tail or "$ " in tail:
             q.fatal("grind exited early")
         progress = "A" in tail or "B" in tail
         now = time.time()
         if progress and now - started >= duration:
             break
         if now >= deadline:
-            if not progress:
-                q.fatal("grind produced no progress output")
-            q.fatal("grind did not stop in time")
+            q.fatal("grind produced no progress output")
     q.stop()
     print("OK")
 

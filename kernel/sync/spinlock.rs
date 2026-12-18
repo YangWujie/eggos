@@ -11,9 +11,10 @@ use crate::sync::wait::WaitChannel;
 
 /// Sentinel stored in `SpinLock::owner` when the lock is unlocked.
 ///
-/// xv6 hart IDs are dense in `[0, NCPU)` (`NCPU = 8`), so a valid owner
-/// (`cpuid() as u32`) can never equal `u32::MAX`.
+/// xv6 hart IDs are dense in `[0, NCPU)`, so the assertion below guarantees
+/// a valid owner (`cpuid() as u32`) can never equal `u32::MAX`.
 const UNLOCKED: u32 = u32::MAX;
+const _: () = assert!(crate::param::NCPU <= UNLOCKED as usize);
 
 /// A spin lock, optionally protecting a value.
 ///
@@ -41,9 +42,9 @@ pub(crate) struct SpinLock<T = ()> {
 // replace or drop it through the lock.
 //
 // `T: Sync` is not required because the lock serializes all access: a holder
-// can mutate a `Cell<u32>` through `&mut T`, while no other hart can hold a
-// reference to `T` at the same time. The guard is also `!Send`, so it cannot
-// carry accesses to `T` to another hart.
+// can mutate a `Cell<u32>` through `&mut T`. The guard is `!Sync`, so `&T`
+// cannot be shared across harts when `T` is not `Sync`, while its `!Send`
+// keeps release and interrupt-nesting bookkeeping on the acquiring hart.
 unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl SpinLock<()> {
