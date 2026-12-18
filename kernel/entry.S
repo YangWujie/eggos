@@ -7,7 +7,7 @@
 .section .text
 .global _entry
 _entry:
-        # set up a stack for C.
+        # set up a stack for Rust.
         # stack0 reserves a PGSIZE-byte stack per possible CPU.
         # sp = stack0 + ((hartid + 1) * PGSIZE)
         la sp, stack0
