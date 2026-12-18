@@ -4,17 +4,17 @@
 //! [ boot block | sb block | log | inode blocks | free bit map | data blocks ]
 
 use std::env;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::process;
 
 use xv6_shared::layout::*;
 
-struct Disk {
-    file: File,
+struct Disk<F> {
+    file: F,
 }
 
-impl Disk {
+impl<F: Read + Write + Seek> Disk<F> {
     fn wsect(&mut self, sec: u32, buf: &[u8; BSIZE as usize]) {
         let offset = sec as u64 * BSIZE as u64;
         self.file
@@ -105,7 +105,7 @@ fn dirent_to_bytes(de: &Dirent) -> [u8; DIRENT_SIZE] {
     buf
 }
 
-fn winode(disk: &mut Disk, sb: &Superblock, inum: u32, din: &Dinode) {
+fn winode(disk: &mut Disk<impl Read + Write + Seek>, sb: &Superblock, inum: u32, din: &Dinode) {
     let bn = inum / IPB + sb.inodestart;
     let mut buf = disk.rsect(bn);
     let off = (inum as usize % IPB as usize) * DINODE_SIZE;
@@ -113,14 +113,19 @@ fn winode(disk: &mut Disk, sb: &Superblock, inum: u32, din: &Dinode) {
     disk.wsect(bn, &buf);
 }
 
-fn rinode(disk: &mut Disk, sb: &Superblock, inum: u32) -> Dinode {
+fn rinode(disk: &mut Disk<impl Read + Write + Seek>, sb: &Superblock, inum: u32) -> Dinode {
     let bn = inum / IPB + sb.inodestart;
     let buf = disk.rsect(bn);
     let off = (inum as usize % IPB as usize) * DINODE_SIZE;
     dinode_from_bytes(&buf[off..off + DINODE_SIZE])
 }
 
-fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, kind: i16) -> u32 {
+fn ialloc(
+    disk: &mut Disk<impl Read + Write + Seek>,
+    sb: &Superblock,
+    freeinode: &mut u32,
+    kind: i16,
+) -> u32 {
     let inum = *freeinode;
     *freeinode += 1;
 
@@ -133,7 +138,7 @@ fn ialloc(disk: &mut Disk, sb: &Superblock, freeinode: &mut u32, kind: i16) -> u
     inum
 }
 
-fn balloc(disk: &mut Disk, sb: &Superblock, used: u32) {
+fn balloc(disk: &mut Disk<impl Read + Write + Seek>, sb: &Superblock, used: u32) {
     println!("balloc: first {} blocks have been allocated", used);
     assert!(used < BPB);
 
@@ -145,7 +150,13 @@ fn balloc(disk: &mut Disk, sb: &Superblock, used: u32) {
     disk.wsect(sb.bmapstart, &buf);
 }
 
-fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, data: &[u8]) {
+fn iappend(
+    disk: &mut Disk<impl Read + Write + Seek>,
+    sb: &Superblock,
+    freeblock: &mut u32,
+    inum: u32,
+    data: &[u8],
+) {
     let mut din = rinode(disk, sb, inum);
     let mut off = din.size as usize;
     let mut n = data.len();
@@ -194,7 +205,7 @@ fn iappend(disk: &mut Disk, sb: &Superblock, freeblock: &mut u32, inum: u32, dat
 }
 
 fn append_dirent(
-    disk: &mut Disk,
+    disk: &mut Disk<impl Read + Write + Seek>,
     sb: &Superblock,
     freeblock: &mut u32,
     dirino: u32,
@@ -211,24 +222,14 @@ fn append_dirent(
     iappend(disk, sb, freeblock, dirino, &dirent_to_bytes(&de));
 }
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
-        eprintln!("Usage: mkfs fs.img files...");
-        process::exit(1);
-    }
+struct ImageFile {
+    name: String,
+    data: Vec<u8>,
+}
 
+fn build_image<F: Read + Write + Seek>(disk: &mut Disk<F>, files: &[ImageFile]) {
     assert_eq!(BSIZE as usize % DINODE_SIZE, 0);
     assert_eq!(BSIZE as usize % DIRENT_SIZE, 0);
-
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&args[1])
-        .unwrap_or_else(|e| die(&args[1], e));
-    let mut disk = Disk { file };
 
     // 1 fs block = 1 disk sector
     let nbitmap = FSSIZE / BPB + 1;
@@ -265,18 +266,45 @@ fn main() {
     disk.wsect(1, &buf);
 
     let mut freeinode = 1;
-    let rootino = ialloc(&mut disk, &sb, &mut freeinode, T_DIR);
+    let rootino = ialloc(disk, &sb, &mut freeinode, T_DIR);
     assert_eq!(rootino, ROOTINO);
 
-    append_dirent(&mut disk, &sb, &mut freeblock, rootino, rootino, b".");
-    append_dirent(&mut disk, &sb, &mut freeblock, rootino, rootino, b"..");
+    append_dirent(disk, &sb, &mut freeblock, rootino, rootino, b".");
+    append_dirent(disk, &sb, &mut freeblock, rootino, rootino, b"..");
 
+    for f in files {
+        assert!(
+            !f.name.contains('/'),
+            "image entry name must not contain '/'"
+        );
+        assert!(f.name.len() <= DIRSIZ);
+
+        let inum = ialloc(disk, &sb, &mut freeinode, T_FILE);
+        append_dirent(disk, &sb, &mut freeblock, rootino, inum, f.name.as_bytes());
+        iappend(disk, &sb, &mut freeblock, inum, &f.data);
+    }
+
+    // Fix size of root inode dir.
+    let mut din = rinode(disk, &sb, rootino);
+    let off = (din.size / BSIZE + 1) * BSIZE;
+    din.size = off;
+    winode(disk, &sb, rootino, &din);
+
+    balloc(disk, &sb, freeblock);
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage: mkfs fs.img files...");
+        process::exit(1);
+    }
+
+    let mut files = Vec::new();
     for arg in &args[2..] {
         // Get rid of "user/".
         let shortname = arg.strip_prefix("user/").unwrap_or(arg);
         assert!(!shortname.contains('/'), "{}", shortname);
-
-        let mut f = File::open(arg).unwrap_or_else(|e| die(arg, e));
 
         // Skip leading _ in name when writing to file system.
         // The binaries are named _rm, _cat, etc. to keep the
@@ -285,33 +313,22 @@ fn main() {
         let shortname = shortname.strip_prefix('_').unwrap_or(shortname);
         assert!(shortname.len() <= DIRSIZ);
 
-        let inum = ialloc(&mut disk, &sb, &mut freeinode, T_FILE);
-        append_dirent(
-            &mut disk,
-            &sb,
-            &mut freeblock,
-            rootino,
-            inum,
-            shortname.as_bytes(),
-        );
-
-        let mut buf = [0u8; BSIZE as usize];
-        loop {
-            let cc = f.read(&mut buf).unwrap_or_else(|e| die(arg, e));
-            if cc == 0 {
-                break;
-            }
-            iappend(&mut disk, &sb, &mut freeblock, inum, &buf[..cc]);
-        }
+        let data = fs::read(arg).unwrap_or_else(|e| die(arg, e));
+        files.push(ImageFile {
+            name: shortname.to_string(),
+            data,
+        });
     }
 
-    // Fix size of root inode dir.
-    let mut din = rinode(&mut disk, &sb, rootino);
-    let off = (din.size / BSIZE + 1) * BSIZE;
-    din.size = off;
-    winode(&mut disk, &sb, rootino, &din);
-
-    balloc(&mut disk, &sb, freeblock);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&args[1])
+        .unwrap_or_else(|e| die(&args[1], e));
+    let mut disk = Disk { file };
+    build_image(&mut disk, &files);
 }
 
 #[cfg(test)]
@@ -366,5 +383,137 @@ mod tests {
         assert_eq!(get_u16(&de_raw, 0), 7);
         assert_eq!(&de_raw[2..6], b"init");
         assert_eq!(&de_raw[6..], &[0u8; DIRSIZ - 4]);
+    }
+
+    fn parse_superblock(image: &[u8]) -> Superblock {
+        let b = &image[BSIZE as usize..2 * BSIZE as usize];
+        Superblock {
+            magic: get_u32(b, 0),
+            size: get_u32(b, 4),
+            nblocks: get_u32(b, 8),
+            ninodes: get_u32(b, 12),
+            nlog: get_u32(b, 16),
+            logstart: get_u32(b, 20),
+            inodestart: get_u32(b, 24),
+            bmapstart: get_u32(b, 28),
+        }
+    }
+
+    fn read_inode_from_image(image: &[u8], sb: &Superblock, inum: u32) -> Dinode {
+        let bn = sb.inode_block(inum);
+        let start = bn as usize * BSIZE as usize;
+        let off = (inum as usize % IPB as usize) * DINODE_SIZE;
+        dinode_from_bytes(&image[start + off..start + off + DINODE_SIZE])
+    }
+
+    fn read_inode_data(image: &[u8], sb: &Superblock, din: &Dinode) -> Vec<u8> {
+        let bs = BSIZE as usize;
+        let mut out = Vec::new();
+        let mut left = din.size as usize;
+        let mut index = 0usize;
+        while left > 0 {
+            let blockno = if index < NDIRECT {
+                din.addrs[index]
+            } else {
+                let indirect = din.addrs[NDIRECT];
+                assert_ne!(indirect, 0);
+                let start = indirect as usize * bs;
+                let off = (index - NDIRECT) * 4;
+                get_u32(&image[start..start + bs], off)
+            };
+            assert_ne!(blockno, 0);
+            let start = blockno as usize * bs;
+            let n = left.min(bs);
+            out.extend_from_slice(&image[start..start + n]);
+            left -= n;
+            index += 1;
+        }
+        let _ = sb;
+        out
+    }
+
+    fn bitmap_used(image: &[u8], sb: &Superblock) -> u32 {
+        let mut used = 0u32;
+        for block in 0..sb.size {
+            let bit = block % BPB;
+            let bitmap_block = block / BPB + sb.bmapstart;
+            let byte = image[bitmap_block as usize * BSIZE as usize + (bit / 8) as usize];
+            if byte & (1 << (bit % 8)) != 0 {
+                used += 1;
+            }
+        }
+        used
+    }
+
+    #[test]
+    fn image_round_trip_with_indirect_file() {
+        let big_len = NDIRECT * BSIZE as usize + 1500;
+        let big: Vec<u8> = (0..big_len).map(|i| (i * 37 % 251) as u8).collect();
+        let small = b"hello xv6".to_vec();
+        let files = vec![
+            ImageFile {
+                name: "small".to_string(),
+                data: small.clone(),
+            },
+            ImageFile {
+                name: "big".to_string(),
+                data: big.clone(),
+            },
+        ];
+
+        let mut disk = Disk {
+            file: std::io::Cursor::new(Vec::new()),
+        };
+        build_image(&mut disk, &files);
+        let image = disk.file.into_inner();
+        let bb = BSIZE as usize;
+        assert_eq!(image.len(), FSSIZE as usize * bb);
+
+        let sb = parse_superblock(&image);
+        assert!(sb.validate());
+
+        let root = read_inode_from_image(&image, &sb, ROOTINO);
+        assert!(root.is_valid_live());
+        assert_eq!(root.kind, T_DIR);
+        let root_data = read_inode_data(&image, &sb, &root);
+
+        let mut small_inum = None;
+        let mut big_inum = None;
+        for chunk in root_data.chunks_exact(DIRENT_SIZE) {
+            let inum = get_u16(chunk, 0) as u32;
+            if inum == 0 {
+                continue;
+            }
+            let name = &chunk[2..2 + DIRSIZ];
+            let len = name.iter().position(|&b| b == 0).unwrap_or(DIRSIZ);
+            match &name[..len] {
+                b"small" => small_inum = Some(inum),
+                b"big" => big_inum = Some(inum),
+                b"." | b".." => {}
+                _ => {}
+            }
+        }
+        let small_inum = small_inum.expect("small entry");
+        let big_inum = big_inum.expect("big entry");
+
+        let small_dinode = read_inode_from_image(&image, &sb, small_inum);
+        let big_dinode = read_inode_from_image(&image, &sb, big_inum);
+        assert!(small_dinode.is_valid_live());
+        assert!(big_dinode.is_valid_live());
+        assert_eq!(small_dinode.kind, T_FILE);
+        assert_eq!(big_dinode.kind, T_FILE);
+        assert_eq!(small_dinode.size as usize, small.len());
+        assert_eq!(big_dinode.size as usize, big.len());
+        assert_ne!(big_dinode.addrs[NDIRECT], 0);
+        assert_eq!(read_inode_data(&image, &sb, &small_dinode), small);
+        assert_eq!(read_inode_data(&image, &sb, &big_dinode), big);
+
+        let nmeta = 2 + sb.nlog + sb.ninodes.div_ceil(IPB) + sb.size / BPB + 1;
+        let root_blocks = root.size.div_ceil(BSIZE);
+        let small_blocks = small_dinode.size.div_ceil(BSIZE);
+        let big_blocks = big_dinode.size.div_ceil(BSIZE);
+        let indirect_blocks = u32::from(big_blocks > NDIRECT as u32);
+        let expected_used = nmeta + root_blocks + small_blocks + big_blocks + indirect_blocks;
+        assert_eq!(bitmap_used(&image, &sb), expected_used);
     }
 }

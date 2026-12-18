@@ -125,9 +125,19 @@ pub unsafe fn exec_raw(path: *const u8, argv: *const *const u8) -> i32 {
     unsafe { syscall(SYS_EXEC, path as usize, argv as usize, 0) as i32 }
 }
 
+/// Raw `fstat(2)`: `st` must point to writable `Stat` storage.
+///
+/// # Safety
+///
+/// `st` must be valid for writes of `Stat`.
+pub unsafe fn fstat_raw(fd: i32, st: *mut Stat) -> i32 {
+    // SAFETY: the caller upholds the raw-pointer contract documented in this function's # Safety section.
+    unsafe { syscall(SYS_FSTAT, fd as usize, st as usize, 0) as i32 }
+}
+
 pub fn fstat(fd: i32, st: &mut Stat) -> i32 {
     // SAFETY: the borrowed Stat reference remains valid for writes for the duration of the fstat syscall.
-    unsafe { syscall(SYS_FSTAT, fd as usize, st as *mut Stat as usize, 0) as i32 }
+    unsafe { fstat_raw(fd, st) }
 }
 
 /// Raw `chdir(2)`: `path` must point to a NUL-terminated string.

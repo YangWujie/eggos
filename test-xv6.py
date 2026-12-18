@@ -7,6 +7,8 @@
 # ./test-xv6.py -q usertests (runs the quick tests of usertests)
 # ./test-xv6.py crash  (runs the crash tests)
 # ./test-xv6.py log (runs the log crash test)
+# ./test-xv6.py console (runs console line-editing and ^P procdump checks)
+# ./test-xv6.py grind (runs a bounded grind stress test)
 
 import argparse, os, inspect, re, select, signal, subprocess, sys, time
 from subprocess import run
@@ -44,14 +46,9 @@ class QEMU(object):
             if self.output.endswith("$ "):
                 return
             if self.proc.poll() is not None:
-                print("FAIL: qemu exited before shell prompt")
-                self.save_output()
-                sys.exit(1)
+                self.fatal("qemu exited before shell prompt")
             if time.time() >= deadline:
-                print("FAIL: shell prompt timeout")
-                self.save_output()
-                self.stop()
-                sys.exit(1)
+                self.fatal("shell prompt timeout")
             select.select([self.proc.stdout], [], [], 0.05)
 
     def reset_fs(self):
@@ -60,12 +57,14 @@ class QEMU(object):
             run(["make", "fs.img"], check=True)
         except subprocess.CalledProcessError as e:
             print(f"Command failed with exit code {e.returncode}")
+            sys.exit(e.returncode or 1)
 
     def build_xv6(self):
         try:
             run(["make", "kernel/kernel"], check=True)
         except subprocess.CalledProcessError as e:
             print(f"Command failed with exit code {e.returncode}")
+            sys.exit(e.returncode or 1)
 
     def save_output(self):
       try:
@@ -107,6 +106,20 @@ class QEMU(object):
                 self._signal_group(signal.SIGKILL)
                 self.proc.wait()
 
+    def fatal(self, message):
+        print(f"FAIL: {message}")
+        self.save_output()
+        self.stop()
+        sys.exit(1)
+
+    def check_panic(self):
+        for line in self.output.splitlines():
+            # Only kernel panic markers at the start of a line.  Expected
+            # usertrap diagnostics look like "usertrap(): unexpected scause ...".
+            if line.startswith("panic:") or line.startswith("scause="):
+                print(line)
+                self.fatal("kernel panic")
+
     def read(self):
         while True:
             try:
@@ -117,6 +130,7 @@ class QEMU(object):
                 break
             self.outbytes.extend(buf)
         self.output = self.outbytes.decode("utf-8", "replace")
+        self.check_panic()
 
     def lines(self):
         return self.output.splitlines()
@@ -152,14 +166,32 @@ class QEMU(object):
     def monitor(self, *regexps, progress="", timeout):
         deadline = time.time() + timeout
         while True:
-            time.sleep(1)
+            time.sleep(0.2)
             timeleft = deadline - time.time()
             if timeleft < 0:
                 self.error(*regexps)
             self.read()
             if progress:
                 self.progress(progress)
+            if self.proc.poll() is not None:
+                self.fatal("qemu exited unexpectedly")
             if self.match(*regexps, exit=False):
+                return
+
+    def monitor_all(self, *regexps, timeout=30):
+        deadline = time.time() + timeout
+        while True:
+            time.sleep(0.1)
+            if time.time() > deadline:
+                self.error(*regexps)
+            self.read()
+            if self.proc.poll() is not None:
+                self.fatal("qemu exited unexpectedly")
+            lines = self.lines()
+            if all(any(re.match(r, line) for line in lines) for r in regexps):
+                for line in lines:
+                    if any(re.match(r, line) for r in regexps):
+                        print(line)
                 return
 
 def crash_log():
@@ -220,6 +252,56 @@ def test_dorphan():
     dorphan()
     recover_orphan()
     print("OK")
+
+def test_console():
+    print("Test console line editing and procdump")
+    q = QEMU(True)
+    state = r"(?:sleep|run|zombie)"
+    q.cmd(b"\x10")
+    q.monitor_all(
+        rf"^\d+\s+{state}\s+init\b",
+        rf"^\d+\s+{state}\s+sh\b",
+        timeout=30,
+    )
+    q.cmd("echo alive\n")
+    q.monitor(r"^alive\s*$", timeout=30)
+    # Backspace deletes the extra 'x' before the line is submitted.
+    q.cmd(b"echo editex\x7fd\n")
+    q.monitor(r"^edited\s*$", timeout=30)
+    # ^U clears the pending line before the new command is entered.
+    q.cmd(b"junk\x15echo cleared\n")
+    q.monitor(r"^cleared\s*$", timeout=30)
+    q.stop()
+    print("OK")
+
+
+def test_grind():
+    print("Run grind stress")
+    duration = float(os.environ.get("GRIND_SECONDS", "15"))
+    q = QEMU(True)
+    start = len(q.output)
+    q.cmd("grind\n")
+    started = time.time()
+    deadline = started + max(duration, 30.0)
+    while True:
+        time.sleep(0.25)
+        q.read()
+        if q.proc.poll() is not None:
+            q.fatal("qemu exited during grind")
+        tail = q.output[start:]
+        if re.search(r"(?m)^grind:", tail) or "$ " in tail:
+            q.fatal("grind exited early")
+        progress = "A" in tail or "B" in tail
+        now = time.time()
+        if progress and now - started >= duration:
+            break
+        if now >= deadline:
+            if not progress:
+                q.fatal("grind produced no progress output")
+            q.fatal("grind did not stop in time")
+    q.stop()
+    print("OK")
+
 
 def test_crash():
     test_log()

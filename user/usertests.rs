@@ -5,6 +5,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
+use xv6user::abi::STAT_SIZE;
 use xv6user::sys;
 use xv6user::testing::{free_raw, malloc_raw};
 use xv6user::{
@@ -3498,6 +3499,535 @@ fn linkoverflow(s: &str) {
     }
 }
 
+// O_TRUNC must not take effect if open() fails because NOFILE or global
+// NFILE is exhausted.
+fn truncnofile(s: &str) {
+    const NOFILE: usize = 16;
+    const NCHILD: usize = 12;
+
+    sys::unlink("truncfail");
+    let fd = sys::open("truncfail", O_CREATE | O_WRONLY | O_TRUNC);
+    if fd < 0 {
+        println!("{}: create truncfail failed", s);
+        sys::exit(1);
+    }
+    if sys::write(fd, b"keepme") != 6 {
+        println!("{}: write truncfail failed", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+
+    // Exhaust this process's NOFILE slots.
+    let mut fillers = [-1i32; NOFILE];
+    let mut nfill = 0usize;
+    loop {
+        let f = sys::open("truncfail", O_RDONLY);
+        if f < 0 {
+            break;
+        }
+        if nfill >= fillers.len() {
+            println!("{}: more than NOFILE descriptors", s);
+            sys::exit(1);
+        }
+        fillers[nfill] = f;
+        nfill += 1;
+    }
+    if nfill == 0 {
+        println!("{}: could not open any descriptors", s);
+        sys::exit(1);
+    }
+
+    let bad = sys::open("truncfail", O_WRONLY | O_TRUNC);
+    if bad >= 0 {
+        println!("{}: O_TRUNC open succeeded with full fd table", s);
+        sys::close(bad);
+        sys::exit(1);
+    }
+    for f in &fillers[..nfill] {
+        sys::close(*f);
+    }
+
+    let mut st = Stat::default();
+    if sys::stat("truncfail", &mut st) < 0 || st.size != 6 {
+        println!("{}: NOFILE exhaustion truncated file (size={})", s, st.size);
+        sys::exit(1);
+    }
+    let fd = sys::open("truncfail", O_RDONLY);
+    if fd < 0 {
+        println!("{}: reopen truncfail failed", s);
+        sys::exit(1);
+    }
+    let mut data = [0u8; 8];
+    let n = sys::read(fd, &mut data);
+    sys::close(fd);
+    if n != 6 || &data[..6] != b"keepme" {
+        println!("{}: NOFILE exhaustion changed file contents", s);
+        sys::exit(1);
+    }
+
+    // Now exhaust the global NFILE table with children and retry.
+    let mut pfd = [0i32; 2];
+    if sys::pipe(&mut pfd) < 0 {
+        println!("{}: pipe failed", s);
+        sys::exit(1);
+    }
+    let mut pids = [0i32; NCHILD];
+    for slot in pids.iter_mut() {
+        let pid = sys::fork();
+        if pid < 0 {
+            println!("{}: fork failed", s);
+            sys::exit(1);
+        }
+        if pid == 0 {
+            loop {
+                let f = sys::open("truncfail", O_RDONLY);
+                if f < 0 {
+                    break;
+                }
+            }
+            if sys::write(pfd[1], b"R") != 1 {
+                sys::exit(2);
+            }
+            loop {
+                if sys::pause(1000) < 0 {
+                    sys::exit(0);
+                }
+            }
+        }
+        *slot = pid;
+    }
+    sys::close(pfd[1]);
+
+    let mut ready = [0u8; NCHILD];
+    let mut got = 0usize;
+    while got < NCHILD {
+        let n = sys::read(pfd[0], &mut ready[got..]);
+        if n <= 0 {
+            println!("{}: NFILE children failed to report", s);
+            sys::exit(1);
+        }
+        got += n as usize;
+    }
+
+    let mut failed = false;
+    for &b in &ready {
+        if b != b'R' {
+            println!("{}: child could not fill NFILE", s);
+            failed = true;
+        }
+    }
+
+    let bad = sys::open("truncfail", O_WRONLY | O_TRUNC);
+    if bad >= 0 {
+        println!("{}: O_TRUNC open succeeded with NFILE full", s);
+        sys::close(bad);
+        failed = true;
+    }
+
+    for &pid in &pids {
+        sys::kill(pid);
+    }
+    for _ in &pids {
+        let mut status = 0i32;
+        sys::wait(Some(&mut status));
+    }
+    sys::close(pfd[0]);
+
+    let mut st = Stat::default();
+    if sys::stat("truncfail", &mut st) < 0 || st.size != 6 {
+        println!("{}: NFILE exhaustion truncated file (size={})", s, st.size);
+        failed = true;
+    }
+    let fd = sys::open("truncfail", O_RDONLY);
+    if fd < 0 {
+        println!("{}: reopen after NFILE failed", s);
+        failed = true;
+    } else {
+        let mut data = [0u8; 8];
+        let n = sys::read(fd, &mut data);
+        sys::close(fd);
+        if n != 6 || &data[..6] != b"keepme" {
+            println!("{}: NFILE exhaustion changed file contents", s);
+            failed = true;
+        }
+    }
+    sys::unlink("truncfail");
+    if failed {
+        sys::exit(1);
+    }
+}
+
+// Concurrent inode cache eviction/reuse across harts.
+fn inode_stress(s: &str) {
+    const NINODE_PLUS: usize = 70;
+    const NCHILD: usize = 5;
+    const ROUNDS: usize = 8;
+
+    let mut names: Vec<String> = Vec::with_capacity(NINODE_PLUS);
+    for i in 0..NINODE_PLUS {
+        let name = format!("ic{:02}", i);
+        sys::unlink(&name);
+        let fd = sys::open(&name, O_CREATE | O_RDWR | O_TRUNC);
+        if fd < 0 {
+            println!("{}: create {} failed", s, name);
+            sys::exit(1);
+        }
+        let len = 16 + (i % 32);
+        let mut data = [0u8; 64];
+        for (j, slot) in data[..len].iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_add(j as u8);
+        }
+        if sys::write(fd, &data[..len]) != len as i32 {
+            println!("{}: write {} failed", s, name);
+            sys::exit(1);
+        }
+        sys::close(fd);
+        names.push(name);
+    }
+
+    let mut pids = [0i32; NCHILD];
+    for (child, slot) in pids.iter_mut().enumerate() {
+        let pid = sys::fork();
+        if pid < 0 {
+            println!("{}: fork failed", s);
+            sys::exit(1);
+        }
+        if pid == 0 {
+            let mut rng = 0x9e37_79b9u32 ^ ((child as u32 + 1).wrapping_mul(0x85eb_ca6b));
+            for _ in 0..(ROUNDS * NINODE_PLUS) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let idx = (rng as usize) % NINODE_PLUS;
+                let name = &names[idx];
+                let fd = sys::open(name, O_RDONLY);
+                if fd < 0 {
+                    println!("{}: open {} failed", s, name);
+                    sys::exit(1);
+                }
+                let mut st = Stat::default();
+                if sys::fstat(fd, &mut st) < 0 {
+                    println!("{}: fstat {} failed", s, name);
+                    sys::exit(1);
+                }
+                let len = 16 + (idx % 32);
+                if st.size != len as u64 {
+                    println!("{}: {} size {} expected {}", s, name, st.size, len);
+                    sys::exit(1);
+                }
+                let mut data = [0u8; 64];
+                let n = sys::read(fd, &mut data[..len]);
+                if n != len as i32 {
+                    println!("{}: read {} returned {}", s, name, n);
+                    sys::exit(1);
+                }
+                for (j, &b) in data[..len].iter().enumerate() {
+                    if b != (idx as u8).wrapping_add(j as u8) {
+                        println!("{}: {} corrupt at {}", s, name, j);
+                        sys::exit(1);
+                    }
+                }
+                if sys::close(fd) != 0 {
+                    println!("{}: close {} failed", s, name);
+                    sys::exit(1);
+                }
+            }
+            sys::exit(0);
+        }
+        *slot = pid;
+    }
+
+    let mut failed = false;
+    for _ in &pids {
+        let mut status = 0i32;
+        let r = sys::wait(Some(&mut status));
+        if r < 0 || status != 0 {
+            println!("{}: child failed status={} wait={}", s, status, r);
+            failed = true;
+        }
+    }
+    for name in &names {
+        if sys::unlink(name) < 0 {
+            println!("{}: unlink {} failed", s, name);
+            failed = true;
+        }
+    }
+    if failed {
+        sys::exit(1);
+    }
+}
+
+// Zero and negative read/write counts.
+fn io_counts(s: &str) {
+    const PIPESIZE: usize = 512;
+    let neg1 = (-1i32) as usize;
+    let min_count = i32::MIN as usize;
+    let mut one = [0u8; 1];
+
+    sys::unlink("countfile");
+    let fd = sys::open("countfile", O_CREATE | O_RDWR | O_TRUNC);
+    if fd < 0 {
+        println!("{}: create countfile failed", s);
+        sys::exit(1);
+    }
+    if sys::write(fd, b"abcdef") != 6 {
+        println!("{}: initial write failed", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+
+    let fd = sys::open("countfile", O_RDONLY);
+    if fd < 0 {
+        println!("{}: open countfile failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(fd, one.as_mut_ptr(), 0) } != 0 {
+        println!("{}: read count 0 failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(fd, one.as_mut_ptr(), neg1) } != -1
+        || unsafe { sys::sys_read(fd, one.as_mut_ptr(), min_count) } != -1
+    {
+        println!("{}: negative read count succeeded", s);
+        sys::exit(1);
+    }
+    if sys::read(fd, &mut one) != 1 || one[0] != b'a' {
+        println!("{}: negative/zero read advanced file offset", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+
+    let fd = sys::open("countfile", O_WRONLY);
+    if fd < 0 {
+        println!("{}: reopen countfile failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_write(fd, b"Q".as_ptr(), 0) } != 0
+        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), neg1) } != -1
+        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), min_count) } != -1
+    {
+        println!("{}: zero/negative write count misbehaved", s);
+        sys::exit(1);
+    }
+    if sys::write(fd, b"Z") != 1 {
+        println!("{}: write after bad counts failed", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+    let fd = sys::open("countfile", O_RDONLY);
+    if fd < 0 {
+        println!("{}: reopen countfile read failed", s);
+        sys::exit(1);
+    }
+    let mut data = [0u8; 6];
+    let n = sys::read(fd, &mut data);
+    sys::close(fd);
+    if n != 6 || &data != b"Zbcdef" {
+        println!("{}: negative/zero write advanced file offset", s);
+        sys::exit(1);
+    }
+    sys::unlink("countfile");
+
+    let mut fds = [0i32; 2];
+    if sys::pipe(&mut fds) < 0 {
+        println!("{}: pipe failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), 0) } != 0 {
+        println!("{}: zero-length read on empty pipe failed", s);
+        sys::exit(1);
+    }
+    let fill = [b'p'; PIPESIZE];
+    if sys::write(fds[1], &fill) != PIPESIZE as i32 {
+        println!("{}: pipe fill failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_write(fds[1], b"p".as_ptr(), 0) } != 0 {
+        println!("{}: zero-length write on full pipe failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), 0) } != 0 {
+        println!("{}: zero-length read on full pipe failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), neg1) } != -1
+        || unsafe { sys::sys_write(fds[1], b"p".as_ptr(), min_count) } != -1
+    {
+        println!("{}: negative pipe count succeeded", s);
+        sys::exit(1);
+    }
+    sys::close(fds[0]);
+    sys::close(fds[1]);
+
+    if unsafe { sys::sys_read(0, one.as_mut_ptr(), 0) } != 0
+        || unsafe { sys::sys_write(1, b":".as_ptr(), 0) } != 0
+    {
+        println!("{}: zero console count failed", s);
+        sys::exit(1);
+    }
+    if unsafe { sys::sys_read(0, one.as_mut_ptr(), neg1) } != -1
+        || unsafe { sys::sys_write(1, b"x".as_ptr(), min_count) } != -1
+    {
+        println!("{}: negative console count succeeded", s);
+        sys::exit(1);
+    }
+}
+
+#[repr(align(8))]
+struct StatBuf([u8; STAT_SIZE]);
+
+fn stat_padding(s: &str) {
+    let fd = sys::open("README", O_RDONLY);
+    if fd < 0 {
+        println!("{}: open README failed", s);
+        sys::exit(1);
+    }
+    let mut raw = StatBuf([0xAA; STAT_SIZE]);
+    // SAFETY: raw is 8-byte aligned and large enough for Stat; the kernel
+    // writes STAT_SIZE bytes through this pointer.
+    let r = unsafe { sys::fstat_raw(fd, raw.0.as_mut_ptr().cast::<Stat>()) };
+    sys::close(fd);
+    if r < 0 {
+        println!("{}: fstat failed", s);
+        sys::exit(1);
+    }
+    if raw.0[12..16] != [0, 0, 0, 0] {
+        println!("{}: fstat leaked Stat padding", s);
+        sys::exit(1);
+    }
+}
+
+// Concurrent shared FileRef dup/read/write/close across fork.
+fn shared_file_race(s: &str) {
+    const NCHILD: usize = 4;
+    const ITERS: usize = 16;
+    const CHUNK: usize = 64;
+    const TOTAL: usize = NCHILD * ITERS * CHUNK;
+
+    sys::unlink("sharew");
+    sys::unlink("sharer");
+    let src = buf_slice(TOTAL);
+    for (i, b) in src.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    let fd = sys::open("sharer", O_CREATE | O_WRONLY | O_TRUNC);
+    if fd < 0 {
+        println!("{}: create sharer failed", s);
+        sys::exit(1);
+    }
+    if sys::write(fd, src) != TOTAL as i32 {
+        println!("{}: write sharer failed", s);
+        sys::exit(1);
+    }
+    sys::close(fd);
+
+    let swfd = sys::open("sharew", O_CREATE | O_RDWR | O_TRUNC);
+    let srfd = sys::open("sharer", O_RDONLY);
+    if swfd < 0 || srfd < 0 {
+        println!("{}: open shared files failed", s);
+        sys::exit(1);
+    }
+
+    let mut pids = [0i32; NCHILD];
+    for (child, slot) in pids.iter_mut().enumerate() {
+        let pid = sys::fork();
+        if pid < 0 {
+            println!("{}: fork failed", s);
+            sys::exit(1);
+        }
+        if pid == 0 {
+            let marker = b'A' + child as u8;
+            let wbuf = [marker; CHUNK];
+            for _ in 0..ITERS {
+                let wd = sys::dup(swfd);
+                let rd = sys::dup(srfd);
+                if wd < 0 || rd < 0 {
+                    println!("{}: dup failed", s);
+                    sys::exit(1);
+                }
+                if sys::write(wd, &wbuf) != CHUNK as i32 {
+                    println!("{}: shared write failed", s);
+                    sys::exit(1);
+                }
+                let mut rbuf = [0u8; CHUNK];
+                if sys::read(rd, &mut rbuf) != CHUNK as i32 {
+                    println!("{}: shared read failed", s);
+                    sys::exit(1);
+                }
+                if sys::close(wd) != 0 || sys::close(rd) != 0 {
+                    println!("{}: close dup failed", s);
+                    sys::exit(1);
+                }
+            }
+            if sys::close(swfd) != 0 || sys::close(srfd) != 0 {
+                println!("{}: close inherited failed", s);
+                sys::exit(1);
+            }
+            sys::exit(0);
+        }
+        *slot = pid;
+    }
+
+    let mut failed = false;
+    for _ in &pids {
+        let mut status = 0i32;
+        let r = sys::wait(Some(&mut status));
+        if r < 0 || status != 0 {
+            println!("{}: child failed status={} wait={}", s, status, r);
+            failed = true;
+        }
+    }
+    // All shared read requests consumed the file exactly once.
+    let mut one = [0u8; 1];
+    if sys::read(srfd, &mut one) != 0 {
+        println!("{}: shared read offset not at EOF", s);
+        failed = true;
+    }
+    if sys::close(swfd) != 0 || sys::close(srfd) != 0 {
+        println!("{}: close parent shared fds failed", s);
+        failed = true;
+    }
+    let mut st = Stat::default();
+    if sys::stat("sharew", &mut st) < 0 || st.size != TOTAL as u64 {
+        println!("{}: sharew size {} expected {}", s, st.size, TOTAL);
+        failed = true;
+    }
+    let rfd = sys::open("sharew", O_RDONLY);
+    if rfd < 0 {
+        println!("{}: open sharew failed", s);
+        failed = true;
+    } else {
+        let out = buf_slice(TOTAL);
+        let n = sys::read(rfd, out);
+        sys::close(rfd);
+        if n != TOTAL as i32 {
+            println!("{}: read sharew got {}", s, n);
+            failed = true;
+        } else {
+            let mut counts = [0usize; NCHILD];
+            for &b in out.iter() {
+                if b < b'A' || b >= b'A' + NCHILD as u8 {
+                    println!("{}: sharew corrupt byte {}", s, b);
+                    failed = true;
+                    break;
+                }
+                counts[(b - b'A') as usize] += 1;
+            }
+            for (i, count) in counts.iter().enumerate() {
+                if *count != ITERS * CHUNK {
+                    println!("{}: sharew child {} count {}", s, i, count);
+                    failed = true;
+                }
+            }
+        }
+    }
+    sys::unlink("sharew");
+    sys::unlink("sharer");
+    if failed {
+        sys::exit(1);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test runner
 // ---------------------------------------------------------------------------
@@ -3783,6 +4313,26 @@ static QUICKTESTS: &[Test] = &[
     Test {
         f: unlinkcwd,
         s: "unlinkcwd",
+    },
+    Test {
+        f: truncnofile,
+        s: "truncnofile",
+    },
+    Test {
+        f: inode_stress,
+        s: "inode_stress",
+    },
+    Test {
+        f: io_counts,
+        s: "io_counts",
+    },
+    Test {
+        f: stat_padding,
+        s: "stat_padding",
+    },
+    Test {
+        f: shared_file_race,
+        s: "shared_file_race",
     },
 ];
 
