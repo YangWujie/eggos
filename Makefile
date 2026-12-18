@@ -50,7 +50,7 @@ LDFLAGS = -z max-page-size=4096
 .PHONY: fmt fmt-check clippy test-host test-qemu test check clean qemu qemu-gdb check-qemu-version print-gdbport
 
 SHARED_SRCS = $(wildcard Cargo.toml Cargo.lock .cargo/config.toml shared/Cargo.toml shared/*.rs)
-KERNEL_SRCS = $(SHARED_SRCS) $(wildcard kernel/Cargo.toml kernel/*.rs kernel/*/*.rs kernel/*/*/*.rs)
+KERNEL_SRCS = $(SHARED_SRCS) $(wildcard kernel/Cargo.toml kernel/*.rs kernel/*/*.rs kernel/*/*/*.rs) $K/page_consts.h
 USER_SRCS = $(SHARED_SRCS) $(wildcard user/Cargo.toml user/build.rs user/user.ld user/*.rs user/runtime/Cargo.toml user/runtime/*.rs)
 MKFS_SRCS = $(SHARED_SRCS) $(wildcard mkfs/Cargo.toml mkfs/*.rs)
 
@@ -65,8 +65,9 @@ $K/kernel: $(ASM_OBJS) $(KERNEL_LIB) $K/kernel.ld
 $K/%.o: $K/%.S
 	$(CC) -march=rv64gc -g $(DETFLAGS) -c -o $@ $<
 
-# trampoline.S includes these headers.
-$K/trampoline.o: $K/riscv.h $K/memlayout.h
+# entry.S and trampoline.S include these headers.
+$K/entry.o: $K/riscv.h $K/page_consts.h
+$K/trampoline.o: $K/riscv.h $K/memlayout.h $K/page_consts.h
 
 tags: $(ASM_OBJS)
 	etags kernel/*.S kernel/*.rs kernel/*/*.rs kernel/*/*/*.rs shared/*.rs mkfs/*.rs
