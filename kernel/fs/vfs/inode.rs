@@ -351,7 +351,7 @@ impl<'a> LockedInode<'a> {
         st.size = self.size() as u64;
     }
 
-    fn read_impl<F>(&mut self, mut off: u32, mut n: u32, mut copy_out: F) -> KResult<u32>
+    fn read_impl<F>(&self, mut off: u32, mut n: u32, mut copy_out: F) -> KResult<u32>
     where
         F: FnMut(usize, &[u8]) -> KResult<()>,
     {
@@ -435,7 +435,7 @@ impl<'a> LockedInode<'a> {
         Ok(tot)
     }
 
-    pub(crate) fn read_kernel(&mut self, dst: &mut [u8], off: u32) -> KResult<u32> {
+    pub(crate) fn read_kernel(&self, dst: &mut [u8], off: u32) -> KResult<u32> {
         let n = u32::try_from(dst.len()).map_err(|_| Errno::Inval)?;
         self.read_impl(off, n, |copied, src| {
             let end = copied.checked_add(src.len()).ok_or(Errno::Fault)?;
@@ -448,7 +448,7 @@ impl<'a> LockedInode<'a> {
     }
 
     pub(crate) fn read_user(
-        &mut self,
+        &self,
         current: &mut CurrentProc,
         dst: UserAddr,
         off: u32,

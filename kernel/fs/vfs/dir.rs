@@ -12,7 +12,7 @@ use super::inode::{ialloc, iget, InodeKind, InodeRef, LockedInode, LockedInodeRe
 use super::path::{namei, nameiparent};
 
 impl LockedInode<'_> {
-    fn read_dirent(&mut self, off: u32) -> KResult<Dirent> {
+    fn read_dirent(&self, off: u32) -> KResult<Dirent> {
         let mut de = Dirent::default();
         let n = core::mem::size_of::<Dirent>();
         // SAFETY: `Dirent` is a fixed-size POD on-disk struct with no padding.
@@ -31,7 +31,7 @@ impl LockedInode<'_> {
         Ok(())
     }
 
-    pub(super) fn lookup(&mut self, name: &[u8]) -> Option<(InodeRef, u32)> {
+    pub(super) fn lookup(&self, name: &[u8]) -> Option<(InodeRef, u32)> {
         if self.kind() != InodeKind::Directory {
             panic!("dirlookup not DIR");
         }
@@ -129,7 +129,7 @@ pub(crate) fn link(current: &CurrentProc, old: &[u8], new: &[u8], txn: &Txn) -> 
     Ok(())
 }
 
-fn isdirempty_inode(dp: &mut LockedInode<'_>) -> bool {
+fn isdirempty_inode(dp: &LockedInode<'_>) -> bool {
     let n = core::mem::size_of::<Dirent>() as u32;
     let mut off = 2 * n;
     let size = dp.size();
@@ -162,7 +162,7 @@ pub(crate) fn unlink(current: &CurrentProc, path: &[u8], txn: &Txn) -> KResult<(
     if ilock.nlink() < 1 {
         panic!("unlink: nlink < 1");
     }
-    if ilock.kind() == InodeKind::Directory && !isdirempty_inode(&mut ilock) {
+    if ilock.kind() == InodeKind::Directory && !isdirempty_inode(&ilock) {
         return Err(Errno::Fault);
     }
 

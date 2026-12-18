@@ -281,7 +281,7 @@ impl FileRef {
             }
             FileKind::Inode(ip) => {
                 let n = u32::try_from(n).map_err(|_| Errno::Inval)?;
-                let mut ilock = ip.lock();
+                let ilock = ip.lock();
                 let off = self.offset();
                 let r = ilock.read_user(current, addr, off, n)?;
                 if r > 0 {

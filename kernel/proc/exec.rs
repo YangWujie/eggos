@@ -64,7 +64,7 @@ pub(crate) fn load(current: &mut CurrentProc, path: &[u8], argv: &ExecArgs) -> K
     let (elf, mut new_space) = {
         let _txn = Txn::begin();
         let ip_ref = namei(path, current).ok_or(Errno::Fault)?;
-        let mut ilock = ip_ref.lock();
+        let ilock = ip_ref.lock();
         let mut elf = Elfhdr::default();
         let elf_size = core::mem::size_of::<Elfhdr>() as u32;
         // SAFETY: `Elfhdr` is a fixed-size POD header with no padding and

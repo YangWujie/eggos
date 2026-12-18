@@ -40,7 +40,7 @@ fn namex(
             after = &after[1..];
         }
 
-        let mut ilock = ip.lock();
+        let ilock = ip.lock();
         if ilock.kind() != InodeKind::Directory || ilock.nlink() == 0 {
             return None;
         }
