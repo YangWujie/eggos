@@ -20,8 +20,24 @@ pub(crate) struct SpinLock<T = ()> {
     data: UnsafeCell<T>,
 }
 
-// SAFETY: access to `data` is serialized by the lock, and `T: Send` ensures
-// transferring access to `data` across harts is sound.
+// SAFETY: `Sync` means `&SpinLock<T>` may be shared across harts. Acquiring
+// the lock yields exclusive `&mut T` access through the guard, so successive
+// holders can read, mutate, replace, take, or drop the protected value.
+// Ownership of `T` can therefore move between harts even though it stays at
+// the same address, and `T: Send` is exactly the guarantee that such a
+// transfer is sound.
+//
+// For example, protecting `Rc<Cell<u32>>` would be unsound: cloning the `Rc`
+// while holding the lock, unlocking, and then dropping the local clone while
+// another hart locks and clones the stored `Rc` races on the non-atomic
+// reference count. A hypothetical `!Send + Sync` handle whose drop must run
+// on its creating hart would likewise be invalid if another hart could
+// replace or drop it through the lock.
+//
+// `T: Sync` is not required because the lock serializes all access: a holder
+// can mutate a `Cell<u32>` through `&mut T`, while no other hart can hold a
+// reference to `T` at the same time. The guard is also `!Send`, so it cannot
+// carry accesses to `T` to another hart.
 unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl SpinLock<()> {
