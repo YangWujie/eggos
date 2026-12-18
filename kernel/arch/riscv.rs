@@ -7,8 +7,10 @@
 use core::arch::asm;
 use core::ptr::NonNull;
 
-pub(crate) const PGSIZE: u64 = 4096;
-pub(crate) const MAXVA: u64 = 1 << 38;
+include!(concat!(env!("OUT_DIR"), "/page_consts.rs"));
+
+const PTE_PPN_SHIFT: u32 = PGSHIFT - 2;
+pub(crate) const MAXVA: u64 = 1 << (9 + 9 + 9 + PGSHIFT - 1);
 
 pub(crate) const MSTATUS_MPP_MASK: u64 = 3 << 11;
 pub(crate) const MSTATUS_MPP_S: u64 = 1 << 11;
@@ -51,27 +53,27 @@ pub(crate) const fn pg_round_down(x: u64) -> u64 {
 
 #[inline]
 pub(crate) const fn pa2pte(pa: u64) -> u64 {
-    (pa >> 12) << 10
+    (pa >> PGSHIFT) << PTE_PPN_SHIFT
 }
 
 #[inline]
 pub(crate) const fn pte2pa(pte: u64) -> u64 {
-    (pte >> 10) << 12
+    (pte >> PTE_PPN_SHIFT) << PGSHIFT
 }
 
 #[inline]
 pub(crate) const fn pte_flags(pte: u64) -> u64 {
-    pte & 0x3ff
+    pte & ((1u64 << PTE_PPN_SHIFT) - 1)
 }
 
 #[inline]
 pub(crate) const fn px(level: u32, va: u64) -> usize {
-    ((va >> (12 + 9 * level)) & 0x1ff) as usize
+    ((va >> (PGSHIFT + 9 * level)) & 0x1ff) as usize
 }
 
 #[inline]
 pub(crate) fn make_satp(pagetable: NonNull<u64>) -> u64 {
-    SATP_SV39 | ((pagetable.as_ptr() as u64) >> 12)
+    SATP_SV39 | ((pagetable.as_ptr() as u64) >> PGSHIFT)
 }
 
 #[inline(always)]
