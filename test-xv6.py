@@ -300,7 +300,9 @@ def test_grind():
         if progress and now - started >= duration:
             break
         if now >= deadline:
-            q.fatal("grind produced no progress output")
+            if not progress:
+                q.fatal("grind produced no progress output")
+            q.fatal("grind did not stop in time")
     q.stop()
     print("OK")
 

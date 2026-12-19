@@ -25,7 +25,7 @@ use crate::kprintln;
 use crate::mm::{PtePerm, UserAddr, UserSpace};
 use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
 use crate::proc::cpu::{mycpu, pop_off, push_off};
-use crate::proc::sched::{forkret, sched, wakeup, ProcGuard};
+use crate::proc::sched::{forkret, sched, sleep, wakeup, ProcGuard};
 use crate::proc::trapframe::{Trapframe, TrapframePage};
 use crate::string::cstr_as_str;
 use crate::sync::spinlock::SpinLock;
@@ -765,7 +765,7 @@ pub(crate) fn wait(current: &mut CurrentProc, addr: UserAddr) -> KResult<c_int> 
             return Err(Errno::Fault);
         }
 
-        wait_guard = wait_guard.sleep(p_wait_chan);
+        wait_guard = sleep(p_wait_chan, wait_guard);
     }
 }
 

@@ -1,9 +1,20 @@
 //! Sleeping locks.
+//!
+//! As with spin locks, [`Sleeplock::lock`] and [`Sleeplock::try_lock`] return
+//! an RAII guard that releases the lock when dropped. Their `#[must_use]`
+//! attributes make the compiler warn if the guard is ignored: a bare
+//! `sleeplock.lock();` would otherwise drop the temporary guard at the end of
+//! the statement and release the lock immediately.
+//!
+//! Use the guard directly in an expression or bind it to a variable
+//! (`let _guard = sleeplock.lock();`) to hold the lock until the end of its
+//! scope or statement. Note that `let _ = sleeplock.lock();` uses the wildcard
+//! pattern, does not bind a guard, and drops the value immediately.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 
-use crate::proc::sched::wakeup;
+use crate::proc::sched::{sleep, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -61,6 +72,10 @@ impl<T> Sleeplock<T> {
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
+    ///
+    /// The `#[must_use]` attribute warns when the returned guard is discarded,
+    /// since ignoring the guard also releases the lock immediately. Use the
+    /// guard directly or bind it to a variable to keep the lock held.
     #[must_use = "the lock is released when the guard is dropped"]
     pub(crate) fn lock(&self) -> SleepGuard<'_, T> {
         self.acquire();
@@ -75,6 +90,9 @@ impl<T> Sleeplock<T> {
     /// Returns `None` immediately if the lock is already held. This is for
     /// paths that must inspect the protected data without ever sleeping
     /// while holding another (spin)lock.
+    ///
+    /// The `#[must_use]` attribute also warns when a successful `Some` guard
+    /// is discarded, because that releases the lock immediately.
     #[must_use = "the lock is released when the guard is dropped"]
     pub(crate) fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
         let mut st = self.state.lock();
@@ -102,7 +120,7 @@ impl<T> Sleeplock<T> {
         let mut st = self.state.lock();
         while st.locked {
             st.waiters += 1;
-            st = st.sleep(self.chan());
+            st = sleep(self.chan(), st);
             st.waiters -= 1;
         }
         st.locked = true;

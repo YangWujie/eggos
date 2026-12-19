@@ -1,13 +1,26 @@
 //! Mutual exclusion spin locks.
+//!
+//! Acquiring a lock returns an RAII guard (`SpinGuard`) that releases the lock
+//! when dropped. Guard-returning methods carry
+//! `#[must_use = "the lock is released when the guard is dropped"]` so the
+//! compiler warns when a caller discards the guard. Without that warning,
+//! `lock.lock();` would compile but the temporary guard would be dropped at
+//! the end of the statement, releasing the lock before the intended critical
+//! section.
+//!
+//! To hold the lock, either use the guard directly in an expression or bind
+//! it to a variable (`let _guard = lock.lock();`) so it lives until the end of
+//! its scope. Note that `let _ = lock.lock();` uses the wildcard pattern, does
+//! not bind a guard, and drops the value immediately. This is the same reason
+//! `Result` and `Option` are marked `#[must_use]`: silently ignoring them is
+//! almost always a bug.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::proc::cpu::{cpuid, pop_off, push_off};
-use crate::proc::sched::{sleep, sleep_prepare};
 use crate::string::cstr_as_str;
-use crate::sync::wait::WaitChannel;
 
 /// Sentinel stored in `SpinLock::owner` when the lock is unlocked.
 ///
@@ -65,6 +78,22 @@ impl<T> SpinLock<T> {
     }
 
     /// Acquire the lock and return a guard that releases it on drop.
+    ///
+    /// The `#[must_use]` attribute warns if the returned guard is ignored,
+    /// because dropping the temporary guard would release the lock
+    /// immediately. Use the guard directly or bind it to a variable to keep
+    /// the lock held:
+    ///
+    /// ```ignore
+    /// lock.lock().do_something(); // held until the end of the statement
+    ///
+    /// let guard = lock.lock();    // held until the end of the scope
+    /// // critical section; `guard` dereferences to the protected data
+    /// // lock is released when `guard` is dropped at end of scope
+    /// ```
+    ///
+    /// Note that `let _ = lock.lock();` does not bind the guard and drops it
+    /// immediately; use `let _guard = lock.lock();` to keep the lock held.
     #[must_use = "the lock is released when the guard is dropped"]
     pub(crate) fn lock(&self) -> SpinGuard<'_, T> {
         // SAFETY: `SpinGuard` releases the lock exactly once on drop.
@@ -153,7 +182,7 @@ pub(crate) struct SpinGuard<'a, T = ()> {
     _not_send: PhantomData<*mut ()>,
 }
 
-impl<T> SpinGuard<'_, T> {
+impl<'a, T> SpinGuard<'a, T> {
     /// Give up this guard without releasing the lock, for handoff across `swtch`.
     ///
     /// The lock and its interrupt-disable nesting remain owned by the current
@@ -171,30 +200,11 @@ impl<T> SpinGuard<'_, T> {
         core::mem::forget(self);
     }
 
-    /// Atomically release the lock, sleep on `chan`, and re-acquire the lock.
-    ///
-    /// This is the single ambient sleep boundary: it resolves the current
-    /// process from the hart's CPU state, so it must only be called from
-    /// process context. No other spinlock may be held while calling it. The
-    /// sleep registration and scheduler entry check these invariants and panic
-    /// if they are violated. The call may return without sleeping if `chan`
-    /// was cleared before scheduling, for example by a wakeup or signal.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there is no current process or if sleeping would violate the
-    /// scheduler's lock and interrupt invariants.
-    #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
-    pub(crate) fn sleep(self, chan: WaitChannel) -> Self {
+    /// Release the lock and return a reference to the underlying [`SpinLock`].
+    pub(crate) fn unlock(self) -> &'a SpinLock<T> {
         let lock = self.lock;
-        // SAFETY: this guard keeps the lock held while registering the sleep
-        // channel; dropping it releases the lock before `sleep()` runs.
-        unsafe { sleep_prepare(chan) };
         drop(self);
-        // SAFETY: the current process registered a wait channel above and
-        // enters the scheduler until a matching wakeup or signal runs.
-        unsafe { sleep() };
-        lock.lock()
+        lock
     }
 }
 

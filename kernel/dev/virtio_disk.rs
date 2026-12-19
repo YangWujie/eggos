@@ -13,7 +13,7 @@ use crate::arch::riscv::io_fence;
 use crate::fs::bio::DmaBlock;
 use crate::fs_layout::BSIZE as BSIZE_U32;
 use crate::param::VIRTIO0;
-use crate::proc::sched::wakeup;
+use crate::proc::sched::{sleep, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -258,7 +258,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
         if let Some(idx) = disk.queue_mut().alloc3_desc() {
             break idx;
         }
-        disk = disk.sleep(free_chan());
+        disk = sleep(free_chan(), disk);
     };
 
     let request_kind = if write {
@@ -309,7 +309,7 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     REGS.write_u32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 
     while disk.inflight[i0].is_some() {
-        disk = disk.sleep(chan);
+        disk = sleep(chan, disk);
     }
 
     disk.queue_mut().free_chain(i0);

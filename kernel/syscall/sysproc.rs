@@ -5,6 +5,7 @@ use crate::arch::trap::{ticks_chan, TICKS};
 use crate::error::{Errno, KResult};
 use crate::param::TRAPFRAME;
 use crate::proc::process::{exit, fork, growproc, kill, wait, CurrentProc};
+use crate::proc::sched::sleep;
 use crate::syscall::dispatch::{arg_addr, arg_i32};
 
 pub(crate) fn sys_exit(current: &mut CurrentProc) -> KResult<u64> {
@@ -55,7 +56,7 @@ pub(crate) fn sys_pause(current: &mut CurrentProc) -> KResult<u64> {
             return Err(Errno::Fault);
         }
 
-        ticks = ticks.sleep(ticks_chan());
+        ticks = sleep(ticks_chan(), ticks);
     }
 
     Ok(0)

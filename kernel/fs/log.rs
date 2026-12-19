@@ -8,7 +8,7 @@ use crate::fs::bio::{bread, BufGuard};
 use crate::fs_layout::{Logheader, Superblock, BSIZE, LOGBLOCKS, MAXOPBLOCKS};
 use crate::kprintln;
 use crate::proc::process::CurrentProc;
-use crate::proc::sched::wakeup;
+use crate::proc::sched::{sleep, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -131,7 +131,7 @@ pub(crate) fn begin_op() {
             || header_len(&log.lh) as c_int + (log.outstanding + 1) * MAXOPBLOCKS as c_int
                 > LOGBLOCKS as c_int
         {
-            log = log.sleep(log_chan());
+            log = sleep(log_chan(), log);
         } else {
             log.outstanding += 1;
             break;
@@ -280,7 +280,7 @@ pub(crate) fn sys_sync(_current: &mut CurrentProc) -> KResult<u64> {
     if log.committing || log.outstanding > 0 {
         let target = log.ncommit + 1;
         while log.ncommit < target {
-            log = log.sleep(log_chan());
+            log = sleep(log_chan(), log);
         }
     }
 

@@ -8,7 +8,7 @@ use crate::dev::printk::{is_panicked, is_panicking};
 use crate::param::UART0;
 use crate::proc::cpu::{pop_off, push_off};
 use crate::proc::process::CurrentProc;
-use crate::proc::sched::wakeup;
+use crate::proc::sched::{sleep, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -73,7 +73,7 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
     for &c in buf {
         while *busy {
             // Wait for a UART interrupt to clear TX_BUSY.
-            busy = busy.sleep(tx_chan());
+            busy = sleep(tx_chan(), busy);
         }
 
         UART.write_u8(THR, c);

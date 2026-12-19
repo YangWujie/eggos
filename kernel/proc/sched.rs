@@ -285,45 +285,42 @@ pub(crate) unsafe fn forkret() {
     unsafe { f(satp) };
 }
 
-/// Register `chan` as the current process's wait channel.
+/// Atomically release `guard`, sleep on `chan`, and re-acquire the lock.
 ///
-/// This is an implementation detail of [`SpinGuard::sleep`].
+/// This is the single ambient sleep boundary: it resolves the current process
+/// from the hart's CPU state, so it must only be called from process context.
+/// No other spinlock may be held while calling it. The sleep registration and
+/// scheduler entry check these invariants and panic if they are violated. The
+/// call may return without sleeping if `chan` was cleared before scheduling,
+/// for example by a wakeup or signal.
 ///
-/// # Safety
+/// # Panics
 ///
-/// Must be called from the current process's kernel context while the lock
-/// being slept on is still held, so wakeups cannot be missed during
-/// registration. The caller must follow with [`sleep`] after releasing that
-/// lock.
-pub(crate) unsafe fn sleep_prepare(chan: WaitChannel) {
-    // SAFETY: sleep registration runs in current process context.
-    let current = unsafe { myproc() };
-    let mut guard = ProcGuard::lock(current.slot());
-    guard.set_chan(Some(chan));
-}
-
-/// Enter the scheduler if a wait channel was registered for the current process.
-///
-/// Returns immediately if the channel was cleared before scheduling. This is
-/// an implementation detail of [`SpinGuard::sleep`].
-///
-/// # Safety
-///
-/// Must be called from the current process's kernel context immediately after
-/// [`sleep_prepare`] and dropping the sleep-lock guard, with no other spinlocks
-/// held. The scheduler checks the resulting lock and interrupt invariants
-/// before switching contexts.
-pub(crate) unsafe fn sleep() {
-    // SAFETY: sleep entry runs in current process context.
-    let current = unsafe { myproc() };
-    let mut guard = ProcGuard::lock(current.slot());
-    if guard.chan().is_none() {
-        return;
+/// Panics if there is no current process or if sleeping would violate the
+/// scheduler's lock and interrupt invariants.
+#[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
+pub(crate) fn sleep<'a, T>(chan: WaitChannel, guard: SpinGuard<'a, T>) -> SpinGuard<'a, T> {
+    {
+        // SAFETY: sleep registration runs in current process context while
+        // `guard` is held, so wakeups cannot be missed during registration.
+        let current = unsafe { myproc() };
+        let mut p = ProcGuard::lock(current.slot());
+        p.set_chan(Some(chan));
     }
-    guard.set_state(ProcState::Sleeping);
-    // SAFETY: enters the scheduler with the current process scheduling lock held.
-    let guard = unsafe { sched(guard) };
-    drop(guard);
+    let lock = guard.unlock();
+    {
+        // SAFETY: sleep entry runs in current process context after releasing
+        // the sleep-lock guard.
+        let current = unsafe { myproc() };
+        let mut p = ProcGuard::lock(current.slot());
+        if p.chan().is_some() {
+            p.set_state(ProcState::Sleeping);
+            // SAFETY: enters the scheduler with the current process scheduling lock held.
+            let p = unsafe { sched(p) };
+            drop(p);
+        }
+    }
+    lock.lock()
 }
 
 pub(crate) fn wakeup(chan: WaitChannel) {
