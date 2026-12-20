@@ -136,7 +136,7 @@ pub(crate) fn consoleread(
             break;
         }
 
-        dst = dst.wrapping_add(1);
+        dst = dst.checked_add(1).ok_or(Errno::Fault)?;
         remaining -= 1;
 
         if ch == b'\n' {
@@ -144,7 +144,6 @@ pub(crate) fn consoleread(
         }
     }
 
-    drop(cons);
     Ok(target - remaining)
 }
 
