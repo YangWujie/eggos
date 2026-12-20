@@ -1,6 +1,5 @@
 //! Formatted console output (`kprint!`, `kprintln!`) and kernel panic handler.
 
-use core::ffi::c_int;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +31,7 @@ impl Write for ConsoleWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for &b in s.as_bytes() {
             // SAFETY: console output is synchronous and safe during panics.
-            unsafe { consputc(b as c_int) };
+            unsafe { consputc(b) };
         }
         Ok(())
     }

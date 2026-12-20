@@ -3,8 +3,6 @@
 //! Reads are line-oriented. Input editing supports backspace, kill-line,
 //! end-of-file, and the `^P` process dump.
 
-use core::ffi::c_int;
-
 use crate::abi::CONSOLE;
 use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
@@ -17,12 +15,11 @@ use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
 const INPUT_BUF_SIZE: usize = 128;
-const BACKSPACE: c_int = 0x100;
 
-const CTRL_D: c_int = b'D' as c_int - b'@' as c_int;
-const CTRL_H: c_int = b'H' as c_int - b'@' as c_int;
-const CTRL_P: c_int = b'P' as c_int - b'@' as c_int;
-const CTRL_U: c_int = b'U' as c_int - b'@' as c_int;
+const CTRL_D: u8 = b'D' - b'@';
+const CTRL_H: u8 = b'H' - b'@';
+const CTRL_P: u8 = b'P' - b'@';
+const CTRL_U: u8 = b'U' - b'@';
 
 struct ConsoleData {
     buf: [u8; INPUT_BUF_SIZE],
@@ -50,19 +47,20 @@ fn r_chan() -> WaitChannel {
 }
 
 /// Send one character to the UART without sleeping or using interrupts.
-pub(crate) unsafe fn consputc(c: c_int) {
-    if c == BACKSPACE {
-        // SAFETY: synchronous UART output is valid during normal console echo
-        // and panic paths and does not sleep.
-        unsafe {
-            uartputc_sync(b'\x08' as c_int);
-            uartputc_sync(b' ' as c_int);
-            uartputc_sync(b'\x08' as c_int);
-        }
-    } else {
-        // SAFETY: synchronous UART output is valid during normal console echo
-        // and panic paths and does not sleep.
-        unsafe { uartputc_sync(c) };
+pub(crate) unsafe fn consputc(c: u8) {
+    // SAFETY: synchronous UART output is valid during normal console echo
+    // and panic paths and does not sleep.
+    unsafe { uartputc_sync(c) };
+}
+
+/// Erase the character before the cursor on the terminal.
+unsafe fn cons_backspace() {
+    // SAFETY: synchronous UART output is valid during normal console echo
+    // and does not sleep.
+    unsafe {
+        uartputc_sync(b'\x08');
+        uartputc_sync(b' ');
+        uartputc_sync(b'\x08');
     }
 }
 
@@ -110,7 +108,7 @@ pub(crate) fn consoleread(
         let ch = cons.buf[(cons.r as usize) % INPUT_BUF_SIZE];
         cons.r = cons.r.wrapping_add(1);
 
-        if ch as c_int == CTRL_D {
+        if ch == CTRL_D {
             if remaining < target {
                 // Save ^D for next time, ensuring the caller sees a 0-byte read.
                 cons.r = cons.r.wrapping_sub(1);
@@ -135,7 +133,7 @@ pub(crate) fn consoleread(
 }
 
 /// Handle one input character from the UART interrupt path.
-pub(crate) unsafe fn consoleintr(mut c: c_int) {
+pub(crate) unsafe fn consoleintr(mut c: u8) {
     let mut cons = CONS.lock();
 
     match c {
@@ -148,20 +146,20 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
             {
                 cons.e = cons.e.wrapping_sub(1);
                 // SAFETY: synchronous console echo from interrupt context.
-                unsafe { consputc(BACKSPACE) };
+                unsafe { cons_backspace() };
             }
         }
         CTRL_H | 0x7f => {
             if cons.e != cons.w {
                 cons.e = cons.e.wrapping_sub(1);
                 // SAFETY: synchronous console echo from interrupt context.
-                unsafe { consputc(BACKSPACE) };
+                unsafe { cons_backspace() };
             }
         }
         _ => {
             if c != 0 && cons.e.wrapping_sub(cons.r) < INPUT_BUF_SIZE as u32 {
-                if c == b'\r' as c_int {
-                    c = b'\n' as c_int;
+                if c == b'\r' {
+                    c = b'\n';
                 }
 
                 // Echo the character back to the user.
@@ -170,12 +168,10 @@ pub(crate) unsafe fn consoleintr(mut c: c_int) {
 
                 // Store it for consoleread().
                 let idx = (cons.e as usize) % INPUT_BUF_SIZE;
-                cons.buf[idx] = c as u8;
+                cons.buf[idx] = c;
                 cons.e = cons.e.wrapping_add(1);
 
-                if c == b'\n' as c_int
-                    || c == CTRL_D
-                    || cons.e.wrapping_sub(cons.r) == INPUT_BUF_SIZE as u32
+                if c == b'\n' || c == CTRL_D || cons.e.wrapping_sub(cons.r) == INPUT_BUF_SIZE as u32
                 {
                     cons.w = cons.e;
                     wakeup(r_chan());

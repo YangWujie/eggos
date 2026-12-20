@@ -1,7 +1,5 @@
 //! Low-level driver for the 16550a UART.
 
-use core::ffi::c_int;
-
 use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
 use crate::dev::printk::{is_panicked, is_panicking};
@@ -84,7 +82,7 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
 /// Write one byte synchronously, without interrupts.
 ///
 /// Used by `printk` and by the console echo path.
-pub(crate) unsafe fn uartputc_sync(c: c_int) {
+pub(crate) unsafe fn uartputc_sync(c: u8) {
     let panicking = is_panicking();
 
     if !panicking {
@@ -102,7 +100,7 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
     while UART.read_u8(LSR) & LSR_TX_IDLE == 0 {
         core::hint::spin_loop();
     }
-    UART.write_u8(THR, c as u8);
+    UART.write_u8(THR, c);
 
     if !panicking {
         // SAFETY: balances push_off() above on the same hart.
@@ -110,12 +108,12 @@ pub(crate) unsafe fn uartputc_sync(c: c_int) {
     }
 }
 
-/// Read one input byte, or -1 if none is available.
-fn uartgetc() -> c_int {
+/// Read one input byte, if one is available.
+fn uartgetc() -> Option<u8> {
     if UART.read_u8(LSR) & LSR_RX_READY != 0 {
-        UART.read_u8(RHR) as c_int
+        Some(UART.read_u8(RHR))
     } else {
-        -1
+        None
     }
 }
 
@@ -134,11 +132,7 @@ pub(crate) unsafe fn uartintr() {
     }
 
     // Drain and process any incoming characters.
-    loop {
-        let c = uartgetc();
-        if c == -1 {
-            break;
-        }
+    while let Some(c) = uartgetc() {
         // SAFETY: interrupt context feeds received bytes to the console input
         // queue without sleeping while holding the UART state lock.
         unsafe { consoleintr(c) };
