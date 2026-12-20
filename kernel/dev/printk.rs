@@ -30,8 +30,7 @@ struct ConsoleWriter;
 impl Write for ConsoleWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for &b in s.as_bytes() {
-            // SAFETY: console output is synchronous and safe during panics.
-            unsafe { consputc(b) };
+            consputc(b);
         }
         Ok(())
     }

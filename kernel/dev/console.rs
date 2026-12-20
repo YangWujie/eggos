@@ -67,21 +67,18 @@ fn r_chan() -> WaitChannel {
 }
 
 /// Send one character to the UART without sleeping or using interrupts.
-pub(crate) unsafe fn consputc(c: u8) {
-    // SAFETY: synchronous UART output is valid during normal console echo
-    // and panic paths and does not sleep.
-    unsafe { uartputc_sync(c) };
+///
+/// This does not serialize with other callers, so callers must hold the
+/// appropriate console output lock.
+pub(crate) fn consputc(c: u8) {
+    uartputc_sync(c);
 }
 
 /// Erase the character before the cursor on the terminal.
-unsafe fn cons_backspace() {
-    // SAFETY: synchronous UART output is valid during normal console echo
-    // and does not sleep.
-    unsafe {
-        uartputc_sync(b'\x08');
-        uartputc_sync(b' ');
-        uartputc_sync(b'\x08');
-    }
+fn cons_backspace() {
+    uartputc_sync(b'\x08');
+    uartputc_sync(b' ');
+    uartputc_sync(b'\x08');
 }
 
 /// Handle a user-space write to the console.
@@ -165,15 +162,13 @@ pub(crate) unsafe fn consoleintr(mut c: u8) {
                 && cons.buf[cons.edit_pos.wrapping_sub(1) as usize % INPUT_BUF_SIZE] != b'\n'
             {
                 cons.edit_pos = cons.edit_pos.wrapping_sub(1);
-                // SAFETY: synchronous console echo from interrupt context.
-                unsafe { cons_backspace() };
+                cons_backspace();
             }
         }
         CTRL_H | 0x7f => {
             if cons.edit_pos != cons.commit_pos {
                 cons.edit_pos = cons.edit_pos.wrapping_sub(1);
-                // SAFETY: synchronous console echo from interrupt context.
-                unsafe { cons_backspace() };
+                cons_backspace();
             }
         }
         _ => {
@@ -183,8 +178,7 @@ pub(crate) unsafe fn consoleintr(mut c: u8) {
                 }
 
                 // Echo the character back to the user.
-                // SAFETY: synchronous console echo from interrupt context.
-                unsafe { consputc(c) };
+                consputc(c);
 
                 // Store it for consoleread().
                 let idx = (cons.edit_pos as usize) % INPUT_BUF_SIZE;

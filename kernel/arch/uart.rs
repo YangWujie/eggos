@@ -79,10 +79,13 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
     }
 }
 
-/// Write one byte synchronously, without interrupts.
+/// Write one byte synchronously, without using interrupts.
 ///
-/// Used by `printk` and by the console echo path.
-pub(crate) unsafe fn uartputc_sync(c: u8) {
+/// Used by `printk` and by the console echo path. This busy-waits for the UART
+/// transmitter and, except while panicking, temporarily disables interrupts
+/// on the current hart. It does not serialize callers, so normal callers must
+/// hold the appropriate console output lock.
+pub(crate) fn uartputc_sync(c: u8) {
     let panicking = is_panicking();
 
     if !panicking {
