@@ -209,7 +209,7 @@ pub(crate) struct Proc {
 impl Proc {
     const fn new() -> Self {
         Self {
-            sched: SpinLock::new_with(b"proc\0", ProcSched::new()),
+            sched: SpinLock::new_with("proc", ProcSched::new()),
             state: AtomicU8::new(ProcState::Unused.as_u8()),
             pid: AtomicI32::new(0),
             kstack: 0,
@@ -471,7 +471,7 @@ pub(super) static PROCS: ProcTable = ProcTable([const { UnsafeCell::new(Proc::ne
 
 static INITPROC: AtomicPtr<Proc> = AtomicPtr::new(ptr::null_mut());
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
-static WAIT_LOCK: SpinLock = SpinLock::new(b"wait_lock\0");
+static WAIT_LOCK: SpinLock = SpinLock::new("wait_lock");
 
 pub(crate) unsafe fn procinit() {
     for (i, p) in PROCS.iter().enumerate() {

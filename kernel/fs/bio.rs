@@ -51,7 +51,7 @@ impl Buf {
     const fn new() -> Self {
         Self {
             lock: Sleeplock::new_with(
-                b"buffer\0",
+                "buffer",
                 BufData {
                     valid: false,
                     dev: 0,
@@ -104,7 +104,7 @@ struct BufCache {
 }
 
 static BCACHE: BufCache = BufCache {
-    meta: SpinLock::new_with(b"bcache\0", BcacheMeta::new()),
+    meta: SpinLock::new_with("bcache", BcacheMeta::new()),
     bufs: [const { Buf::new() }; NBUF],
 };
 

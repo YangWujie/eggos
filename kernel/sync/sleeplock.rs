@@ -53,7 +53,7 @@ unsafe impl<T: Send> Sync for Sleeplock<T> {}
 
 impl<T> Sleeplock<T> {
     /// Create a sleeping lock protecting `data`.
-    pub(crate) const fn new_with(name: &'static [u8], data: T) -> Self {
+    pub(crate) const fn new_with(name: &'static str, data: T) -> Self {
         Self {
             state: SpinLock::new_with(
                 name,

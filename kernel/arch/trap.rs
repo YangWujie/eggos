@@ -33,7 +33,7 @@ pub(crate) enum DevIntr {
     Timer,
 }
 
-pub(crate) static TICKS: SpinLock<u32> = SpinLock::new_with(b"time\0", 0);
+pub(crate) static TICKS: SpinLock<u32> = SpinLock::new_with("time", 0);
 static TICKS_CHAN: u8 = 0;
 
 #[inline]

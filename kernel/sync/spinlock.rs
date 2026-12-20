@@ -20,7 +20,6 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::proc::cpu::{cpuid, pop_off, push_off};
-use crate::string::cstr_as_str;
 
 /// Sentinel stored in `SpinLock::owner` when the lock is unlocked.
 ///
@@ -36,7 +35,7 @@ const _: () = assert!(crate::param::NCPU <= UNLOCKED as usize);
 pub(crate) struct SpinLock<T = ()> {
     /// `UNLOCKED`, or the owning hart's `cpuid() as u32`.
     owner: AtomicU32,
-    name: &'static [u8],
+    name: &'static str,
     data: UnsafeCell<T>,
 }
 
@@ -62,14 +61,14 @@ unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl SpinLock<()> {
     /// Create a statically initialized lock without protected data.
-    pub(crate) const fn new(name: &'static [u8]) -> Self {
+    pub(crate) const fn new(name: &'static str) -> Self {
         Self::new_with(name, ())
     }
 }
 
 impl<T> SpinLock<T> {
     /// Create a statically initialized lock protecting `data`.
-    pub(crate) const fn new_with(name: &'static [u8], data: T) -> Self {
+    pub(crate) const fn new_with(name: &'static str, data: T) -> Self {
         Self {
             owner: AtomicU32::new(UNLOCKED),
             name,
@@ -120,7 +119,7 @@ impl<T> SpinLock<T> {
         // SAFETY: the caller guarantees this hart owns the acquisition with
         // interrupts disabled, so the ownership check is valid.
         if !unsafe { self.is_holding() } {
-            panic!("assume_locked: {} not held", cstr_as_str(self.name));
+            panic!("assume_locked: {} not held", self.name);
         }
         SpinGuard {
             lock: self,
@@ -138,7 +137,7 @@ impl<T> SpinLock<T> {
 
         // SAFETY: interrupts are disabled on this hart for the ownership check.
         if unsafe { self.is_holding() } {
-            panic!("acquire: {} already held", cstr_as_str(self.name));
+            panic!("acquire: {} already held", self.name);
         }
 
         // SAFETY: reads the current hart id while interrupts are disabled.
@@ -160,7 +159,7 @@ impl<T> SpinLock<T> {
     unsafe fn release_raw(&self) {
         // SAFETY: the caller holds a raw lock acquisition on this hart.
         if !unsafe { self.is_holding() } {
-            panic!("release: {} not held", cstr_as_str(self.name));
+            panic!("release: {} not held", self.name);
         }
 
         self.owner.store(UNLOCKED, Ordering::Release);
@@ -192,10 +191,7 @@ impl<'a, T> SpinGuard<'a, T> {
         // SAFETY: this guard represents a live acquisition on the current
         // hart, so its ownership check runs with interrupts disabled.
         if !unsafe { self.lock.is_holding() } {
-            panic!(
-                "SpinGuard::disarm: {} not held",
-                cstr_as_str(self.lock.name)
-            );
+            panic!("SpinGuard::disarm: {} not held", self.lock.name);
         }
         core::mem::forget(self);
     }

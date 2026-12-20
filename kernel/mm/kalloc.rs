@@ -53,7 +53,7 @@ struct Freelist(Option<FreePage>);
 // addresses are valid across all harts.
 unsafe impl Send for Freelist {}
 
-static KMEM: SpinLock<Freelist> = SpinLock::new_with(b"kmem\0", Freelist(None));
+static KMEM: SpinLock<Freelist> = SpinLock::new_with("kmem", Freelist(None));
 
 extern "C" {
     // First address after the kernel, defined by kernel.ld.

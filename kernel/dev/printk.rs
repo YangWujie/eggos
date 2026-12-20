@@ -13,7 +13,7 @@ static PANICKING: AtomicBool = AtomicBool::new(false);
 /// Set after a panic message has been printed; freezes other harts in UART output.
 static PANICKED: AtomicBool = AtomicBool::new(false);
 
-static PR_LOCK: SpinLock = SpinLock::new(b"pr\0");
+static PR_LOCK: SpinLock = SpinLock::new("pr");
 
 #[inline]
 pub(crate) fn is_panicking() -> bool {

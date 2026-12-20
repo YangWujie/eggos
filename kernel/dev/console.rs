@@ -49,7 +49,7 @@ struct ConsoleData {
 }
 
 static CONS: SpinLock<ConsoleData> = SpinLock::new_with(
-    b"cons\0",
+    "cons",
     ConsoleData {
         buf: [0; INPUT_BUF_SIZE],
         read_pos: 0,

@@ -30,7 +30,7 @@ impl Pipe {
     const fn new() -> Self {
         Self {
             state: SpinLock::new_with(
-                b"pipe\0",
+                "pipe",
                 PipeState {
                     data: [0; PIPESIZE],
                     nread: 0,

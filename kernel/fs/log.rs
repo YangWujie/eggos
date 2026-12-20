@@ -42,7 +42,7 @@ impl LogState {
 const _: () = assert!(core::mem::size_of::<Superblock>() == 32);
 const _: () = assert!(core::mem::size_of::<Logheader>() < BSIZE as usize);
 
-static LOG: SpinLock<LogState> = SpinLock::new_with(b"log\0", LogState::new());
+static LOG: SpinLock<LogState> = SpinLock::new_with("log", LogState::new());
 static LOG_CHAN: u8 = 0;
 
 #[inline]

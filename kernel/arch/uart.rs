@@ -29,7 +29,7 @@ const LSR_TX_IDLE: u8 = 1 << 5;
 
 const UART: Mmio = Mmio::new(UART0);
 
-static TX_BUSY: SpinLock<bool> = SpinLock::new_with(b"uart\0", false);
+static TX_BUSY: SpinLock<bool> = SpinLock::new_with("uart", false);
 static TX_CHAN: u8 = 0;
 
 #[inline]

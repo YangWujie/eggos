@@ -168,7 +168,7 @@ struct VirtioDisk {
 
 static VIRTIO_DISK: VirtioDisk = VirtioDisk {
     dma: DmaSlots::new(),
-    state: SpinLock::new_with(b"virtio_disk\0", DiskState::new()),
+    state: SpinLock::new_with("virtio_disk", DiskState::new()),
 };
 
 static FREE_CHAN: u8 = 0;

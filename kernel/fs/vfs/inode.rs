@@ -72,7 +72,7 @@ impl Inode {
     const fn new() -> Self {
         Self {
             cache: Sleeplock::new_with(
-                b"inode\0",
+                "inode",
                 InodeData {
                     valid: false,
                     dev: 0,
@@ -110,7 +110,7 @@ const _: () = assert!(core::mem::size_of::<Dirent>() == 16);
 
 static ITABLE: Itable = Itable {
     lock: SpinLock::new_with(
-        b"itable\0",
+        "itable",
         [InodeMeta {
             dev: 0,
             inum: 0,

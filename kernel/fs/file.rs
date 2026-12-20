@@ -123,7 +123,7 @@ struct FileTable {
 unsafe impl Sync for FileTable {}
 
 static FTABLE: FileTable = FileTable {
-    meta: SpinLock::new_with(b"ftable\0", [SlotMeta::Empty; NFILE]),
+    meta: SpinLock::new_with("ftable", [SlotMeta::Empty; NFILE]),
     slots: [const { File::new() }; NFILE],
 };
 
