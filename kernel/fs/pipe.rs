@@ -8,7 +8,7 @@ use crate::mm::kalloc::PhysPage;
 use crate::mm::UserAddr;
 use crate::param::PIPESIZE;
 use crate::proc::process::CurrentProc;
-use crate::proc::sched::{sleep, wakeup};
+use crate::proc::sched::{sleep_interruptible, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -66,7 +66,7 @@ impl Pipe {
                 return Err(Errno::Fault);
             }
 
-            guard = sleep(self.read_channel(), guard);
+            guard = sleep_interruptible(self.read_channel(), guard);
         }
 
         let mut i = 0usize;
@@ -105,7 +105,7 @@ impl Pipe {
 
             if guard.nwrite == guard.nread.wrapping_add(PIPESIZE as u32) {
                 wakeup(self.read_channel());
-                guard = sleep(self.write_channel(), guard);
+                guard = sleep_interruptible(self.write_channel(), guard);
             } else {
                 let mut buf = [0u8; 1];
                 if current

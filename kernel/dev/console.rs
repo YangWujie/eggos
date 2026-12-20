@@ -10,7 +10,7 @@ use crate::fs::file::{init_devs, Devsw};
 use crate::mm::UserAddr;
 use crate::param::NDEV;
 use crate::proc::process::{procdump, CurrentProc};
-use crate::proc::sched::{sleep, wakeup};
+use crate::proc::sched::{sleep_interruptible, wakeup};
 use crate::sync::spinlock::SpinLock;
 use crate::sync::wait::WaitChannel;
 
@@ -119,7 +119,7 @@ pub(crate) fn consoleread(
                 return Err(Errno::Fault);
             }
 
-            cons = sleep(r_chan(), cons);
+            cons = sleep_interruptible(r_chan(), cons);
         }
 
         let ch = cons.buf[(cons.read_pos as usize) % INPUT_BUF_SIZE];

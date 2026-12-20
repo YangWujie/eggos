@@ -300,11 +300,38 @@ pub(crate) unsafe fn forkret() {
 /// scheduler's lock and interrupt invariants.
 #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
 pub(crate) fn sleep<'a, T>(chan: WaitChannel, guard: SpinGuard<'a, T>) -> SpinGuard<'a, T> {
+    sleep_impl(chan, guard, false)
+}
+
+/// Atomically release `guard`, sleep on `chan`, and re-acquire the lock,
+/// aborting if the current process has been killed.
+///
+/// This is like [`sleep`], but it returns without entering the scheduler if
+/// the current process is already killed or is killed while registering for
+/// sleep. Callers must re-check `killed` after it returns. Uninterruptible
+/// operations must keep using [`sleep`] so they cannot busy-spin on a killed
+/// process during cleanup.
+#[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
+pub(crate) fn sleep_interruptible<'a, T>(
+    chan: WaitChannel,
+    guard: SpinGuard<'a, T>,
+) -> SpinGuard<'a, T> {
+    sleep_impl(chan, guard, true)
+}
+
+fn sleep_impl<'a, T>(
+    chan: WaitChannel,
+    guard: SpinGuard<'a, T>,
+    interruptible: bool,
+) -> SpinGuard<'a, T> {
     {
         // SAFETY: sleep registration runs in current process context while
         // `guard` is held, so wakeups cannot be missed during registration.
         let current = unsafe { myproc() };
         let mut p = ProcGuard::lock(current.slot());
+        if interruptible && p.killed() {
+            return guard;
+        }
         p.set_chan(Some(chan));
     }
     let lock = guard.unlock();
@@ -314,10 +341,15 @@ pub(crate) fn sleep<'a, T>(chan: WaitChannel, guard: SpinGuard<'a, T>) -> SpinGu
         let current = unsafe { myproc() };
         let mut p = ProcGuard::lock(current.slot());
         if p.chan().is_some() {
-            p.set_state(ProcState::Sleeping);
-            // SAFETY: enters the scheduler with the current process scheduling lock held.
-            let p = unsafe { sched(p) };
-            drop(p);
+            if interruptible && p.killed() {
+                p.set_chan(None);
+            } else {
+                p.set_state(ProcState::Sleeping);
+                // SAFETY: enters the scheduler with the current process scheduling lock held.
+                let mut p = unsafe { sched(p) };
+                p.set_chan(None);
+                drop(p);
+            }
         }
     }
     lock.lock()

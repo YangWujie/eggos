@@ -25,7 +25,7 @@ use crate::kprintln;
 use crate::mm::{PtePerm, UserAddr, UserSpace};
 use crate::param::{kstack, NOFILE, NPROC, TRAPFRAME};
 use crate::proc::cpu::{mycpu, pop_off, push_off};
-use crate::proc::sched::{forkret, sched, sleep, wakeup, ProcGuard};
+use crate::proc::sched::{forkret, sched, sleep_interruptible, wakeup, ProcGuard};
 use crate::proc::trapframe::{Trapframe, TrapframePage};
 use crate::string::cstr_as_str;
 use crate::sync::spinlock::SpinLock;
@@ -765,7 +765,7 @@ pub(crate) fn wait(current: &mut CurrentProc, addr: UserAddr) -> KResult<c_int> 
             return Err(Errno::Fault);
         }
 
-        wait_guard = sleep(p_wait_chan, wait_guard);
+        wait_guard = sleep_interruptible(p_wait_chan, wait_guard);
     }
 }
 
@@ -779,6 +779,7 @@ pub(crate) fn kill(pid: c_int) -> KResult<()> {
         if guard.pid() == pid {
             guard.set_killed(true);
             if guard.state() == ProcState::Sleeping {
+                guard.set_chan(None);
                 guard.set_state(ProcState::Runnable);
             }
             return Ok(());
