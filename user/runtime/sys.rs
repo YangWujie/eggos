@@ -30,6 +30,17 @@ pub(crate) unsafe fn syscall(num: usize, a0: usize, a1: usize, a2: usize) -> isi
     ret
 }
 
+/// Issue a raw syscall with up to three register arguments.
+///
+/// # Safety
+///
+/// `num` must be a valid syscall number, and the arguments must satisfy that
+/// syscall's ABI contract.
+pub unsafe fn syscall_raw(num: usize, a0: usize, a1: usize, a2: usize) -> isize {
+    // SAFETY: the caller upholds the raw syscall contract documented in this function's # Safety section.
+    unsafe { syscall(num, a0, a1, a2) }
+}
+
 pub fn fork() -> i32 {
     // SAFETY: the xv6 ecall wrapper passes only scalar register arguments and performs no Rust memory access.
     unsafe { syscall(SYS_FORK, 0, 0, 0) as i32 }

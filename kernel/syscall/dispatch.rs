@@ -89,9 +89,9 @@ pub(crate) fn arg_str(current: &mut CurrentProc, n: usize, buf: &mut [u8]) -> KR
 }
 
 pub(crate) fn syscall(current: &mut CurrentProc) {
-    let num = current.trapframe().a7 as c_int;
+    let num = current.trapframe().a7;
 
-    if num > 0 && (num as usize) < SYSCALLS.len() {
+    if num > 0 && num < SYSCALLS.len() as u64 {
         if let Some(f) = SYSCALLS[num as usize] {
             current.trapframe_mut().a0 = match f(current) {
                 Ok(value) => value,

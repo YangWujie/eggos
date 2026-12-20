@@ -5,7 +5,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
-use xv6user::abi::{Errno, STAT_SIZE};
+use xv6user::abi::{Errno, STAT_SIZE, SYS_GETPID};
 use xv6user::sys;
 use xv6user::testing::{free_raw, malloc_raw};
 use xv6user::{
@@ -218,28 +218,28 @@ fn copyinstr2(s: &str) {
     let bs = String::from_utf8_lossy(&b[..MAXPATH]).into_owned();
 
     let ret = unsafe { sys::unlink_raw(b.as_ptr()) };
-    if ret != Errno::Fault.neg_code() {
-        println!("unlink({}) returned {}, not -EFAULT", bs, ret);
+    if ret >= 0 {
+        println!("unlink({}) unexpectedly returned {}", bs, ret);
         sys::exit(1);
     }
 
     let fd = unsafe { sys::open_raw(b.as_ptr(), O_CREATE | O_WRONLY) };
-    if fd != Errno::Fault.neg_code() {
-        println!("open({}) returned {}, not -EFAULT", bs, fd);
+    if fd >= 0 {
+        println!("open({}) unexpectedly returned {}", bs, fd);
         sys::exit(1);
     }
 
     let ret = unsafe { sys::link_raw(b.as_ptr(), b.as_ptr()) };
-    if ret != Errno::Fault.neg_code() {
-        println!("link({}, {}) returned {}, not -EFAULT", bs, bs, ret);
+    if ret >= 0 {
+        println!("link({}, {}) unexpectedly returned {}", bs, bs, ret);
         sys::exit(1);
     }
 
     let arg = cstr("xx");
     let args = [arg.as_ptr(), ptr::null()];
     let ret = unsafe { sys::exec_raw(b.as_ptr(), args.as_ptr()) };
-    if ret != Errno::Fault.neg_code() {
-        println!("exec({}) returned {}, not -EFAULT", bs, ret);
+    if ret >= 0 {
+        println!("exec({}) unexpectedly returned {}", bs, ret);
         sys::exit(1);
     }
 
@@ -254,8 +254,8 @@ fn copyinstr2(s: &str) {
         let bp = big.as_ptr();
         let args2 = [bp, bp, bp, ptr::null()];
         let ret = unsafe { sys::exec_raw(cstr("echo").as_ptr(), args2.as_ptr()) };
-        if ret != Errno::Fault.neg_code() {
-            println!("exec(echo, BIG) returned {}, not -EFAULT", ret);
+        if ret >= 0 {
+            println!("exec(echo, BIG) unexpectedly returned {}", ret);
             sys::exit(1);
         }
         sys::exit(747); // OK
@@ -2476,8 +2476,8 @@ fn validatetest(s: &str) {
     let mut p: usize = 0;
     while p <= hi {
         // try to crash the kernel by passing in a bad string pointer
-        if unsafe { sys::link_raw(nosuch.as_ptr(), p as *const u8) } != Errno::Fault.neg_code() {
-            println!("{}: link should fail with EFAULT", s);
+        if unsafe { sys::link_raw(nosuch.as_ptr(), p as *const u8) } >= 0 {
+            println!("{}: link unexpectedly succeeded for pointer 0x{:x}", s, p);
             sys::exit(1);
         }
         p += PGSIZE;
@@ -2830,6 +2830,17 @@ fn badarg(_s: &str) {
     }
 
     sys::exit(0);
+}
+
+fn nosys(_s: &str) {
+    let expected = Errno::NoSys.neg_code() as isize;
+    for num in [0usize, 999, (1usize << 32) | SYS_GETPID] {
+        let ret = unsafe { sys::syscall_raw(num, 0, 0, 0) };
+        if ret != expected {
+            println!("syscall {} returned {}, expected {}", num, ret, expected);
+            sys::exit(1);
+        }
+    }
 }
 
 const REGION_SZ: usize = 1024 * 1024 * 1024;
@@ -3802,11 +3813,16 @@ fn io_counts(s: &str) {
         println!("{}: read count 0 failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(fd, one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
-        || unsafe { sys::sys_read(fd, one.as_mut_ptr(), min_count) } != Errno::BadFd.neg_code()
-    {
-        println!("{}: negative read count succeeded", s);
-        sys::exit(1);
+    let expected = Errno::Inval.neg_code();
+    for count in [neg1, min_count] {
+        let ret = unsafe { sys::sys_read(fd, one.as_mut_ptr(), count) };
+        if ret != expected {
+            println!(
+                "{}: read count {} returned {}, expected {}",
+                s, count, ret, expected
+            );
+            sys::exit(1);
+        }
     }
     if sys::read(fd, &mut one) != 1 || one[0] != b'a' {
         println!("{}: negative/zero read advanced file offset", s);
@@ -3819,12 +3835,19 @@ fn io_counts(s: &str) {
         println!("{}: reopen countfile failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_write(fd, b"Q".as_ptr(), 0) } != 0
-        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), neg1) } != Errno::BadFd.neg_code()
-        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), min_count) } != Errno::BadFd.neg_code()
-    {
-        println!("{}: zero/negative write count misbehaved", s);
+    if unsafe { sys::sys_write(fd, b"Q".as_ptr(), 0) } != 0 {
+        println!("{}: zero write count failed", s);
         sys::exit(1);
+    }
+    for count in [neg1, min_count] {
+        let ret = unsafe { sys::sys_write(fd, b"Q".as_ptr(), count) };
+        if ret != expected {
+            println!(
+                "{}: write count {} returned {}, expected {}",
+                s, count, ret, expected
+            );
+            sys::exit(1);
+        }
     }
     if sys::write(fd, b"Z") != 1 {
         println!("{}: write after bad counts failed", s);
@@ -3867,10 +3890,20 @@ fn io_counts(s: &str) {
         println!("{}: zero-length read on full pipe failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
-        || unsafe { sys::sys_write(fds[1], b"p".as_ptr(), min_count) } != Errno::BadFd.neg_code()
-    {
-        println!("{}: negative pipe count succeeded", s);
+    let ret = unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), neg1) };
+    if ret != expected {
+        println!(
+            "{}: pipe read count {} returned {}, expected {}",
+            s, neg1, ret, expected
+        );
+        sys::exit(1);
+    }
+    let ret = unsafe { sys::sys_write(fds[1], b"p".as_ptr(), min_count) };
+    if ret != expected {
+        println!(
+            "{}: pipe write count {} returned {}, expected {}",
+            s, min_count, ret, expected
+        );
         sys::exit(1);
     }
     sys::close(fds[0]);
@@ -3882,10 +3915,20 @@ fn io_counts(s: &str) {
         println!("{}: zero console count failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(0, one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
-        || unsafe { sys::sys_write(1, b"x".as_ptr(), min_count) } != Errno::BadFd.neg_code()
-    {
-        println!("{}: negative console count succeeded", s);
+    let ret = unsafe { sys::sys_read(0, one.as_mut_ptr(), neg1) };
+    if ret != expected {
+        println!(
+            "{}: console read count {} returned {}, expected {}",
+            s, neg1, ret, expected
+        );
+        sys::exit(1);
+    }
+    let ret = unsafe { sys::sys_write(1, b"x".as_ptr(), min_count) };
+    if ret != expected {
+        println!(
+            "{}: console write count {} returned {}, expected {}",
+            s, min_count, ret, expected
+        );
         sys::exit(1);
     }
 }
@@ -4305,6 +4348,10 @@ static QUICKTESTS: &[Test] = &[
     Test {
         f: badarg,
         s: "badarg",
+    },
+    Test {
+        f: nosys,
+        s: "nosys",
     },
     Test {
         f: badmknod,

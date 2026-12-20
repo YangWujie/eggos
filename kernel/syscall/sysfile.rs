@@ -42,7 +42,7 @@ pub(crate) fn sys_dup(current: &mut CurrentProc) -> KResult<u64> {
 fn arg_count(current: &CurrentProc, n: usize) -> KResult<usize> {
     let count = arg_i32(current, n);
     if count < 0 {
-        return Err(Errno::BadFd);
+        return Err(Errno::Inval);
     }
     Ok(count as usize)
 }
