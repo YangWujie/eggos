@@ -315,7 +315,7 @@ pub(crate) fn sleep<'a, T>(chan: WaitChannel, guard: SpinGuard<'a, T>) -> SpinGu
 /// Callers should treat `None` as an error return; their spin lock is not held
 /// in that case. Uninterruptible operations must keep using [`sleep`] so they
 /// cannot busy-spin on a killed process during cleanup.
-#[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
+#[must_use = "check for None (killed) and hold the returned guard to keep the lock"]
 pub(crate) fn sleep_interruptible<'a, T>(
     chan: WaitChannel,
     guard: SpinGuard<'a, T>,
