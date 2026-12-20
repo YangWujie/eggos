@@ -68,8 +68,8 @@ fn r_chan() -> WaitChannel {
 
 /// Send one character to the UART without sleeping or using interrupts.
 ///
-/// This does not serialize with other callers, so callers must hold the
-/// appropriate console output lock.
+/// This does not serialize with other callers; callers that want
+/// non-interleaved output must serialize themselves.
 pub(crate) fn consputc(c: u8) {
     uartputc_sync(c);
 }
@@ -150,7 +150,7 @@ pub(crate) fn consoleread(
 }
 
 /// Handle one input character from the UART interrupt path.
-pub(crate) unsafe fn consoleintr(mut c: u8) {
+pub(crate) fn consoleintr(mut c: u8) {
     let mut cons = CONS.lock();
 
     match c {

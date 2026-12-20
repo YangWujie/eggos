@@ -83,8 +83,9 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
 ///
 /// Used by `printk` and by the console echo path. This busy-waits for the UART
 /// transmitter and, except while panicking, temporarily disables interrupts
-/// on the current hart. It does not serialize callers, so normal callers must
-/// hold the appropriate console output lock.
+/// on the current hart. It does not serialize callers; callers that want
+/// non-interleaved output serialize themselves (for example, `PR_LOCK` in
+/// `printk` and `CONS` for console echo).
 pub(crate) fn uartputc_sync(c: u8) {
     let panicking = is_panicking();
 
@@ -136,8 +137,6 @@ pub(crate) unsafe fn uartintr() {
 
     // Drain and process any incoming characters.
     while let Some(c) = uartgetc() {
-        // SAFETY: interrupt context feeds received bytes to the console input
-        // queue without sleeping while holding the UART state lock.
-        unsafe { consoleintr(c) };
+        consoleintr(c);
     }
 }
