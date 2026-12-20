@@ -115,11 +115,10 @@ pub(crate) fn consoleread(
 
     while remaining > 0 {
         while cons.read_pos == cons.commit_pos {
-            if current.killed() {
+            let Some(next) = sleep_interruptible(r_chan(), cons) else {
                 return Err(Errno::Fault);
-            }
-
-            cons = sleep_interruptible(r_chan(), cons);
+            };
+            cons = next;
         }
 
         let ch = cons.buf[(cons.read_pos as usize) % INPUT_BUF_SIZE];

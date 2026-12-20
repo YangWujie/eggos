@@ -300,22 +300,26 @@ pub(crate) unsafe fn forkret() {
 /// scheduler's lock and interrupt invariants.
 #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
 pub(crate) fn sleep<'a, T>(chan: WaitChannel, guard: SpinGuard<'a, T>) -> SpinGuard<'a, T> {
-    sleep_impl(chan, guard, false)
+    match sleep_impl(chan, guard, false) {
+        Some(guard) => guard,
+        None => unreachable!("uninterruptible sleep cannot be interrupted"),
+    }
 }
 
 /// Atomically release `guard`, sleep on `chan`, and re-acquire the lock,
-/// aborting if the current process has been killed.
+/// returning `None` without re-acquiring the lock if the current process is
+/// killed.
 ///
-/// This is like [`sleep`], but it returns without entering the scheduler if
-/// the current process is already killed or is killed while registering for
-/// sleep. Callers must re-check `killed` after it returns. Uninterruptible
-/// operations must keep using [`sleep`] so they cannot busy-spin on a killed
-/// process during cleanup.
+/// This is like [`sleep`], but it returns `None` if the current process is
+/// already killed or is killed while registering for or waking from sleep.
+/// Callers should treat `None` as an error return; their spin lock is not held
+/// in that case. Uninterruptible operations must keep using [`sleep`] so they
+/// cannot busy-spin on a killed process during cleanup.
 #[must_use = "the lock is re-acquired and released when the returned guard is dropped"]
 pub(crate) fn sleep_interruptible<'a, T>(
     chan: WaitChannel,
     guard: SpinGuard<'a, T>,
-) -> SpinGuard<'a, T> {
+) -> Option<SpinGuard<'a, T>> {
     sleep_impl(chan, guard, true)
 }
 
@@ -323,14 +327,14 @@ fn sleep_impl<'a, T>(
     chan: WaitChannel,
     guard: SpinGuard<'a, T>,
     interruptible: bool,
-) -> SpinGuard<'a, T> {
+) -> Option<SpinGuard<'a, T>> {
     {
         // SAFETY: sleep registration runs in current process context while
         // `guard` is held, so wakeups cannot be missed during registration.
         let current = unsafe { myproc() };
         let mut p = ProcGuard::lock(current.slot());
         if interruptible && p.killed() {
-            return guard;
+            return None;
         }
         p.set_chan(Some(chan));
     }
@@ -340,19 +344,23 @@ fn sleep_impl<'a, T>(
         // the sleep-lock guard.
         let current = unsafe { myproc() };
         let mut p = ProcGuard::lock(current.slot());
+        if interruptible && p.killed() {
+            p.set_chan(None);
+            return None;
+        }
         if p.chan().is_some() {
-            if interruptible && p.killed() {
-                p.set_chan(None);
-            } else {
-                p.set_state(ProcState::Sleeping);
-                // SAFETY: enters the scheduler with the current process scheduling lock held.
-                let mut p = unsafe { sched(p) };
-                p.set_chan(None);
-                drop(p);
+            p.set_state(ProcState::Sleeping);
+            // SAFETY: enters the scheduler with the current process scheduling lock held.
+            let mut p = unsafe { sched(p) };
+            let killed = interruptible && p.killed();
+            p.set_chan(None);
+            if killed {
+                return None;
             }
+            drop(p);
         }
     }
-    lock.lock()
+    Some(lock.lock())
 }
 
 pub(crate) fn wakeup(chan: WaitChannel) {

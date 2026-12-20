@@ -61,12 +61,11 @@ impl Pipe {
             if n == 0 || guard.nread != guard.nwrite || !guard.writeopen {
                 break;
             }
-            if current.killed() {
-                drop(guard);
-                return Err(Errno::Fault);
-            }
 
-            guard = sleep_interruptible(self.read_channel(), guard);
+            let Some(next) = sleep_interruptible(self.read_channel(), guard) else {
+                return Err(Errno::Fault);
+            };
+            guard = next;
         }
 
         let mut i = 0usize;
@@ -105,7 +104,10 @@ impl Pipe {
 
             if guard.nwrite == guard.nread.wrapping_add(PIPESIZE as u32) {
                 wakeup(self.read_channel());
-                guard = sleep_interruptible(self.write_channel(), guard);
+                let Some(next) = sleep_interruptible(self.write_channel(), guard) else {
+                    return Err(Errno::Fault);
+                };
+                guard = next;
             } else {
                 let mut buf = [0u8; 1];
                 if current

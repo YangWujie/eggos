@@ -760,12 +760,15 @@ pub(crate) fn wait(current: &mut CurrentProc, addr: UserAddr) -> KResult<c_int> 
             }
         }
 
-        if !havekids || current.killed() {
+        if !havekids {
             drop(wait_guard);
             return Err(Errno::Fault);
         }
 
-        wait_guard = sleep_interruptible(p_wait_chan, wait_guard);
+        let Some(next) = sleep_interruptible(p_wait_chan, wait_guard) else {
+            return Err(Errno::Fault);
+        };
+        wait_guard = next;
     }
 }
 

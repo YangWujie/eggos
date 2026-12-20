@@ -45,18 +45,17 @@ pub(crate) fn sys_sbrk(current: &mut CurrentProc) -> KResult<u64> {
     Ok(addr)
 }
 
-pub(crate) fn sys_pause(current: &mut CurrentProc) -> KResult<u64> {
-    let n = arg_i32(current, 0).max(0);
+pub(crate) fn sys_pause(_current: &mut CurrentProc) -> KResult<u64> {
+    let n = arg_i32(_current, 0).max(0);
 
     let mut ticks = TICKS.lock();
     let ticks0 = *ticks;
 
     while ticks.wrapping_sub(ticks0) < n as u32 {
-        if current.killed() {
+        let Some(next) = sleep_interruptible(ticks_chan(), ticks) else {
             return Err(Errno::Fault);
-        }
-
-        ticks = sleep_interruptible(ticks_chan(), ticks);
+        };
+        ticks = next;
     }
 
     Ok(0)
