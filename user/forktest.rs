@@ -41,7 +41,7 @@ fn main(_args: &[String]) -> i32 {
         n -= 1;
     }
 
-    if sys::wait(None) != -1 {
+    if sys::wait(None) >= 0 {
         pr("wait got too many\n");
         sys::exit(1);
     }

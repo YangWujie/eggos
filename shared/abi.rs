@@ -34,6 +34,33 @@ pub const SBRK_LAZY: i32 = 2;
 
 pub const CONSOLE: i32 = 1;
 
+/// System-call error codes.
+///
+/// System calls return a non-negative value on success and `-errno`
+/// (sign-extended into the return register) on failure. The numeric values
+/// follow the conventional Linux errno assignments.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Errno {
+    Fault = 14,
+    BadFd = 9,
+    NoMem = 12,
+    Inval = 22,
+    NoSys = 38,
+}
+
+impl Errno {
+    /// Positive errno value.
+    pub const fn code(self) -> i32 {
+        self as i32
+    }
+
+    /// Negative value returned through the syscall ABI.
+    pub const fn neg_code(self) -> i32 {
+        -(self as i32)
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Stat {

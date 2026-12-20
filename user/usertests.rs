@@ -5,7 +5,7 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
-use xv6user::abi::STAT_SIZE;
+use xv6user::abi::{Errno, STAT_SIZE};
 use xv6user::sys;
 use xv6user::testing::{free_raw, malloc_raw};
 use xv6user::{
@@ -20,7 +20,6 @@ const MAXFILE: usize = 12 + BSIZE / 4;
 const MAXPATH: usize = 128;
 const PGSIZE: usize = 4096;
 const MAXVA: usize = 1 << 38;
-const SBRK_ERROR: isize = -1;
 
 /// Single-threaded scratch storage shared by tests, like the C globals.
 struct Scratch<const N: usize> {
@@ -74,7 +73,7 @@ fn memset(p: *mut u8, c: u8, n: usize) {
 }
 
 fn sbrk_error(p: *mut u8) -> bool {
-    p as isize == SBRK_ERROR
+    (p as isize) < 0
 }
 
 fn cstr(s: &str) -> Vec<u8> {
@@ -101,7 +100,10 @@ fn copyin(s: &str) {
         }
         let n = unsafe { sys::sys_write(fd, addr as *const u8, 8192) };
         if n >= 0 {
-            println!("write(fd, 0x{:x}, 8192) returned {}, not -1", addr, n);
+            println!(
+                "write(fd, 0x{:x}, 8192) returned {}, not a negative error",
+                addr, n
+            );
             sys::exit(1);
         }
         sys::close(fd);
@@ -109,7 +111,10 @@ fn copyin(s: &str) {
 
         let n = unsafe { sys::sys_write(1, addr as *const u8, 8192) };
         if n > 0 {
-            println!("write(1, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
+            println!(
+                "write(1, 0x{:x}, 8192) returned {}, not negative or 0",
+                addr, n
+            );
             sys::exit(1);
         }
 
@@ -121,7 +126,7 @@ fn copyin(s: &str) {
         let n = unsafe { sys::sys_write(fds[1], addr as *const u8, 8192) };
         if n > 0 {
             println!(
-                "write(pipe, 0x{:x}, 8192) returned {}, not -1 or 0",
+                "write(pipe, 0x{:x}, 8192) returned {}, not negative or 0",
                 addr, n
             );
             sys::exit(1);
@@ -152,7 +157,10 @@ fn copyout(s: &str) {
         }
         let n = unsafe { sys::sys_read(fd, addr as *mut u8, 8192) };
         if n > 0 {
-            println!("read(fd, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
+            println!(
+                "read(fd, 0x{:x}, 8192) returned {}, not negative or 0",
+                addr, n
+            );
             sys::exit(1);
         }
         sys::close(fd);
@@ -169,7 +177,10 @@ fn copyout(s: &str) {
         }
         let n = unsafe { sys::sys_read(fds[0], addr as *mut u8, 8192) };
         if n > 0 {
-            println!("read(pipe, 0x{:x}, 8192) returned {}, not -1 or 0", addr, n);
+            println!(
+                "read(pipe, 0x{:x}, 8192) returned {}, not negative or 0",
+                addr, n
+            );
             sys::exit(1);
         }
         sys::close(fds[0]);
@@ -191,7 +202,7 @@ fn copyinstr1(s: &str) {
     for &addr in addrs.iter() {
         let fd = unsafe { sys::open_raw(addr as *const u8, O_CREATE | O_WRONLY) };
         if fd >= 0 {
-            println!("open(0x{:x}) returned {}, not -1", addr, fd);
+            println!("open(0x{:x}) returned {}, not a negative error", addr, fd);
             sys::exit(1);
         }
     }
@@ -207,28 +218,28 @@ fn copyinstr2(s: &str) {
     let bs = String::from_utf8_lossy(&b[..MAXPATH]).into_owned();
 
     let ret = unsafe { sys::unlink_raw(b.as_ptr()) };
-    if ret != -1 {
-        println!("unlink({}) returned {}, not -1", bs, ret);
+    if ret != Errno::Fault.neg_code() {
+        println!("unlink({}) returned {}, not -EFAULT", bs, ret);
         sys::exit(1);
     }
 
     let fd = unsafe { sys::open_raw(b.as_ptr(), O_CREATE | O_WRONLY) };
-    if fd != -1 {
-        println!("open({}) returned {}, not -1", bs, fd);
+    if fd != Errno::Fault.neg_code() {
+        println!("open({}) returned {}, not -EFAULT", bs, fd);
         sys::exit(1);
     }
 
     let ret = unsafe { sys::link_raw(b.as_ptr(), b.as_ptr()) };
-    if ret != -1 {
-        println!("link({}, {}) returned {}, not -1", bs, bs, ret);
+    if ret != Errno::Fault.neg_code() {
+        println!("link({}, {}) returned {}, not -EFAULT", bs, bs, ret);
         sys::exit(1);
     }
 
     let arg = cstr("xx");
     let args = [arg.as_ptr(), ptr::null()];
     let ret = unsafe { sys::exec_raw(b.as_ptr(), args.as_ptr()) };
-    if ret != -1 {
-        println!("exec({}) returned {}, not -1", bs, fd);
+    if ret != Errno::Fault.neg_code() {
+        println!("exec({}) returned {}, not -EFAULT", bs, ret);
         sys::exit(1);
     }
 
@@ -243,8 +254,8 @@ fn copyinstr2(s: &str) {
         let bp = big.as_ptr();
         let args2 = [bp, bp, bp, ptr::null()];
         let ret = unsafe { sys::exec_raw(cstr("echo").as_ptr(), args2.as_ptr()) };
-        if ret != -1 {
-            println!("exec(echo, BIG) returned {}, not -1", fd);
+        if ret != Errno::Fault.neg_code() {
+            println!("exec(echo, BIG) returned {}, not -EFAULT", ret);
             sys::exit(1);
         }
         sys::exit(747); // OK
@@ -278,9 +289,9 @@ fn copyinstr3(s: &str) {
     }
 
     let ret = unsafe { sys::unlink_raw(b as *const u8) };
-    if ret != -1 {
+    if ret != Errno::Fault.neg_code() {
         println!(
-            "unlink({}) returned {}, not -1",
+            "unlink({}) returned {}, not -EFAULT",
             unsafe { sys::cstr_to_string(b as *const u8) },
             ret
         );
@@ -288,9 +299,9 @@ fn copyinstr3(s: &str) {
     }
 
     let fd = unsafe { sys::open_raw(b as *const u8, O_CREATE | O_WRONLY) };
-    if fd != -1 {
+    if fd != Errno::Fault.neg_code() {
         println!(
-            "open({}) returned {}, not -1",
+            "open({}) returned {}, not -EFAULT",
             unsafe { sys::cstr_to_string(b as *const u8) },
             fd
         );
@@ -298,9 +309,9 @@ fn copyinstr3(s: &str) {
     }
 
     let ret = unsafe { sys::link_raw(b as *const u8, b as *const u8) };
-    if ret != -1 {
+    if ret != Errno::Fault.neg_code() {
         println!(
-            "link({}, {}) returned {}, not -1",
+            "link({}, {}) returned {}, not -EFAULT",
             unsafe { sys::cstr_to_string(b as *const u8) },
             unsafe { sys::cstr_to_string(b as *const u8) },
             ret
@@ -311,11 +322,11 @@ fn copyinstr3(s: &str) {
     let arg = cstr("xx");
     let args = [arg.as_ptr(), ptr::null()];
     let ret = unsafe { sys::exec_raw(b as *const u8, args.as_ptr()) };
-    if ret != -1 {
+    if ret != Errno::Fault.neg_code() {
         println!(
-            "exec({}) returned {}, not -1",
+            "exec({}) returned {}, not -EFAULT",
             unsafe { sys::cstr_to_string(b as *const u8) },
-            fd
+            ret
         );
         sys::exit(1);
     }
@@ -346,7 +357,10 @@ fn rwsbrk(s: &str) {
     let p = (a as usize + PGSIZE) as *const u8;
     let n = unsafe { sys::sys_write(fd, p, 1024) };
     if n >= 0 {
-        println!("write(fd, 0x{:x}, 1024) returned {}, not -1", p as usize, n);
+        println!(
+            "write(fd, 0x{:x}, 1024) returned {}, not a negative error",
+            p as usize, n
+        );
         sys::exit(1);
     }
     sys::close(fd);
@@ -360,7 +374,10 @@ fn rwsbrk(s: &str) {
     let p = (a as usize + PGSIZE) as *mut u8;
     let n = unsafe { sys::sys_read(fd, p, 10) };
     if n >= 0 {
-        println!("read(fd, 0x{:x}, 10) returned {}, not -1", p as usize, n);
+        println!(
+            "read(fd, 0x{:x}, 10) returned {}, not a negative error",
+            p as usize, n
+        );
         sys::exit(1);
     }
     sys::close(fd);
@@ -435,8 +452,8 @@ fn truncate2(s: &str) {
     let fd2 = sys::open("truncfile", O_TRUNC | O_WRONLY);
 
     let n = sys::write(fd1, b"x");
-    if n != -1 {
-        println!("{}: write returned {}, expected -1", s, n);
+    if n != Errno::Inval.neg_code() {
+        println!("{}: write returned {}, expected -EINVAL", s, n);
         sys::exit(1);
     }
 
@@ -2153,7 +2170,7 @@ fn forktest(s: &str) {
         n -= 1;
     }
 
-    if sys::wait(None) != -1 {
+    if sys::wait(None) >= 0 {
         println!("{}: wait got too many", s);
         sys::exit(1);
     }
@@ -2381,7 +2398,7 @@ fn sbrkfail(s: &str) {
                 sys::pause(1000);
             }
         }
-        if *pid != -1 {
+        if *pid >= 0 {
             unsafe { sys::sys_read(fds[0], &mut scratch, 1) };
             if scratch == b'0' {
                 failed = 1;
@@ -2396,7 +2413,7 @@ fn sbrkfail(s: &str) {
     // we'll be able to allocate here
     let c = sys::sbrk(PGSIZE as i32);
     for &pid in &pids {
-        if pid == -1 {
+        if pid < 0 {
             continue;
         }
         sys::kill(pid);
@@ -2459,8 +2476,8 @@ fn validatetest(s: &str) {
     let mut p: usize = 0;
     while p <= hi {
         // try to crash the kernel by passing in a bad string pointer
-        if unsafe { sys::link_raw(nosuch.as_ptr(), p as *const u8) } != -1 {
-            println!("{}: link should not succeed", s);
+        if unsafe { sys::link_raw(nosuch.as_ptr(), p as *const u8) } != Errno::Fault.neg_code() {
+            println!("{}: link should fail with EFAULT", s);
             sys::exit(1);
         }
         p += PGSIZE;
@@ -2477,8 +2494,8 @@ fn badmknod(s: &str) {
         (i32::MAX, 0),
     ];
     for &(major, minor) in &invalid {
-        if sys::mknod("badmknod", major, minor) != -1 {
-            println!("{}: mknod({}, {}) should have failed", s, major, minor);
+        if sys::mknod("badmknod", major, minor) != Errno::Inval.neg_code() {
+            println!("{}: mknod({}, {}) should fail with EINVAL", s, major, minor);
             sys::exit(1);
         }
         let fd = sys::open("badmknod", 0);
@@ -3079,7 +3096,7 @@ fn partial_write(s: &str) {
     }
 
     cc = unsafe { sys::sys_write(fd, p.sub(1), 2) };
-    if cc != -1 {
+    if cc >= 0 {
         println!("{}: write succeeded, should have failed", s);
         sys::exit(1);
     }
@@ -3785,8 +3802,8 @@ fn io_counts(s: &str) {
         println!("{}: read count 0 failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(fd, one.as_mut_ptr(), neg1) } != -1
-        || unsafe { sys::sys_read(fd, one.as_mut_ptr(), min_count) } != -1
+    if unsafe { sys::sys_read(fd, one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
+        || unsafe { sys::sys_read(fd, one.as_mut_ptr(), min_count) } != Errno::BadFd.neg_code()
     {
         println!("{}: negative read count succeeded", s);
         sys::exit(1);
@@ -3803,8 +3820,8 @@ fn io_counts(s: &str) {
         sys::exit(1);
     }
     if unsafe { sys::sys_write(fd, b"Q".as_ptr(), 0) } != 0
-        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), neg1) } != -1
-        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), min_count) } != -1
+        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), neg1) } != Errno::BadFd.neg_code()
+        || unsafe { sys::sys_write(fd, b"Q".as_ptr(), min_count) } != Errno::BadFd.neg_code()
     {
         println!("{}: zero/negative write count misbehaved", s);
         sys::exit(1);
@@ -3850,8 +3867,8 @@ fn io_counts(s: &str) {
         println!("{}: zero-length read on full pipe failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), neg1) } != -1
-        || unsafe { sys::sys_write(fds[1], b"p".as_ptr(), min_count) } != -1
+    if unsafe { sys::sys_read(fds[0], one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
+        || unsafe { sys::sys_write(fds[1], b"p".as_ptr(), min_count) } != Errno::BadFd.neg_code()
     {
         println!("{}: negative pipe count succeeded", s);
         sys::exit(1);
@@ -3865,8 +3882,8 @@ fn io_counts(s: &str) {
         println!("{}: zero console count failed", s);
         sys::exit(1);
     }
-    if unsafe { sys::sys_read(0, one.as_mut_ptr(), neg1) } != -1
-        || unsafe { sys::sys_write(1, b"x".as_ptr(), min_count) } != -1
+    if unsafe { sys::sys_read(0, one.as_mut_ptr(), neg1) } != Errno::BadFd.neg_code()
+        || unsafe { sys::sys_write(1, b"x".as_ptr(), min_count) } != Errno::BadFd.neg_code()
     {
         println!("{}: negative console count succeeded", s);
         sys::exit(1);

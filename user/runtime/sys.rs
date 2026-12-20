@@ -1,16 +1,16 @@
 //! Raw xv6 system calls plus a few string-friendly helpers.
 //!
-//! xv6 syscalls return `-1` on failure unless documented otherwise. The typed
-//! wrappers below keep that convention while giving each syscall its natural
-//! return type (`i32`, a pointer, or `!`). The raw `syscall` function and
-//! `SYS_*` numbers are crate-private implementation details.  Variants that
-//! take raw pointers are named `*_raw` and are `unsafe`; variants taking
-//! `&str` (or pre-encoded `&[u8]`) are safe.
+//! Syscalls return a non-negative value on success or a negative `-errno`
+//! value on failure. The typed wrappers below keep that convention while
+//! giving each syscall its natural return type (`i32`, a pointer, or `!`).
+//! The raw `syscall` function and `SYS_*` numbers are crate-private
+//! implementation details. Variants that take raw pointers are named `*_raw`
+//! and are `unsafe`; variants taking `&str` (or pre-encoded `&[u8]`) are safe.
 
 use crate::abi::{
-    Stat, SBRK_EAGER, SBRK_LAZY, SYS_CHDIR, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT, SYS_FORK,
-    SYS_FSTAT, SYS_GETPID, SYS_KILL, SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE, SYS_PIPE,
-    SYS_READ, SYS_SBRK, SYS_SYNC, SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
+    Errno, Stat, SBRK_EAGER, SBRK_LAZY, SYS_CHDIR, SYS_CLOSE, SYS_DUP, SYS_EXEC, SYS_EXIT,
+    SYS_FORK, SYS_FSTAT, SYS_GETPID, SYS_KILL, SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE,
+    SYS_PIPE, SYS_READ, SYS_SBRK, SYS_SYNC, SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
 };
 use crate::{String, Vec};
 use core::arch::asm;
@@ -283,10 +283,10 @@ pub fn open(path: &str, flags: i32) -> i32 {
     with_cstr(path, |p| unsafe { open_raw(p, flags) })
 }
 
-/// Open a NUL-terminated byte slice path. Returns `-1` if `path` contains no NUL.
+/// Open a NUL-terminated byte slice path. Returns `-EINVAL` if `path` contains no NUL.
 pub fn open_bytes(path: &[u8], flags: i32) -> i32 {
     if !path.contains(&0) {
-        return -1;
+        return Errno::Inval.neg_code();
     }
     // SAFETY: the closure receives a NUL-terminated path buffer that remains live and valid for the syscall call.
     unsafe { open_raw(path.as_ptr(), flags) }
@@ -320,7 +320,7 @@ pub fn mknod(path: &str, major: i32, minor: i32) -> i32 {
 pub fn stat(path: &str, st: &mut Stat) -> i32 {
     let fd = open(path, crate::O_RDONLY);
     if fd < 0 {
-        return -1;
+        return fd;
     }
     let r = fstat(fd, st);
     close(fd);

@@ -87,7 +87,7 @@ fn panic(s: &str) -> ! {
 
 fn fork1() -> i32 {
     let pid = sys::fork();
-    if pid == -1 {
+    if pid < 0 {
         panic("fork");
     }
     pid

@@ -11,7 +11,7 @@ pub mod layout;
 mod tests {
     use core::mem::size_of;
 
-    use crate::abi::Stat;
+    use crate::abi::{Errno, Stat};
     use crate::layout::{
         compare_names, dinode_offset, fill_name, name_eq, Dinode, Dirent, Logheader, Superblock,
         BPB, BSIZE, DINODE_SIZE, DIRENT_SIZE, DIRSIZ, FSMAGIC, FSSIZE, IPB, LOGBLOCKS, MAXFILE,
@@ -43,6 +43,26 @@ mod tests {
         assert_eq!(&bytes[10..12], &st.nlink.to_ne_bytes());
         assert_eq!(&bytes[12..16], &[0u8; 4]);
         assert_eq!(&bytes[16..24], &st.size.to_ne_bytes());
+    }
+
+    #[test]
+    fn errno_codes_are_stable_and_negative_in_syscall_abi() {
+        assert_eq!(Errno::Fault.code(), 14);
+        assert_eq!(Errno::BadFd.code(), 9);
+        assert_eq!(Errno::NoMem.code(), 12);
+        assert_eq!(Errno::Inval.code(), 22);
+        assert_eq!(Errno::NoSys.code(), 38);
+
+        for e in [
+            Errno::Fault,
+            Errno::BadFd,
+            Errno::NoMem,
+            Errno::Inval,
+            Errno::NoSys,
+        ] {
+            assert_eq!(e.neg_code(), -e.code());
+            assert!(e.neg_code() < 0);
+        }
     }
 
     #[test]

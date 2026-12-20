@@ -22,7 +22,7 @@ fn main(args: &[String]) -> i32 {
         eprintln!("{}: unlink failed", s);
         sys::exit(1);
     }
-    if sys::open("file0", O_RDONLY) != -1 {
+    if sys::open("file0", O_RDONLY) >= 0 {
         eprintln!("{}: open unexpectedly succeeded", s);
         sys::exit(1);
     }

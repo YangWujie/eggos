@@ -7,7 +7,7 @@ use crate::abi::{
     SYS_LINK, SYS_MKDIR, SYS_MKNOD, SYS_OPEN, SYS_PAUSE, SYS_PIPE, SYS_READ, SYS_SBRK, SYS_SYNC,
     SYS_UNLINK, SYS_UPTIME, SYS_WAIT, SYS_WRITE,
 };
-use crate::error::KResult;
+use crate::error::{Errno, KResult};
 use crate::kprintln;
 use crate::mm::UserAddr;
 use crate::proc::process::CurrentProc;
@@ -93,8 +93,10 @@ pub(crate) fn syscall(current: &mut CurrentProc) {
 
     if num > 0 && (num as usize) < SYSCALLS.len() {
         if let Some(f) = SYSCALLS[num as usize] {
-            let value = f(current);
-            current.trapframe_mut().a0 = value.unwrap_or(u64::MAX);
+            current.trapframe_mut().a0 = match f(current) {
+                Ok(value) => value,
+                Err(e) => e.neg_code() as i64 as u64,
+            };
             return;
         }
     }
@@ -106,5 +108,5 @@ pub(crate) fn syscall(current: &mut CurrentProc) {
         cstr_as_str(&name),
         num
     );
-    current.trapframe_mut().a0 = u64::MAX;
+    current.trapframe_mut().a0 = Errno::NoSys.neg_code() as i64 as u64;
 }

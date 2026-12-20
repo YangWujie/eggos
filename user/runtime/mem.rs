@@ -8,7 +8,7 @@
 //! - Free blocks never overlap and are kept in address order.
 //! - A pointer passed to `free_impl` came from `malloc_impl` and has not
 //!   already been freed.
-//! - `sbrk` returns page-aligned memory or `(char *)-1`.
+//! - `sbrk` returns page-aligned memory or a negative error pointer.
 //! - xv6 user processes are single-threaded, so allocator calls never overlap.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -170,7 +170,7 @@ impl UserAlloc {
         }
 
         let p = sys::sbrk(bytes as i32);
-        if p as isize == -1 {
+        if (p as isize) < 0 {
             return None;
         }
 
