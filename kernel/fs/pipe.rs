@@ -76,13 +76,11 @@ impl Pipe {
 
             let ch = guard.data[(guard.nread as usize) % PIPESIZE];
 
-            let Some(dst) = addr.checked_add(i as u64) else {
-                if i == 0 {
-                    return Err(Errno::Fault);
-                }
-                break;
-            };
-            if current.copyout(dst, &[ch]).is_err() {
+            let copied = addr
+                .checked_add(i as u64)
+                .ok_or(Errno::Fault)
+                .and_then(|dst| current.copyout(dst, &[ch]));
+            if copied.is_err() {
                 if i == 0 {
                     return Err(Errno::Fault);
                 }
@@ -116,13 +114,11 @@ impl Pipe {
                 guard = next;
             } else {
                 let mut buf = [0u8; 1];
-                let Some(src) = addr.checked_add(i as u64) else {
-                    if i == 0 {
-                        return Err(Errno::Fault);
-                    }
-                    break;
-                };
-                if current.copyin(src, &mut buf).is_err() {
+                let copied = addr
+                    .checked_add(i as u64)
+                    .ok_or(Errno::Fault)
+                    .and_then(|src| current.copyin(src, &mut buf));
+                if copied.is_err() {
                     if i == 0 {
                         return Err(Errno::Fault);
                     }
