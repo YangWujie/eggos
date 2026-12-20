@@ -25,11 +25,6 @@ impl UserAddr {
     }
 
     #[inline]
-    pub(crate) const fn wrapping_add(self, offset: u64) -> Self {
-        Self(self.0.wrapping_add(offset))
-    }
-
-    #[inline]
     pub(crate) const fn checked_add(self, offset: u64) -> Option<Self> {
         match self.0.checked_add(offset) {
             Some(addr) => Some(Self(addr)),

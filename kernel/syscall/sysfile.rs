@@ -245,7 +245,8 @@ pub(crate) fn sys_exec(current: &mut CurrentProc) -> KResult<u64> {
             return Err(Errno::Fault);
         }
 
-        let uarg = fetchaddr(current, uargv.wrapping_add((i * 8) as u64))?;
+        let uarg_addr = uargv.checked_add((i * 8) as u64).ok_or(Errno::Fault)?;
+        let uarg = fetchaddr(current, uarg_addr)?;
         if uarg.is_null() {
             break;
         }

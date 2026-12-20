@@ -455,7 +455,8 @@ impl<'a> LockedInode<'a> {
         n: u32,
     ) -> KResult<u32> {
         self.read_impl(off, n, |copied, src| {
-            current.copyout(dst.wrapping_add(copied as u64), src)
+            let addr = dst.checked_add(copied as u64).ok_or(Errno::Fault)?;
+            current.copyout(addr, src)
         })
     }
 
@@ -487,7 +488,10 @@ impl<'a> LockedInode<'a> {
         self.write_impl(
             off,
             n,
-            |copied, dst| current.copyin(src.wrapping_add(copied as u64), dst),
+            |copied, dst| {
+                let addr = src.checked_add(copied as u64).ok_or(Errno::Fault)?;
+                current.copyin(addr, dst)
+            },
             txn,
         )
     }

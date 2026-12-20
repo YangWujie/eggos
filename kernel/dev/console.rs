@@ -89,10 +89,10 @@ pub(crate) fn consolewrite(current: &mut CurrentProc, src: UserAddr, n: usize) -
     while i < n {
         let nn = core::cmp::min(buf.len(), n - i);
 
-        if current
-            .copyin(src.wrapping_add(i as u64), &mut buf[..nn])
-            .is_err()
-        {
+        let Some(addr) = src.checked_add(i as u64) else {
+            break;
+        };
+        if current.copyin(addr, &mut buf[..nn]).is_err() {
             break;
         }
 
@@ -136,12 +136,15 @@ pub(crate) fn consoleread(
             break;
         }
 
-        dst = dst.checked_add(1).ok_or(Errno::Fault)?;
         remaining -= 1;
-
-        if ch == b'\n' {
+        if remaining == 0 || ch == b'\n' {
             break;
         }
+
+        let Some(next) = dst.checked_add(1) else {
+            break;
+        };
+        dst = next;
     }
 
     Ok(target - remaining)
