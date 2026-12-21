@@ -76,7 +76,8 @@ pub(crate) fn consputc(c: u8) {
 
 /// Emergency console output for `rust_panic`.
 ///
-/// Bypasses console serialization and per-hart interrupt bookkeeping.
+/// Skips per-hart interrupt bookkeeping (`push_off`/`pop_off`); the panic path
+/// separately bypasses normal console output serialization.
 pub(crate) fn consputc_panic(c: u8) {
     uartputc_panic(c);
 }

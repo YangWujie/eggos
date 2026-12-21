@@ -92,7 +92,7 @@ fn uartputc_raw(c: u8) {
 ///
 /// Used by normal `printk` and console echo output. This busy-waits for the
 /// UART transmitter and temporarily disables interrupts on the current hart.
-/// If a panic has completed, it halts permanently. It does not serialize
+/// If a panic has started, it halts permanently. It does not serialize
 /// callers; callers that want non-interleaved output serialize themselves (for
 /// example, `PR_LOCK` in `printk` and `CONS` for console echo).
 pub(crate) fn uartputc_sync(c: u8) {
@@ -113,16 +113,11 @@ pub(crate) fn uartputc_sync(c: u8) {
 
 /// Emergency byte output for `rust_panic`.
 ///
-/// Skips `push_off`/`pop_off` so broken per-hart `cpuid`/`noff` state cannot
-/// trigger a recursive panic. Callers are responsible for masking interrupts
-/// on the panicking hart.
+/// Only the hart that won the `PANICKED.swap(true, ...)` election reaches this
+/// path, so it writes unconditionally. It skips `push_off`/`pop_off` so broken
+/// per-hart `cpuid`/`noff` state cannot trigger a recursive panic. Callers are
+/// responsible for masking interrupts on the panicking hart.
 pub(crate) fn uartputc_panic(c: u8) {
-    if is_panicked() {
-        loop {
-            core::hint::spin_loop();
-        }
-    }
-
     uartputc_raw(c);
 }
 
