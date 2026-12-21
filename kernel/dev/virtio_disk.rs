@@ -262,13 +262,13 @@ pub(crate) unsafe fn virtio_disk_init() {
 ///
 /// # Safety
 ///
-/// `b` must describe a live, DMA-accessible `BSIZE`-byte buffer whose backing
-/// storage remains allocated and free of conflicting CPU access for the entire
-/// call; `b`'s address and sector must belong to the same block. The device
-/// reads or writes the buffer asynchronously while this function sleeps, so
-/// `DmaBlock`'s snapshot fields cannot enforce that contract. Callers normally
-/// obtain `b` from a `BufGuard` and keep that guard and its sleeplock alive
-/// until this function returns.
+/// `b.data_addr()` must be a valid physical/DMA address for `BSIZE` contiguous
+/// bytes, and that backing storage must remain allocated and free of
+/// conflicting CPU access for the entire call; `b`'s address and sector must
+/// belong to the same block. The device reads or writes the buffer
+/// asynchronously while this function sleeps, so `DmaBlock`'s snapshot fields
+/// cannot enforce that contract. Callers normally obtain `b` from a `BufGuard`
+/// and keep that guard and its sleeplock alive until this function returns.
 pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     let sector = b.sector();
     let data_addr = b.data_addr();

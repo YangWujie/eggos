@@ -74,6 +74,7 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
             busy = sleep(tx_chan(), busy);
         }
 
+        halt_if_panicked();
         UART.write_u8(THR, c);
         *busy = true;
     }
@@ -88,6 +89,16 @@ fn uartputc_raw(c: u8) {
     UART.write_u8(THR, c);
 }
 
+/// Permanently halt this hart once another hart has entered panic handling.
+#[inline]
+fn halt_if_panicked() {
+    if is_panicked() {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// Write one byte synchronously, without using interrupts.
 ///
 /// Used by normal `printk` and console echo output. This busy-waits for the
@@ -99,11 +110,7 @@ pub(crate) fn uartputc_sync(c: u8) {
     // SAFETY: tracks the current hart's nested interrupt-disable state.
     unsafe { push_off() };
 
-    if is_panicked() {
-        loop {
-            core::hint::spin_loop();
-        }
-    }
+    halt_if_panicked();
 
     uartputc_raw(c);
 

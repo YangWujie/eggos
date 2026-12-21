@@ -295,8 +295,10 @@ impl Virtqueue {
         let slot = (avail_idx as usize) % NUM;
         self.avail.write_head(slot, head);
         // The device may consume the new head as soon as it observes `idx`
-        // advance. This fence orders the descriptor writes and avail-ring head
-        // store before publishing the updated `idx`.
+        // advance. This fence orders all earlier request setup—descriptor
+        // writes, the DMA request header and status reset, any prewritten write
+        // payload—plus the avail-ring head store before publishing the updated
+        // `idx`.
         // SAFETY: ordering fence between ring entry write and index publish.
         unsafe { io_fence() };
         self.avail.set_idx(avail_idx.wrapping_add(1));
