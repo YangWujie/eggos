@@ -2,6 +2,10 @@
 //!
 //! Ring element accesses use raw pointers from `PhysPage::as_ptr` instead of
 //! page-wide slices, because the device concurrently shares these pages by DMA.
+//! Volatile accesses prevent the compiler from eliminating or coalescing those
+//! shared accesses, but they do not provide CPU/device memory ordering:
+//! `io_fence()` calls are required when publishing available entries to the
+//! device and when consuming device-written used entries.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -15,6 +19,8 @@ const PAGE_SIZE: usize = PGSIZE_U64 as usize;
 pub(super) const VRING_DESC_F_NEXT: u16 = 1;
 pub(super) const VRING_DESC_F_WRITE: u16 = 2;
 
+/// A descriptor-ring entry; the device reads the three-descriptor request
+/// chain written here.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct VirtqDesc {
@@ -24,6 +30,8 @@ pub(super) struct VirtqDesc {
     pub(super) next: u16,
 }
 
+/// The driver-written available ring; the device consumes entries after the
+/// published `idx` advances.
 #[repr(C)]
 struct VirtqAvail {
     flags: u16,
@@ -32,6 +40,7 @@ struct VirtqAvail {
     unused: u16,
 }
 
+/// A device-written used-ring entry identifying the completed descriptor chain.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct VirtqUsedElem {
@@ -39,6 +48,8 @@ pub(super) struct VirtqUsedElem {
     len: u32,
 }
 
+/// The device-written used ring; the driver observes entries after `idx`
+/// advances past its local `used_idx`.
 #[repr(C)]
 struct VirtqUsed {
     flags: u16,
@@ -63,7 +74,7 @@ struct DescRing {
 
 impl DescRing {
     fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        let mut page = PhysPage::alloc().expect("virtio disk kalloc");
         page.zero();
         Self { page }
     }
@@ -99,7 +110,7 @@ struct AvailRing {
 
 impl AvailRing {
     fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        let mut page = PhysPage::alloc().expect("virtio disk kalloc");
         page.zero();
         Self { page }
     }
@@ -142,7 +153,7 @@ struct UsedRing {
 
 impl UsedRing {
     fn allocate() -> Self {
-        let mut page = PhysPage::alloc().unwrap_or_else(|| panic!("virtio disk kalloc"));
+        let mut page = PhysPage::alloc().expect("virtio disk kalloc");
         page.zero();
         Self { page }
     }
@@ -179,7 +190,8 @@ pub(super) struct Virtqueue {
     desc: DescRing,
     avail: AvailRing,
     used: UsedRing,
-    free: [bool; NUM],
+    /// Per-descriptor occupancy: `true` while part of an allocated chain.
+    desc_allocated: [bool; NUM],
     used_idx: u16,
 }
 
@@ -189,7 +201,7 @@ impl Virtqueue {
             desc: DescRing::allocate(),
             avail: AvailRing::allocate(),
             used: UsedRing::allocate(),
-            free: [true; NUM],
+            desc_allocated: [false; NUM],
             used_idx: 0,
         }
     }
@@ -210,9 +222,9 @@ impl Virtqueue {
     }
 
     fn alloc_desc(&mut self) -> Option<usize> {
-        for (i, slot) in self.free.iter_mut().enumerate() {
-            if *slot {
-                *slot = false;
+        for (i, allocated) in self.desc_allocated.iter_mut().enumerate() {
+            if !*allocated {
+                *allocated = true;
                 return Some(i);
             }
         }
@@ -231,7 +243,7 @@ impl Virtqueue {
         if i >= NUM {
             panic!("free_desc 1");
         }
-        if self.free[i] {
+        if !self.desc_allocated[i] {
             panic!("free_desc 2");
         }
 
@@ -244,7 +256,7 @@ impl Virtqueue {
                 next: 0,
             },
         );
-        self.free[i] = true;
+        self.desc_allocated[i] = false;
     }
 
     pub(super) fn free_chain(&mut self, mut i: usize) {
@@ -282,9 +294,14 @@ impl Virtqueue {
         let avail_idx = self.avail.idx();
         let slot = (avail_idx as usize) % NUM;
         self.avail.write_head(slot, head);
+        // The device may consume the new head as soon as it observes `idx`
+        // advance. This fence orders the descriptor writes and avail-ring head
+        // store before publishing the updated `idx`.
         // SAFETY: ordering fence between ring entry write and index publish.
         unsafe { io_fence() };
         self.avail.set_idx(avail_idx.wrapping_add(1));
+        // Order the published `idx` before the caller's queue-notify MMIO
+        // write, so the device cannot see the notification first.
         // SAFETY: ordering fence after publishing the available index.
         unsafe { io_fence() };
     }
@@ -293,6 +310,9 @@ impl Virtqueue {
         if self.used_idx == self.used.idx() {
             return None;
         }
+        // The device writes the used entry before advancing `used.idx`. Once
+        // the index read above observes a completion, fence before reading the
+        // entry so the CPU cannot consume a stale element by load reordering.
         // SAFETY: ordering fence before reading device-written used entries.
         unsafe { io_fence() };
         let slot = (self.used_idx as usize) % NUM;

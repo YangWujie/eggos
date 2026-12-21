@@ -51,16 +51,25 @@ const VIRTIO_CONFIG_S_DRIVER: u32 = 2;
 const VIRTIO_CONFIG_S_DRIVER_OK: u32 = 4;
 const VIRTIO_CONFIG_S_FEATURES_OK: u32 = 8;
 
-const VIRTIO_BLK_T_IN: u32 = 0;
-const VIRTIO_BLK_T_OUT: u32 = 1;
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum VirtioBlkReqKind {
+    In = 0,
+    Out = 1,
+}
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct VirtioBlkReq {
     kind: u32,
     reserved: u32,
     sector: u64,
 }
+
+const _: () = assert!(core::mem::size_of::<VirtioBlkReq>() == 16);
+const _: () = assert!(core::mem::offset_of!(VirtioBlkReq, kind) == 0);
+const _: () = assert!(core::mem::offset_of!(VirtioBlkReq, reserved) == 4);
+const _: () = assert!(core::mem::offset_of!(VirtioBlkReq, sector) == 8);
 
 /// DMA-shared per-slot request header and device-written status byte.
 ///
@@ -91,14 +100,14 @@ impl DmaSlots {
     }
 
     #[inline]
-    fn write_request(&self, slot: usize, kind: u32, sector: u64) {
+    fn write_request(&self, slot: usize, kind: VirtioBlkReqKind, sector: u64) {
         // SAFETY: the disk lock selects a free slot and serializes driver
         // writes; volatile update makes the DMA-shared request visible.
         unsafe {
             write_volatile(
                 self.ops[slot].get(),
                 VirtioBlkReq {
-                    kind,
+                    kind: kind as u32,
                     reserved: 0,
                     sector,
                 },
@@ -249,6 +258,17 @@ pub(crate) unsafe fn virtio_disk_init() {
     REGS.write_u32(VIRTIO_MMIO_STATUS, status);
 }
 
+/// Submit one block request and wait for the device to complete it.
+///
+/// # Safety
+///
+/// `b` must describe a live, DMA-accessible `BSIZE`-byte buffer whose backing
+/// storage remains allocated and free of conflicting CPU access for the entire
+/// call; `b`'s address and sector must belong to the same block. The device
+/// reads or writes the buffer asynchronously while this function sleeps, so
+/// `DmaBlock`'s snapshot fields cannot enforce that contract. Callers normally
+/// obtain `b` from a `BufGuard` and keep that guard and its sleeplock alive
+/// until this function returns.
 pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     let sector = b.sector();
     let data_addr = b.data_addr();
@@ -262,9 +282,9 @@ pub(crate) unsafe fn virtio_disk_rw(b: DmaBlock, write: bool) {
     };
 
     let request_kind = if write {
-        VIRTIO_BLK_T_OUT
+        VirtioBlkReqKind::Out
     } else {
-        VIRTIO_BLK_T_IN
+        VirtioBlkReqKind::In
     };
     VIRTIO_DISK.dma.write_request(i0, request_kind, sector);
     let req_addr = VIRTIO_DISK.dma.request_addr(i0);
