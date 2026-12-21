@@ -4,7 +4,7 @@
 //! end-of-file, and the `^P` process dump.
 
 use crate::abi::CONSOLE;
-use crate::arch::uart::{uartinit, uartputc_sync, uartwrite};
+use crate::arch::uart::{uartinit, uartputc_panic, uartputc_sync, uartwrite};
 use crate::error::{Errno, KResult};
 use crate::fs::file::{init_devs, Devsw};
 use crate::mm::UserAddr;
@@ -72,6 +72,13 @@ fn r_chan() -> WaitChannel {
 /// non-interleaved output must serialize themselves.
 pub(crate) fn consputc(c: u8) {
     uartputc_sync(c);
+}
+
+/// Emergency console output for `rust_panic`.
+///
+/// Bypasses console serialization and per-hart interrupt bookkeeping.
+pub(crate) fn consputc_panic(c: u8) {
+    uartputc_panic(c);
 }
 
 /// Erase the character before the cursor on the terminal.

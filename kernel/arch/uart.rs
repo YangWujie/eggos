@@ -2,7 +2,7 @@
 
 use crate::arch::mmio::Mmio;
 use crate::dev::console::consoleintr;
-use crate::dev::printk::{is_panicked, is_panicking};
+use crate::dev::printk::is_panicked;
 use crate::param::UART0;
 use crate::proc::cpu::{pop_off, push_off};
 use crate::proc::process::CurrentProc;
@@ -79,20 +79,25 @@ pub(crate) fn uartwrite(_current: &CurrentProc, buf: &[u8]) {
     }
 }
 
+#[inline]
+fn uartputc_raw(c: u8) {
+    // Wait for the UART's transmit holding register to be empty.
+    while UART.read_u8(LSR) & LSR_TX_IDLE == 0 {
+        core::hint::spin_loop();
+    }
+    UART.write_u8(THR, c);
+}
+
 /// Write one byte synchronously, without using interrupts.
 ///
-/// Used by `printk` and by the console echo path. This busy-waits for the UART
-/// transmitter and, except while panicking, temporarily disables interrupts
-/// on the current hart. It does not serialize callers; callers that want
-/// non-interleaved output serialize themselves (for example, `PR_LOCK` in
-/// `printk` and `CONS` for console echo).
+/// Used by normal `printk` and console echo output. This busy-waits for the
+/// UART transmitter and temporarily disables interrupts on the current hart.
+/// If a panic has completed, it halts permanently. It does not serialize
+/// callers; callers that want non-interleaved output serialize themselves (for
+/// example, `PR_LOCK` in `printk` and `CONS` for console echo).
 pub(crate) fn uartputc_sync(c: u8) {
-    let panicking = is_panicking();
-
-    if !panicking {
-        // SAFETY: tracks the current hart's nested interrupt-disable state.
-        unsafe { push_off() };
-    }
+    // SAFETY: tracks the current hart's nested interrupt-disable state.
+    unsafe { push_off() };
 
     if is_panicked() {
         loop {
@@ -100,16 +105,25 @@ pub(crate) fn uartputc_sync(c: u8) {
         }
     }
 
-    // Wait for the UART's transmit holding register to be empty.
-    while UART.read_u8(LSR) & LSR_TX_IDLE == 0 {
-        core::hint::spin_loop();
-    }
-    UART.write_u8(THR, c);
+    uartputc_raw(c);
 
-    if !panicking {
-        // SAFETY: balances push_off() above on the same hart.
-        unsafe { pop_off() };
+    // SAFETY: balances push_off() above on the same hart.
+    unsafe { pop_off() };
+}
+
+/// Emergency byte output for `rust_panic`.
+///
+/// Skips `push_off`/`pop_off` so broken per-hart `cpuid`/`noff` state cannot
+/// trigger a recursive panic. Callers are responsible for masking interrupts
+/// on the panicking hart.
+pub(crate) fn uartputc_panic(c: u8) {
+    if is_panicked() {
+        loop {
+            core::hint::spin_loop();
+        }
     }
+
+    uartputc_raw(c);
 }
 
 /// Read one input byte, if one is available.

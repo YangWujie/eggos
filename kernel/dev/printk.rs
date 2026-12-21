@@ -4,21 +4,16 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::dev::console::consputc;
+use crate::arch::riscv::intr_off;
+use crate::dev::console::{consputc, consputc_panic};
 use crate::sync::spinlock::SpinLock;
 
-/// Set while a panic message is being printed.
-static PANICKING: AtomicBool = AtomicBool::new(false);
-
-/// Set after a panic message has been printed; freezes other harts in UART output.
+/// Set after a panic message has been printed; freezes other harts in UART
+/// output. This is a monotonic, best-effort halt signal publishing no shared
+/// RAM state, so relaxed ordering is sufficient.
 static PANICKED: AtomicBool = AtomicBool::new(false);
 
 static PR_LOCK: SpinLock = SpinLock::new("pr");
-
-#[inline]
-pub(crate) fn is_panicking() -> bool {
-    PANICKING.load(Ordering::Relaxed)
-}
 
 #[inline]
 pub(crate) fn is_panicked() -> bool {
@@ -36,12 +31,19 @@ impl Write for ConsoleWriter {
     }
 }
 
+struct PanicWriter;
+
+impl Write for PanicWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            consputc_panic(b);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn _print(args: fmt::Arguments<'_>) {
-    let _guard = if is_panicking() {
-        None
-    } else {
-        Some(PR_LOCK.lock())
-    };
+    let _guard = PR_LOCK.lock();
     let _ = ConsoleWriter.write_fmt(args);
 }
 
@@ -64,8 +66,10 @@ macro_rules! kprintln {
 
 #[panic_handler]
 fn rust_panic(info: &PanicInfo<'_>) -> ! {
-    PANICKING.store(true, Ordering::Relaxed);
-    let _ = writeln!(ConsoleWriter, "panic: {}", info);
+    // SAFETY: panic is terminal; mask interrupts on this hart without
+    // touching per-hart Cpu bookkeeping.
+    unsafe { intr_off() };
+    let _ = writeln!(PanicWriter, "panic: {}", info);
     PANICKED.store(true, Ordering::Relaxed);
 
     loop {
